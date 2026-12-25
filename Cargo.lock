@@ -3,5 +3,5 @@
 version = 4
 
 [[package]]
-name = "gca-lang"
+name = "luckin"
 version = "0.3.0"

@@ -1,4 +1,4 @@
-# program.gca — mathematical programming + gravity control
+# program.luckin — mathematical programming + gravity control
 field flow = [2, 0, 0, 0]
 region A = {0, 1}
 region B = {2, 3}

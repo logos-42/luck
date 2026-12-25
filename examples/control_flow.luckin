@@ -1,4 +1,4 @@
-# control_flow.gca — for ranges, break/continue, built-ins, functions, gravity controls
+# control_flow.luckin — for ranges, break/continue, built-ins, functions, gravity controls
 field flow = [4, 0, 0, 0]
 region A = {0, 1}
 region B = {2, 3}

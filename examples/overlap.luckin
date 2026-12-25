@@ -1,4 +1,4 @@
-# overlap.gca — partially overlapping controls: order is semantic (GCA6c)
+# overlap.luckin — partially overlapping controls: order is semantic (GCA6c)
 field flow = [1, 0, 0]
 region A = {0, 1}
 region B = {1, 2}

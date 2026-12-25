@@ -2,26 +2,26 @@ use std::env;
 use std::fs;
 use std::process;
 
-use gca_lang::analyzer::analyze;
-use gca_lang::ast::{fmt_field, render_program};
-use gca_lang::asm::{compile_program, parse_asm, render_asm, run_asm};
-use gca_lang::fraction::Fraction;
-use gca_lang::*;
+use luckin::analyzer::analyze;
+use luckin::ast::{fmt_field, render_program};
+use luckin::asm::{compile_program, parse_asm, render_asm, run_asm};
+use luckin::fraction::Fraction;
+use luckin::*;
 
 fn usage() -> String {
     [
-        "gca-lang <command> [options]",
+        "luckin <command> [options]",
         "",
         "Commands:",
-        "  run <file.gca> [--json] [--no-summary] [-v]",
-        "  check <file.gca> [--json]",
-        "  compile <file.gca> [--target plan|asm] [--json] [-o <file>]",
+        "  run <file.luckin> [--json] [--no-summary] [-v]",
+        "  check <file.luckin> [--json]",
+        "  compile <file.luckin> [--target plan|asm] [--json] [-o <file>]",
         "  run-asm <file.asm> [--json] [--no-summary]",
         "",
         "Examples:",
-        "  gca-lang run examples/program.gca",
-        "  gca-lang compile examples/program.gca --target asm",
-        "  gca-lang run-asm out.asm",
+        "  luckin run examples/program.luckin",
+        "  luckin compile examples/program.luckin --target asm",
+        "  luckin run-asm out.asm",
     ]
     .join("\n")
 }
@@ -183,7 +183,7 @@ fn cmd_compile(args: &[String]) -> Result<i32, LangError> {
     }
     let optimized = optimizer::optimize_program(&program);
     let output = match target.as_str() {
-        "plan" | "gca" => render_program(&optimized),
+        "plan" | "luckin" | "gca" => render_program(&optimized),
         "asm" | "assembly" => render_asm(&compile_program(&optimized, &analysis)?),
         other => return Err(LangError::new(format!("unknown compile target {other:?}"))),
     };

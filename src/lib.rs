@@ -86,7 +86,7 @@ pub fn compile_source(source: &str, target: &str) -> Result<String, LangError> {
     let analysis = analyze_or_error(&program)?;
     let optimized = optimizer::optimize_program(&program);
     match target {
-        "plan" | "gca" => Ok(render_program(&optimized)),
+        "plan" | "luckin" | "gca" => Ok(render_program(&optimized)),
         "asm" | "assembly" => {
             let instrs = compile_program(&optimized, &analysis)?;
             Ok(render_asm(&instrs))

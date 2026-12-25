@@ -2,10 +2,10 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use gca_lang::analyzer::analyze;
-use gca_lang::asm::{parse_asm, run_asm};
-use gca_lang::fraction::Fraction;
-use gca_lang::*;
+use luckin::analyzer::analyze;
+use luckin::asm::{parse_asm, run_asm};
+use luckin::fraction::Fraction;
+use luckin::*;
 
 fn f(n: i128, d: i128) -> Fraction {
     Fraction::new(n, d).unwrap()
@@ -120,7 +120,7 @@ fn analyzer_laminar_vs_overlap() {
     assert!(a.laminar());
     assert!(!a.warnings.iter().any(|w| w.contains("GCA6c")));
     assert!(a.infos.iter().any(|w| w.contains("GCA6a/b")));
-    let plan = gca_lang::ast::render_program(&opt);
+    let plan = luckin::ast::render_program(&opt);
     let flats: Vec<&str> = plan.lines().filter(|l| l.starts_with("flatten")).collect();
     assert_eq!(flats, vec!["flatten All"]);
 
@@ -134,7 +134,7 @@ fn analyzer_laminar_vs_overlap() {
     let (a2, opt2) = check_source(overlap).unwrap();
     assert!(!a2.laminar());
     assert!(a2.warnings.iter().any(|w| w.contains("GCA6c")));
-    let plan2 = gca_lang::ast::render_program(&opt2);
+    let plan2 = luckin::ast::render_program(&opt2);
     let flats2: Vec<&str> = plan2.lines().filter(|l| l.starts_with("flatten")).collect();
     assert_eq!(flats2, vec!["flatten A", "flatten B"]);
 }

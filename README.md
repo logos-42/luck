@@ -1,4 +1,4 @@
-# GCA-Lang (Rust implementation)
+# Luckin (Rust implementation)
 
 A small executable **gravity-field control language** plus a stack-assembly
 backend, built on the finite-dimensional control algebra formalized in the
@@ -19,33 +19,33 @@ makes no new physics prediction.
 cargo build --release
 cargo test
 
-./target/release/gca-lang run examples/flat.gca
-./target/release/gca-lang check examples/overlap.gca
-./target/release/gca-lang compile examples/laminar.gca
-./target/release/gca-lang compile examples/program.gca --target asm
-./target/release/gca-lang run-asm examples/assembly_demo.asm
+./target/release/luckin run examples/flat.luckin
+./target/release/luckin check examples/overlap.luckin
+./target/release/luckin compile examples/laminar.luckin
+./target/release/luckin compile examples/program.luckin --target asm
+./target/release/luckin run-asm examples/assembly_demo.asm
 ```
 
 During development you can use `cargo run -- <command> ...` or
-`./target/debug/gca-lang ...`.
+`./target/debug/luckin ...`.
 
 ### CLI
 
 | Command | Purpose |
 |---|---|
-| `run <file.gca> [--json] [--no-summary] [-v]` | execute a GCA-Lang program |
-| `check <file.gca> [--json]` | run static analysis and show the optimized plan |
-| `compile <file.gca> [--target plan\|asm] [--json] [-o <file>]` | emit optimized GCA-Lang plan or GCA-ASM |
-| `run-asm <file.asm> [--json] [--no-summary]` | assemble and execute GCA-ASM |
+| `run <file.luckin> [--json] [--no-summary] [-v]` | execute a Luckin program |
+| `check <file.luckin> [--json]` | run static analysis and show the optimized plan |
+| `compile <file.luckin> [--target plan\|asm] [--json] [-o <file>]` | emit optimized Luckin plan or Luckin-ASM |
+| `run-asm <file.asm> [--json] [--no-summary]` | assemble and execute Luckin-ASM |
 
-## GCA-Lang
+## Luckin
 
 A program declares a finite flow field, named control regions, snapshots, μ
 states, optional cost coefficient `kappa`, and then applies controls and
 ordinary scalar/control-flow code.
 
 ```gca
-# examples/program.gca (excerpt)
+# examples/program.luckin (excerpt)
 field flow = [2, 0, 0, 0]
 region A = {0, 1}
 region B = {2, 3}
@@ -145,11 +145,11 @@ through control-flow and function bodies:
 
 Nested controls separated by an `update` or other statement are never merged.
 
-## GCA-ASM backend
+## Luckin-ASM backend
 
 `compile --target asm` lowers the optimized high-level program to a textual
 stack assembly, and `run-asm` executes it on the built-in exact-rational VM.
-The high-level `run` command also executes by compiling to GCA-ASM and running
+The high-level `run` command also executes by compiling to Luckin-ASM and running
 that VM, so both paths share the same semantics.
 
 The ISA includes:
@@ -186,14 +186,14 @@ HALT
 
 | File | Demonstrates |
 |---|---|
-| `examples/flat.gca` | one flatten: `Q_A = 0`, `η = 1`, `μ = 1`, `m_eff = 0`, cost `1/4` |
-| `examples/overlap.gca` | partial overlap `A={0,1}`, `B={1,2}`: `[1/2,1/4,1/4]`, `η=15/16` |
-| `examples/overlap_reversed.gca` | same controls reversed: `[1/2,1/2,0]`, `η=1` |
-| `examples/laminar.gca` | disjoint + nested controls commute; absorbs to one big flatten |
-| `examples/repeat.gca` | `repeat 2 { flatten A }` — second pass costs 0 |
-| `examples/program.gca` | functions, recursion, loops, conditionals, exact math, and gravity controls |
-| `examples/control_flow.gca` | `for` ranges, `break`/`continue`, nested loops, built-ins, and gravity controls |
-| `examples/assembly_demo.asm` | hand-written GCA-ASM with loop, function call, stack math ops, assertions, and output |
+| `examples/flat.luckin` | one flatten: `Q_A = 0`, `η = 1`, `μ = 1`, `m_eff = 0`, cost `1/4` |
+| `examples/overlap.luckin` | partial overlap `A={0,1}`, `B={1,2}`: `[1/2,1/4,1/4]`, `η=15/16` |
+| `examples/overlap_reversed.luckin` | same controls reversed: `[1/2,1/2,0]`, `η=1` |
+| `examples/laminar.luckin` | disjoint + nested controls commute; absorbs to one big flatten |
+| `examples/repeat.luckin` | `repeat 2 { flatten A }` — second pass costs 0 |
+| `examples/program.luckin` | functions, recursion, loops, conditionals, exact math, and gravity controls |
+| `examples/control_flow.luckin` | `for` ranges, `break`/`continue`, nested loops, built-ins, and gravity controls |
+| `examples/assembly_demo.asm` | hand-written Luckin-ASM with loop, function call, stack math ops, assertions, and output |
 
 ## Honest boundary
 

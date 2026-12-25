@@ -1,13 +1,13 @@
 [package]
-name = "gca-lang"
+name = "luckin"
 version = "0.3.0"
 edition = "2021"
-description = "GCA-Lang: a programming language and stack-assembly compiler for gravity-field control algebra"
+description = "Luckin: a gravity-control and mathematical programming language with a stack-assembly backend"
 
 [lib]
-name = "gca_lang"
+name = "luckin"
 path = "src/lib.rs"
 
 [[bin]]
-name = "gca-lang"
+name = "luckin"
 path = "src/main.rs"
