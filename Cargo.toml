@@ -1,8 +1,8 @@
 [package]
 name = "luckin"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
-description = "Luckin: a gravity-control and mathematical programming language with a stack-assembly backend"
+description = "Luckin: a phase-vibration-rooted gravity-control and mathematical programming language with a stack-assembly backend"
 
 [lib]
 name = "luckin"

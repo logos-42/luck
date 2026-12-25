@@ -314,7 +314,7 @@ fn assembly_compiles_and_runs_equivalently() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
     for entry in fs::read_dir(&dir).unwrap() {
         let path = entry.unwrap().path();
-        if path.extension().and_then(|s| s.to_str()) != Some("gca") {
+        if path.extension().and_then(|s| s.to_str()) != Some("luckin") {
             continue;
         }
         let src = fs::read_to_string(&path).unwrap();
@@ -348,7 +348,7 @@ fn examples_run_and_optimize() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
     for entry in fs::read_dir(&dir).unwrap() {
         let path = entry.unwrap().path();
-        if path.extension().and_then(|s| s.to_str()) != Some("gca") {
+        if path.extension().and_then(|s| s.to_str()) != Some("luckin") {
             continue;
         }
         let src = fs::read_to_string(&path).unwrap();
@@ -546,3 +546,52 @@ fn region_range_inclusive_compat() {
 
 #[allow(dead_code)]
 fn _unused_btreemap(_: BTreeMap<String, Fraction>) {}
+
+#[test]
+fn phase_vibration_predictions_and_assembly_equivalence() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/phase_vibration.luckin");
+    let src = fs::read_to_string(&path).unwrap();
+    let res = run(&src);
+    assert_eq!(res.outputs, vec![
+        "rci m = 3".to_string(),
+        "threshold(sigma) = 0.75".to_string(),
+    ]);
+    let asm = compile_source(&src, "asm").unwrap();
+    let via_asm = run_asm_source(&asm).unwrap();
+    assert_eq!(via_asm.outputs, res.outputs);
+    assert_eq!(via_asm.mus, res.mus);
+}
+
+#[test]
+fn phase_vibration_builtin_errors_are_reported() {
+    assert!(run_source("assert threshold(-1/3) == 0\n").is_err());
+    assert!(run_source("assert pass3(1, 1) == 0\n").is_err());
+    assert!(run_source("assert flow_deviation(1, 0, 1) == 0\n").is_err());
+    assert!(run_source("assert holo_ok(10, 3, 2, -1) == 0\n").is_err());
+    assert!(run_source("assert min_depth(-1, 2) == 0\n").is_err());
+    assert!(run_source("assert gordon_proper_time(1, 2, 1, 0) == 0\n").is_err());
+    assert!(run_source("assert proper_time(1, 1, 0) == 0\n").is_err());
+}
+
+#[test]
+fn phase_variables_are_lexically_scoped_and_shiftable() {
+    let res = run(
+        r#"
+        phase p = 1/2
+        fn shifted(x) {
+            return closure(x)
+        }
+        assert shifted(p) == -1
+        shift p by 1/2
+        assert closure(p) == 1
+        if true {
+            phase p = 1/4
+            assert closure(p) == 0
+            shift p by 1/4
+            assert closure(p) == -1
+        }
+        assert closure(p) == 1
+        "#,
+    );
+    assert_eq!(res.steps, 0);
+}

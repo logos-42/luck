@@ -273,6 +273,8 @@ impl Parser {
             "snapshot" => self.parse_snapshot_decl(),
             "mu" => self.parse_mu_decl(),
             "param" => self.parse_param_decl(),
+            "phase" => self.parse_phase_decl(),
+            "shift" => self.parse_shift_phase(),
             "let" => self.parse_let(),
             "set" => self.parse_set(),
             "flatten" => self.parse_flatten(),
@@ -377,6 +379,24 @@ impl Parser {
         let (value, _) = self.parse_signed_number()?;
         self.expect_stmt_end()?;
         Ok(Stmt::ParamDecl { name, value, line })
+    }
+
+    fn parse_phase_decl(&mut self) -> Result<Stmt, LangError> {
+        let line = self.expect_keyword("phase")?.line;
+        let name = self.expect_ident()?;
+        self.expect_op("=")?;
+        let expr = self.parse_expr()?;
+        self.expect_stmt_end()?;
+        Ok(Stmt::PhaseDecl { name, expr, line })
+    }
+
+    fn parse_shift_phase(&mut self) -> Result<Stmt, LangError> {
+        let line = self.expect_keyword("shift")?.line;
+        let name = self.expect_ident()?;
+        self.expect_keyword("by")?;
+        let delta = self.parse_expr()?;
+        self.expect_stmt_end()?;
+        Ok(Stmt::ShiftPhase { name, delta, line })
     }
 
     fn parse_let(&mut self) -> Result<Stmt, LangError> {
@@ -673,6 +693,10 @@ impl Parser {
                     "massfactor" => {
                         let name = self.expect_ident()?;
                         Ok(Expr::MassFactor(name, tok.line))
+                    }
+                    "rci" => {
+                        let name = self.expect_ident()?;
+                        Ok(Expr::Rci(name, tok.line))
                     }
                     "progress" => {
                         let region = self.expect_ident()?;

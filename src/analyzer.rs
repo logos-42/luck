@@ -251,8 +251,11 @@ fn collect_top_lets(stmts: &[Stmt], out: &mut BTreeSet<String>) {
     // Only declarations in the root lexical scope are global.  Lets inside
     // control-flow blocks are block-scoped and are checked by walk_stmt.
     for st in stmts {
-        if let Stmt::Let { name, .. } = st {
-            out.insert(name.clone());
+        match st {
+            Stmt::Let { name, .. } | Stmt::PhaseDecl { name, .. } => {
+                out.insert(name.clone());
+            }
+            _ => {}
         }
     }
 }
@@ -341,6 +344,16 @@ fn walk_stmt(
         Stmt::Let { name, expr, line } => {
             check_expr(a, expr, scopes, top_let_names, false);
             declare_var(a, scopes, name.clone(), *line, false);
+        }
+        Stmt::PhaseDecl { name, expr, line } => {
+            check_expr(a, expr, scopes, top_let_names, false);
+            declare_var(a, scopes, name.clone(), *line, false);
+        }
+        Stmt::ShiftPhase { name, delta, line } => {
+            check_expr(a, delta, scopes, top_let_names, false);
+            if !var_defined(scopes, name) && !top_let_names.contains(name) {
+                a.errors.push(format!("line {line}: phase shift targets undeclared variable {name:?}"));
+            }
         }
         Stmt::Set { name, expr, line } => {
             check_expr(a, expr, scopes, top_let_names, false);
@@ -460,6 +473,11 @@ fn check_expr(
                 a.errors.push(format!("line {line}: unknown mu state {name:?}"));
             }
         }
+        Expr::Rci(name, line) => {
+            if !a.mus.contains_key(name) {
+                a.errors.push(format!("line {line}: unknown mu state {name:?}"));
+            }
+        }
         Expr::Energy { region, field_name, line } => {
             check_field(a, field_name.as_deref(), *line, "flow");
             check_region(a, region, *line);
@@ -478,8 +496,11 @@ fn check_expr(
         }
         Expr::Call { name, args, line } => {
             let builtin_arity = match name.as_str() {
-                "abs" => Some(1usize),
-                "min" | "max" => Some(2usize),
+                "abs" | "closure" | "threshold" | "spinor_sign" | "floor" => Some(1usize),
+                "min" | "max" | "pow" | "pass3" | "capacity" | "min_depth" | "gordon_tt" => Some(2usize),
+                "proper_time" | "flow_deviation" | "defect_mu" | "freq_depth" => Some(3usize),
+                "det2" | "gordon_proper_time" | "rank2_mass_sq" | "holo_ok" | "energy_min" => Some(4usize),
+                "min_energy_budget" => Some(5usize),
                 _ => None,
             };
             if let Some(expected) = builtin_arity {

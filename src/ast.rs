@@ -15,6 +15,8 @@ pub enum Stmt {
     SnapshotDecl { name: String, source: String, line: usize },
     MuDecl { name: String, value: Fraction, line: usize },
     ParamDecl { name: String, value: Fraction, line: usize },
+    PhaseDecl { name: String, expr: Expr, line: usize },
+    ShiftPhase { name: String, delta: Expr, line: usize },
     Flatten { region: String, field_name: Option<String>, line: usize },
     UpdateMu { mu: String, region: String, snapshot: String, field_name: Option<String>, line: usize },
     Let { name: String, expr: Expr, line: usize },
@@ -40,6 +42,8 @@ impl Stmt {
             | Stmt::SnapshotDecl { line, .. }
             | Stmt::MuDecl { line, .. }
             | Stmt::ParamDecl { line, .. }
+            | Stmt::PhaseDecl { line, .. }
+            | Stmt::ShiftPhase { line, .. }
             | Stmt::Flatten { line, .. }
             | Stmt::UpdateMu { line, .. }
             | Stmt::Let { line, .. }
@@ -109,6 +113,7 @@ pub enum Expr {
     Field(String, usize),
     Mu(String, usize),
     MassFactor(String, usize),
+    Rci(String, usize),
     Energy { region: String, field_name: Option<String>, line: usize },
     Progress { region: String, source: String, field_name: Option<String>, line: usize },
     Cost(usize),
@@ -127,6 +132,7 @@ impl Expr {
             | Expr::Field(_, l)
             | Expr::Mu(_, l)
             | Expr::MassFactor(_, l)
+            | Expr::Rci(_, l)
             | Expr::Energy { line: l, .. }
             | Expr::Progress { line: l, .. }
             | Expr::Cost(l)
@@ -172,6 +178,7 @@ pub fn render_expr(expr: &Expr) -> String {
         Expr::Field(name, _) => format!("field {name}"),
         Expr::Mu(name, _) => format!("mu {name}"),
         Expr::MassFactor(name, _) => format!("massfactor {name}"),
+        Expr::Rci(name, _) => format!("rci {name}"),
         Expr::Energy { region, field_name, .. } => {
             let suffix = field_name.as_ref().map(|f| format!(" on {f}")).unwrap_or_default();
             format!("energy {region}{suffix}")
@@ -221,6 +228,8 @@ pub fn render_stmt(st: &Stmt, indent: usize) -> String {
         Stmt::SnapshotDecl { name, source, .. } => format!("{pad}snapshot {name} = {source}"),
         Stmt::MuDecl { name, value, .. } => format!("{pad}mu {name} = {}", value.display_exact()),
         Stmt::ParamDecl { name, value, .. } => format!("{pad}param {name} = {}", value.display_exact()),
+        Stmt::PhaseDecl { name, expr, .. } => format!("{pad}phase {name} = {}", render_expr(expr)),
+        Stmt::ShiftPhase { name, delta, .. } => format!("{pad}shift {name} by {}", render_expr(delta)),
         Stmt::Flatten { region, field_name, .. } => {
             let suffix = field_name.as_ref().map(|f| format!(" on {f}")).unwrap_or_default();
             format!("{pad}flatten {region}{suffix}")
