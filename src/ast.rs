@@ -69,6 +69,8 @@ pub enum BinOp {
     Sub,
     Mul,
     Div,
+    Mod,
+    Pow,
 }
 
 impl BinOp {
@@ -78,6 +80,8 @@ impl BinOp {
             BinOp::Sub => "-",
             BinOp::Mul => "*",
             BinOp::Div => "/",
+            BinOp::Mod => "%",
+            BinOp::Pow => "**",
         }
     }
 }
@@ -172,7 +176,7 @@ pub fn fmt_field(values: &[Fraction]) -> String {
 
 pub fn render_expr(expr: &Expr) -> String {
     match expr {
-        Expr::Number(v, _) => v.display_exact(),
+        Expr::Number(v, _) => v.render_literal(),
         Expr::Var(name, _) => name.clone(),
         Expr::Kappa(_) => "kappa".to_string(),
         Expr::Field(name, _) => format!("field {name}"),

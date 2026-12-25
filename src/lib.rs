@@ -164,7 +164,7 @@ pub fn result_to_json(result: &RunResult) -> String {
     let mf_parts: Vec<String> = result
         .mus
         .iter()
-        .map(|(k, v)| format!("{}: {}", json_str(k), json_str(&(Fraction::one() - *v).display_exact())))
+        .map(|(k, v)| format!("{}: {}", json_str(k), json_str(&(Fraction::one() - v.clone()).display_exact())))
         .collect();
     out.push_str(&mf_parts.join(", "));
     out.push_str(&format!("}},\n  \"cost\": {},\n  \"steps\": {},", json_str(&result.cost.display_exact()), result.steps));

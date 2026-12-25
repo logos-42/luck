@@ -17,9 +17,11 @@ formalizations in the ProjectionPhysics repository:
 - `docs/whitepapers/phase_mu_unification_whitepaper.tex` — unified
   phase-vibration framework and falsifiable criteria
 
-The implementation is **Rust** (stdlib only, no third-party crates) with exact
-rational arithmetic. It is a formal algebra / mathematical-programming
-prototype, **not** a hardware controller and **not** an experimental report.
+The implementation is **Rust** (stdlib only, no third-party crates). Its scalar
+tower combines exact arbitrary-precision rationals, IEEE-754 floats, and complex
+numbers, with transcendental, vector, determinant, spinor, and spacetime-metric
+primitives. It is a formal algebra / mathematical-programming language,
+**not** a hardware controller and **not** an experimental report.
 
 ## Phase-vibration root
 
@@ -41,8 +43,8 @@ holographic capacity: capacity(q,N), holo_ok(L,d,q,N), min_depth(L,d),
                       min_energy_budget(hbar,c,R,L,d)
 ```
 
-These are the falsifiable relations from the phase-vibration framework, in
-exact rational form:
+These are the falsifiable relations from the phase-vibration framework, with
+exact rational arithmetic used wherever the relation is algebraic:
 
 - **Phase closure / half-angle sector**: `closure(t)` distinguishes integer
   turns (bosonic, `+1`) from half-integer turns (fermionic, `-1`);
@@ -86,11 +88,14 @@ cargo build --release
 cargo test
 
 ./target/release/luckin run examples/phase_vibration.luckin
+./target/release/luckin run examples/geometry_math.luckin
 ./target/release/luckin run examples/flat.luckin
 ./target/release/luckin check examples/overlap.luckin
 ./target/release/luckin compile examples/laminar.luckin
 ./target/release/luckin compile examples/program.luckin --target asm
 ./target/release/luckin run-asm examples/assembly_demo.asm
+./target/release/luckin fmt examples/geometry_math.luckin --check
+./target/release/luckin repl
 ```
 
 During development you can use `cargo run -- <command> ...` or
@@ -104,6 +109,15 @@ During development you can use `cargo run -- <command> ...` or
 | `check <file.luckin> [--json]` | run static analysis and show the optimized plan |
 | `compile <file.luckin> [--target plan\|asm] [--json] [-o <file>]` | emit optimized Luckin plan or Luckin-ASM |
 | `run-asm <file.asm> [--json] [--no-summary]` | assemble and execute Luckin-ASM |
+| `fmt <file.luckin> [--write\|--check]` | canonical formatter / round-trip check |
+| `repl` | interactive read-eval-print loop (`:help`, `:reset`, `:show`, `:quit`) |
+| `version` | print the Luckin version |
+
+Runtime resource limits are configured with environment variables:
+`LUCKIN_MAX_STEPS` (default 1,000,000 instructions), `LUCKIN_MAX_STACK`
+(65,536 values), `LUCKIN_MAX_CALL_DEPTH` (512 frames), `LUCKIN_MAX_OUTPUTS`
+(100,000 lines), and `LUCKIN_MAX_VALUE_BITS` (1,000,000 bits for exact rational
+values).
 
 ## Luckin
 
@@ -158,7 +172,8 @@ assert pass3(4/5, 1) == 1
 
 | Construct | Syntax |
 |---|---|
-| scalar arithmetic | `+ - * /`, unary `-`, parentheses, exact `a/b` and decimal literals |
+| scalar arithmetic | `+ - * / % **`, unary `-`, parentheses; exact `a/b`, decimal `0.25`, scientific `1e-3`, and imaginary `4i` literals; constants `pi`, `tau`, `e` |
+| numeric tower | exact arbitrary-precision rationals, IEEE-754 floats, and complex numbers; mixed arithmetic promotes safely (rationals stay exact when both operands are rational) |
 | variables | `let x = expr` (lexically scoped), `set x = expr` |
 | phase variables | `phase p = expr`, `shift p by delta` |
 | booleans | comparisons `== != < <= > >=`, `and`/`&&`, `or`/`||`, `not`/`!`, `true`/`false` |
@@ -166,19 +181,38 @@ assert pass3(4/5, 1) == 1
 | loops | `while cond { ... }`, fixed `repeat N { ... }`, `for i in a..b { ... }` (half-open), `for i in a..=b { ... }` (inclusive) |
 | loop control | `break`, `continue` (inside `while`, `repeat`, or `for`) |
 | functions | `fn name(a, b) { ... return expr }`, recursion and nested calls |
-| built-in scalar math | `abs(x)`, `min(a, b)`, `max(a, b)`, `pow(base, exp)`, `floor(x)` |
+| real/complex math | `abs`, `min`, `max`, `pow`, `sqrt`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`, `atanh`, `exp`, `ln`, `floor`, `ceil`, `round`, `sign`; `complex(re, im)`, `polar(r, turns)`, `re`, `im`, `conj`, `arg`, `norm_sq` |
+| complex spinors | `cis_turns(t) = exp(2*pi*i*t)`, `spinor_u(t) = exp(pi*i*t)` (so `spinor_u(1) = -1` implements `U(2*pi) = -I`) |
 | phase-vibration queries | `closure(t)`, `spinor_sign(t)`, `rci M`, `threshold(sigma)`, `pass3(mu, sigma)`, `defect_mu(base, coupling, D)` |
-| space-flow / metric | `flow_deviation(dx, dt, c)`, `proper_time(dt, dx, c)`, `gordon_proper_time(dt, dx, v, c)`, `gordon_tt(v, c)`, `det2(a,b,c,d)` |
+| Euclidean geometry | `dot2`, `dot3`, `dot_n(n, ...)`, `cross2`, `cross_x/y/z`, `norm2`, `norm3`, `dist2`, `dist3`, `gram_det2`, `det2`, `det3`, `det4`, `det_n(n, ...)` for arbitrary rank up to 32 (exact rational, float, or complex entries) |
+| space-flow / metric | `flow_deviation(dx, dt, c)`, `proper_time(dt, dx, c)`, `gordon_proper_time(dt, dx, v, c)`, `gordon_tt(v, c)`, `gordon_tx(v, c)`, `gordon_xx(c)`, `gordon_det(v, c)`, `gamma(v, c)`, `rapidity(v, c)`, `lorentz_t(t, x, v, c)`, `lorentz_x(t, x, v, c)`, `minkowski_dot1(t1,x1,t2,x2,c)`, `minkowski_dot4(t1,x1,y1,z1,t2,x2,y2,z2,c)`, `geodesic_interval(dt,dx,dy,dz,c)`, `newtonian_phi(G,M,r)`, `escape_velocity(G,M,r)`, `orbital_velocity(G,M,r)`, `schwarzschild_radius(G,M,c)` |
 | QFTFlow / holography | `rank2_mass_sq(p1x,p1y,p2x,p2y)`, `capacity(q,N)`, `holo_ok(L,d,q,N)`, `min_depth(L,d)`, `freq_depth(R,Omega,c)`, `energy_min(hbar,c,R,N)`, `min_energy_budget(hbar,c,R,L,d)` |
 | gravity queries | `energy R [on F]`, `mu M`, `massfactor M`, `progress R from S [on F]`, `cost`, `steps`, `kappa` |
 
 Variables in nested blocks are block-scoped; a `for` loop variable lives only in
 its loop body and shadows an outer variable of the same name inside the loop.
 Range endpoints are evaluated once, left to right, in the enclosing scope.
-Functions see top-level globals; parameters and locals shadow globals. Arithmetic
-is exact rational arithmetic (no floating point). Phase variables are also
-lexically scoped and are measured in turns, so `1` is a full `2*pi` turn and
-`1/2` is `pi`.
+Functions see top-level globals; parameters and locals shadow globals. Phase
+variables are also lexically scoped and are measured in turns, so `1` is a full
+`2*pi` turn and `1/2` is `pi`.
+
+### Numeric and geometry model
+
+- Rational literals and rational arithmetic are exact and arbitrary precision
+  (`2 ** 100` and `1/3 + 1/6` are exact).
+- Decimal, scientific, and transcendental results are IEEE-754 floats; complex
+  values arise from imaginary literals, `complex`, `sqrt` of negatives, or
+  complex transcendental branches. Mixed rational/float/complex operations
+  promote to float/complex; equality across rational/float compares the float
+  value. Use rationals for exact proofs and floats/complex for analysis and
+  geometry.
+- `det_n(n, a11, ..., ann)` takes a row-major `n x n` matrix and works for any
+  `0 <= n <= 32`, using exact Gaussian elimination on rationals and pivoted
+  elimination on floats/complex values. `dot_n(n, a1, ..., an, b1, ..., bn)` is
+  the matching rank-`n` inner product.
+- Geometry built-ins are ordinary expressions, so they compose with variables,
+  functions, loops, conditionals, and both execution paths (high-level `run`
+  and compiled Luckin-ASM).
 
 ### Semantics
 
@@ -224,9 +258,10 @@ unchanged by the optimizer.
 ## Luckin-ASM backend
 
 `compile --target asm` lowers the optimized high-level program to a textual
-stack assembly, and `run-asm` executes it on the built-in exact-rational VM.
-The high-level `run` command also executes by compiling to Luckin-ASM and running
-that VM, so both paths share the same semantics.
+stack assembly, and `run-asm` executes it on the built-in scalar VM (exact
+rationals, floats, and complex numbers). The high-level `run` command also
+executes by compiling to Luckin-ASM and running that VM, so both paths share the
+same semantics.
 
 The ISA includes:
 
@@ -234,13 +269,26 @@ The ISA includes:
 - gravity-control ops: `FLATTEN`, `UPDATE`, `PUSH_ENERGY`, `PUSH_PROGRESS`,
   `PUSH_MU`, `PUSH_MASSFACTOR`, `PUSH_RCI`, `PUSH_COST`, `PUSH_STEPS`,
   `PUSH_KAPPA`
-- exact scalar/stack ops: `PUSH`, `ADD`, `SUB`, `MUL`, `DIV`, `NEG`, `ABS`,
-  `MIN`, `MAX`, `POW`, `FLOOR`, `EQ`, `NE`, `LT`, `LE`, `GT`, `GE`, `NOT`,
-  `AND`, `OR`
+- scalar/stack ops: `PUSH`, `ADD`, `SUB`, `MUL`, `DIV`, `MOD`, `POW_OP`, `NEG`,
+  `ABS`, `MIN`, `MAX`, `POW`, `FLOOR`, `CEIL`, `ROUND`, `SIGN`, `SQRT`, `SIN`,
+  `COS`, `TAN`, `ASIN`, `ACOS`, `ATAN`, `ATAN2`, `SINH`, `COSH`, `TANH`,
+  `ATANH`, `EXP`, `LN`, `COMPLEX`, `POLAR`, `CONJ`, `RE`, `IM`, `ARG`,
+  `NORM_SQ`, `CIS_TURNS`, `SPINOR_U`, `EQ`, `NE`, `LT`, `LE`, `GT`, `GE`,
+  `NOT`, `AND`, `OR`
+- geometry/spacetime ops: `DOT2`, `DOT3`, `DOT_N`, `CROSS2`, `CROSS_X`,
+  `CROSS_Y`, `CROSS_Z`, `NORM2`, `NORM3`, `DIST2`, `DIST3`, `GRAM_DET2`,
+  `DET2`, `DET3`, `DET4`, `DET_N`, `GAMMA`, `RAPIDITY`, `LORENTZ_T`,
+  `LORENTZ_X`, `GORDON_TT`, `GORDON_TX`, `GORDON_XX`, `GORDON_DET`,
+  `GORDON_PROPER_TIME`, `MINKOWSKI_DOT1`, `MINKOWSKI_DOT4`,
+  `GEODESIC_INTERVAL`, `NEWTONIAN_PHI`, `ESCAPE_VELOCITY`,
+  `ORBITAL_VELOCITY`, `SCHWARZSCHILD_RADIUS`
 - phase-vibration ops: `CLOSURE`, `SPINOR_SIGN`, `THRESHOLD`, `PASS3`,
-  `DEFECT_MU`, `FLOW_DEVIATION`, `PROPER_TIME`, `GORDON_PROPER_TIME`,
-  `GORDON_TT`, `DET2`, `RANK2_MASS_SQ`, `CAPACITY`, `HOLO_OK`, `MIN_DEPTH`,
-  `FREQ_DEPTH`, `ENERGY_MIN`, `MIN_ENERGY_BUDGET`
+  `DEFECT_MU`, `FLOW_DEVIATION`, `PROPER_TIME`, `RANK2_MASS_SQ`, `CAPACITY`,
+  `HOLO_OK`, `MIN_DEPTH`, `FREQ_DEPTH`, `ENERGY_MIN`, `MIN_ENERGY_BUDGET`
+- runtime safety: instruction fuel, stack bound, call-depth bound, output bound,
+  and exact-value bit-length bound, configurable through `VmConfig` or the
+  `LUCKIN_MAX_*` environment variables; division by zero and domain errors are
+  reported as errors instead of panicking
 - variables: `LOAD_GLOBAL`, `STORE_GLOBAL`, `LOAD_LOCAL`, `STORE_LOCAL`
 - control flow: `LABEL`, `JMP`, `JZ`, `JNZ`, `FUNC`, `CALL name argc`, `RET`,
   `HALT`
@@ -274,6 +322,7 @@ HALT
 | File | Demonstrates |
 |---|---|
 | `examples/phase_vibration.luckin` | phase closure, half-angle spinor, `R_ci`, 3σ line, defect window, `u`, proper time, Gordon metric, rank-2 mass, holographic capacity and energy budget |
+| `examples/geometry_math.luckin` | arbitrary-precision rationals, floats, complex numbers, transcendentals, complex spinors, 2D/3D/nD vectors, determinants up to rank-N, Gordon metric, Lorentz transform, and weak-field potentials |
 | `examples/flat.luckin` | one flatten: `Q_A = 0`, `η = 1`, `μ = 1`, `m_eff = 0`, cost `1/4` |
 | `examples/overlap.luckin` | partial overlap `A={0,1}`, `B={1,2}`: `[1/2,1/4,1/4]`, `η=15/16` |
 | `examples/overlap_reversed.luckin` | same controls reversed: `[1/2,1/2,0]`, `η=1` |
@@ -294,4 +343,12 @@ HALT
   their falsifiable consequences; Luckin checks the exact algebraic formulas
   and inequalities, not whether nature realizes the model or a given
   experiment passes.
+- Exact rational arithmetic is used for algebraic identities; float/complex
+  results are approximate IEEE-754 values, and mixed rational/float comparisons
+  go through float conversion. `det_n`/`dot_n` cover arbitrary rank up to 32,
+  not arbitrary-size tensor algebra.
 - The assembly backend is a portable stack VM, not a hardware/ISA target.
+- The current surface language has scalar values, fields, regions, and
+  snapshots; first-class arrays/strings/structs/modules, a native-code backend,
+  and a full differential-geometry/PDE/data-validation layer remain future
+  work.

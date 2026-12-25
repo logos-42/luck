@@ -1,0 +1,77 @@
+# geometry_math.luckin — geometry, complex numbers, metrics and exact arithmetic
+# Luckin's scalar tower has exact arbitrary-precision rationals, IEEE-754 floats,
+# and complex numbers. Geometry is expressed through vector, determinant, metric
+# and complex-spinor primitives; all of them also work in Luckin-ASM.
+
+# Exact arbitrary-precision integers and rationals
+assert 2 ** 100 == 1267650600228229401496703205376
+assert 1/3 + 1/6 == 1/2
+assert 7 % 3 == 1
+assert floor(7/3) == 2
+assert ceil(7/3) == 3
+assert round(-7/5) == -1
+
+# Real analysis / transcendental layer
+assert sqrt(9) == 3
+assert sqrt(2) * sqrt(2) > 1
+assert sin(0) == 0
+assert cos(0) == 1
+assert exp(0) == 1
+assert ln(exp(1)) == 1
+assert atan2(1, 0) > 1
+
+# Complex geometry and half-angle phase spinors
+assert complex(3, 4) == 3 + 4i
+assert norm_sq(3 + 4i) == 25
+assert abs(3 + 4i) == 5
+assert conj(3 + 4i) == 3 - 4i
+assert arg(1i) > 1
+assert cis_turns(1/4) == 1i
+assert spinor_u(1/2) == 1i       # exp(i*pi/2)
+assert spinor_u(1) == -1         # exp(i*pi) = -1: U(2*pi) = -I
+
+# Euclidean vectors and determinants
+assert dot2(1, 2, 3, 4) == 11
+assert dot3(1, 2, 3, 4, 5, 6) == 32
+assert cross2(1, 2, 3, 4) == -2
+assert cross_x(1, 2, 3, 4, 5, 6) == -3
+assert cross_y(1, 2, 3, 4, 5, 6) == 6
+assert cross_z(1, 2, 3, 4, 5, 6) == -3
+assert norm2(3, 4) == 5
+assert norm3(2, 3, 6) == 7
+assert dist2(0, 0, 3, 4) == 5
+assert dist3(0, 0, 0, 2, 3, 6) == 7
+assert gram_det2(1, 2, 3, 4) == 4
+assert det3(1, 2, 3, 0, 1, 4, 5, 6, 0) == 1
+assert det4(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1) == 1
+assert det3(1, 0, 0, 0, 1, 0, 0, 0, 1 + 2i) == 1 + 2i
+assert det_n(2, 1, 2, 3, 4) == -2
+assert det_n(3, 1, 2, 3, 0, 1, 4, 5, 6, 0) == 1
+assert det_n(4, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1) == 1
+assert det_n(2, 1 + 2i, 0, 0, 1) == 1 + 2i
+assert dot_n(3, 1, 2, 3, 4, 5, 6) == 32
+assert minkowski_dot4(1, 0, 0, 0, 1, 0, 0, 0, 2) == 1
+assert minkowski_dot4(1, 2, 0, 0, 1, 2, 0, 0, 2) == 0
+assert rank2_mass_sq(1 + 2i, 0, 0, 1) == 5
+
+# Spacetime geometry: Gordon metric, Lorentz transform and weak-field potentials
+assert gamma(0, 1) == 1
+assert gamma(1, 2) == 2 / sqrt(3)
+assert rapidity(0, 1) == 0
+assert gordon_tt(1, 2) == 3/4
+assert gordon_tx(1, 2) == 1/4
+assert gordon_xx(2) == -1/4
+assert gordon_det(1, 2) == -1/4
+assert gordon_proper_time(1, 2, 1, 2) == 3/4
+assert minkowski_dot1(1, 0, 1, 0, 2) == 1
+assert geodesic_interval(1, 2, 0, 0, 2) == 0
+assert lorentz_t(1, 0, 0, 1) == 1
+assert lorentz_x(1, 0, 0, 1) == 0
+assert newtonian_phi(1, 1, 1) == -1
+assert orbital_velocity(1, 1, 1) == 1
+assert escape_velocity(1, 1, 1) == sqrt(2)
+assert schwarzschild_radius(1, 1, 1) == 2
+
+print sqrt(2)
+print complex(1, 2)
+print norm3(2, 3, 6)

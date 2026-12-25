@@ -2,67 +2,665 @@ use std::cmp::Ordering;
 use std::fmt;
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
-/// Exact rational number (i128 numerator/denominator, normalized, den > 0).
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Fraction {
-    pub num: i128,
-    pub den: i128,
+// ───────────────────────────── arbitrary-precision unsigned integer ─────────────────────────────
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
+struct BigUint {
+    // Little-endian base-2^32 limbs; no trailing zero limbs.
+    limbs: Vec<u32>,
 }
 
-impl Default for Fraction {
-    fn default() -> Self {
-        Self { num: 0, den: 1 }
+impl BigUint {
+    fn zero() -> Self {
+        Self { limbs: Vec::new() }
+    }
+
+    fn one() -> Self {
+        Self { limbs: vec![1] }
+    }
+
+    fn from_u64(mut n: u64) -> Self {
+        let mut limbs = Vec::new();
+        while n > 0 {
+            limbs.push((n & 0xffff_ffff) as u32);
+            n >>= 32;
+        }
+        Self { limbs }
+    }
+
+    fn from_u128(mut n: u128) -> Self {
+        let mut limbs = Vec::new();
+        while n > 0 {
+            limbs.push((n & 0xffff_ffff) as u32);
+            n >>= 32;
+        }
+        Self { limbs }
+    }
+
+    fn normalize(&mut self) {
+        while self.limbs.last() == Some(&0) {
+            self.limbs.pop();
+        }
+    }
+
+    fn is_zero(&self) -> bool {
+        self.limbs.is_empty()
+    }
+
+    fn is_even(&self) -> bool {
+        self.limbs.first().map(|l| l & 1 == 0).unwrap_or(true)
+    }
+
+    fn cmp_ref(&self, rhs: &Self) -> Ordering {
+        if self.limbs.len() != rhs.limbs.len() {
+            return self.limbs.len().cmp(&rhs.limbs.len());
+        }
+        for i in (0..self.limbs.len()).rev() {
+            match self.limbs[i].cmp(&rhs.limbs[i]) {
+                Ordering::Equal => {}
+                ord => return ord,
+            }
+        }
+        Ordering::Equal
+    }
+
+    fn add_ref(&self, rhs: &Self) -> Self {
+        let n = self.limbs.len().max(rhs.limbs.len());
+        let mut out = Vec::with_capacity(n + 1);
+        let mut carry: u64 = 0;
+        for i in 0..n {
+            let a = self.limbs.get(i).copied().unwrap_or(0) as u64;
+            let b = rhs.limbs.get(i).copied().unwrap_or(0) as u64;
+            let s = a + b + carry;
+            out.push((s & 0xffff_ffff) as u32);
+            carry = s >> 32;
+        }
+        if carry != 0 {
+            out.push(carry as u32);
+        }
+        let mut r = Self { limbs: out };
+        r.normalize();
+        r
+    }
+
+    fn sub_ref(&self, rhs: &Self) -> Self {
+        debug_assert!(self.cmp_ref(rhs) != Ordering::Less);
+        let mut out = Vec::with_capacity(self.limbs.len());
+        let mut borrow: i64 = 0;
+        for i in 0..self.limbs.len() {
+            let a = self.limbs[i] as i64;
+            let b = rhs.limbs.get(i).copied().unwrap_or(0) as i64;
+            let mut d = a - b - borrow;
+            if d < 0 {
+                d += 1i64 << 32;
+                borrow = 1;
+            } else {
+                borrow = 0;
+            }
+            out.push(d as u32);
+        }
+        let mut r = Self { limbs: out };
+        r.normalize();
+        r
+    }
+
+    fn mul_ref(&self, rhs: &Self) -> Self {
+        if self.is_zero() || rhs.is_zero() {
+            return Self::zero();
+        }
+        let mut out = vec![0u32; self.limbs.len() + rhs.limbs.len()];
+        for i in 0..self.limbs.len() {
+            let a = self.limbs[i] as u64;
+            let mut carry: u64 = 0;
+            for j in 0..rhs.limbs.len() {
+                let idx = i + j;
+                let cur = out[idx] as u64 + a * rhs.limbs[j] as u64 + carry;
+                out[idx] = (cur & 0xffff_ffff) as u32;
+                carry = cur >> 32;
+            }
+            let mut idx = i + rhs.limbs.len();
+            while carry > 0 {
+                let cur = out[idx] as u64 + carry;
+                out[idx] = (cur & 0xffff_ffff) as u32;
+                carry = cur >> 32;
+                idx += 1;
+            }
+        }
+        let mut r = Self { limbs: out };
+        r.normalize();
+        r
+    }
+
+    fn shl_bits(&self, bits: usize) -> Self {
+        if self.is_zero() || bits == 0 {
+            return self.clone();
+        }
+        let limb_shift = bits / 32;
+        let bit_shift = bits % 32;
+        let mut out = vec![0u32; self.limbs.len() + limb_shift + 1];
+        let mut carry: u64 = 0;
+        for (i, &limb) in self.limbs.iter().enumerate() {
+            let cur = ((limb as u64) << bit_shift) | carry;
+            out[i + limb_shift] = (cur & 0xffff_ffff) as u32;
+            carry = cur >> 32;
+        }
+        out[self.limbs.len() + limb_shift] = carry as u32;
+        let mut r = Self { limbs: out };
+        r.normalize();
+        r
+    }
+
+    fn shr_bits(&self, bits: usize) -> Self {
+        if self.is_zero() || bits == 0 {
+            return self.clone();
+        }
+        let limb_shift = bits / 32;
+        if limb_shift >= self.limbs.len() {
+            return Self::zero();
+        }
+        let bit_shift = bits % 32;
+        let mut out = vec![0u32; self.limbs.len() - limb_shift];
+        if bit_shift == 0 {
+            for i in 0..out.len() {
+                out[i] = self.limbs[i + limb_shift];
+            }
+        } else {
+            let mut carry: u32 = 0;
+            for i in (0..out.len()).rev() {
+                let cur = self.limbs[i + limb_shift];
+                out[i] = (cur >> bit_shift) | carry;
+                carry = cur << (32 - bit_shift);
+            }
+        }
+        let mut r = Self { limbs: out };
+        r.normalize();
+        r
+    }
+
+    fn bit_len(&self) -> usize {
+        if self.is_zero() {
+            0
+        } else {
+            (self.limbs.len() - 1) * 32 + (32 - self.limbs.last().unwrap().leading_zeros() as usize)
+        }
+    }
+
+    fn bit(&self, idx: usize) -> bool {
+        let limb = idx / 32;
+        let off = idx % 32;
+        self.limbs.get(limb).map(|l| (l >> off) & 1 == 1).unwrap_or(false)
+    }
+
+    fn set_bit(&mut self, idx: usize) {
+        let limb = idx / 32;
+        let off = idx % 32;
+        if self.limbs.len() <= limb {
+            self.limbs.resize(limb + 1, 0);
+        }
+        self.limbs[limb] |= 1u32 << off;
+    }
+
+    fn trailing_zeros(&self) -> usize {
+        if self.is_zero() {
+            return 0;
+        }
+        for (i, &limb) in self.limbs.iter().enumerate() {
+            if limb != 0 {
+                return i * 32 + limb.trailing_zeros() as usize;
+            }
+        }
+        0
+    }
+
+    fn div_rem_small(&self, d: u32) -> (Self, u32) {
+        debug_assert!(d != 0);
+        let mut q = vec![0u32; self.limbs.len()];
+        let mut rem: u64 = 0;
+        for i in (0..self.limbs.len()).rev() {
+            let cur = (rem << 32) | self.limbs[i] as u64;
+            q[i] = (cur / d as u64) as u32;
+            rem = cur % d as u64;
+        }
+        let mut out = Self { limbs: q };
+        out.normalize();
+        (out, rem as u32)
+    }
+
+    fn mul_small(&self, m: u32) -> Self {
+        if self.is_zero() || m == 0 {
+            return Self::zero();
+        }
+        let mut out = Vec::with_capacity(self.limbs.len() + 1);
+        let mut carry: u64 = 0;
+        for &limb in &self.limbs {
+            let cur = limb as u64 * m as u64 + carry;
+            out.push((cur & 0xffff_ffff) as u32);
+            carry = cur >> 32;
+        }
+        if carry != 0 {
+            out.push(carry as u32);
+        }
+        Self { limbs: out }
+    }
+
+    fn add_small(&self, a: u32) -> Self {
+        if a == 0 {
+            return self.clone();
+        }
+        self.add_ref(&Self::from_u64(a as u64))
+    }
+
+    fn div_rem(&self, divisor: &Self) -> (Self, Self) {
+        assert!(!divisor.is_zero(), "BigUint division by zero");
+        if self.cmp_ref(divisor) == Ordering::Less {
+            return (Self::zero(), self.clone());
+        }
+        let mut q = Self::zero();
+        let mut r = Self::zero();
+        for i in (0..self.bit_len()).rev() {
+            r = r.shl_bits(1);
+            if self.bit(i) {
+                r.set_bit(0);
+            }
+            if r.cmp_ref(divisor) != Ordering::Less {
+                r = r.sub_ref(divisor);
+                q.set_bit(i);
+            }
+        }
+        q.normalize();
+        r.normalize();
+        (q, r)
+    }
+
+    fn gcd(mut a: Self, mut b: Self) -> Self {
+        if a.is_zero() {
+            return b;
+        }
+        if b.is_zero() {
+            return a;
+        }
+        let shift = a.trailing_zeros().min(b.trailing_zeros());
+        a = a.shr_bits(a.trailing_zeros());
+        b = b.shr_bits(b.trailing_zeros());
+        loop {
+            match a.cmp_ref(&b) {
+                Ordering::Equal => break,
+                Ordering::Greater => {
+                    let t = a;
+                    a = b;
+                    b = t;
+                }
+                Ordering::Less => {}
+            }
+            b = b.sub_ref(&a);
+            if !b.is_zero() {
+                b = b.shr_bits(b.trailing_zeros());
+            }
+        }
+        a.shl_bits(shift)
+    }
+
+    fn sqrt_floor(&self) -> Self {
+        if self.is_zero() {
+            return Self::zero();
+        }
+        let bits = self.bit_len();
+        let mut x = Self::one().shl_bits((bits + 1) / 2);
+        loop {
+            let (q, _) = self.div_rem(&x);
+            let y = x.add_ref(&q).shr_bits(1);
+            if y.cmp_ref(&x) != Ordering::Less {
+                return x;
+            }
+            x = y;
+        }
+    }
+
+    fn to_decimal(&self) -> String {
+        if self.is_zero() {
+            return "0".to_string();
+        }
+        let mut cur = self.clone();
+        let mut digits = Vec::new();
+        while !cur.is_zero() {
+            let (q, r) = cur.div_rem_small(10);
+            digits.push((b'0' + r as u8) as char);
+            cur = q;
+        }
+        digits.iter().rev().collect()
+    }
+
+    fn parse_decimal(text: &str) -> Result<Self, String> {
+        if text.is_empty() {
+            return Err("empty integer".to_string());
+        }
+        let mut out = Self::zero();
+        for ch in text.chars() {
+            if !ch.is_ascii_digit() {
+                return Err(format!("bad integer {text:?}"));
+            }
+            out = out.mul_small(10).add_small(ch as u32 - '0' as u32);
+        }
+        Ok(out)
+    }
+
+    fn to_u128(&self) -> Option<u128> {
+        if self.limbs.len() > 4 {
+            return None;
+        }
+        let mut out = 0u128;
+        for (i, &limb) in self.limbs.iter().enumerate() {
+            out |= (limb as u128) << (32 * i);
+        }
+        Some(out)
+    }
+
+    fn to_f64(&self) -> f64 {
+        let mut out = 0.0f64;
+        for &limb in self.limbs.iter().rev() {
+            out = out * 4294967296.0 + limb as f64;
+        }
+        out
+    }
+
+    fn pow10(exp: usize) -> Self {
+        let mut out = Self::one();
+        for _ in 0..exp {
+            out = out.mul_small(10);
+        }
+        out
+    }
+
+    fn pow_u32(&self, exp: u32) -> Self {
+        let mut result = Self::one();
+        let mut base = self.clone();
+        let mut n = exp;
+        while n > 0 {
+            if n & 1 == 1 {
+                result = result.mul_ref(&base);
+            }
+            n >>= 1;
+            if n > 0 {
+                base = base.mul_ref(&base);
+            }
+        }
+        result
     }
 }
 
-fn gcd(mut a: i128, mut b: i128) -> i128 {
-    a = a.abs();
-    b = b.abs();
-    while b != 0 {
-        let r = a % b;
-        a = b;
-        b = r;
-    }
-    if a == 0 { 1 } else { a }
+// ───────────────────────────── arbitrary-precision signed integer ─────────────────────────────
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
+struct BigInt {
+    neg: bool,
+    mag: BigUint,
 }
 
-impl Fraction {
-    pub fn new(num: i128, den: i128) -> Result<Self, String> {
-        if den == 0 {
+impl BigInt {
+    fn zero() -> Self {
+        Self { neg: false, mag: BigUint::zero() }
+    }
+
+    fn one() -> Self {
+        Self { neg: false, mag: BigUint::one() }
+    }
+
+    fn from_parts(neg: bool, mag: BigUint) -> Self {
+        Self { neg: neg && !mag.is_zero(), mag }
+    }
+
+    fn from_i128(n: i128) -> Self {
+        if n < 0 {
+            Self::from_parts(true, BigUint::from_u128(n.unsigned_abs()))
+        } else {
+            Self::from_parts(false, BigUint::from_u128(n as u128))
+        }
+    }
+
+    fn is_zero(&self) -> bool {
+        self.mag.is_zero()
+    }
+
+    fn is_negative(&self) -> bool {
+        self.neg && !self.mag.is_zero()
+    }
+
+    fn is_even(&self) -> bool {
+        self.mag.is_even()
+    }
+
+    fn abs(&self) -> Self {
+        Self { neg: false, mag: self.mag.clone() }
+    }
+
+    fn negate(&self) -> Self {
+        Self::from_parts(!self.neg, self.mag.clone())
+    }
+
+    fn cmp_ref(&self, rhs: &Self) -> Ordering {
+        match (self.is_negative(), rhs.is_negative()) {
+            (true, false) => Ordering::Less,
+            (false, true) => Ordering::Greater,
+            (false, false) => self.mag.cmp_ref(&rhs.mag),
+            (true, true) => rhs.mag.cmp_ref(&self.mag),
+        }
+    }
+
+    fn add_ref(&self, rhs: &Self) -> Self {
+        if self.neg == rhs.neg {
+            Self::from_parts(self.neg, self.mag.add_ref(&rhs.mag))
+        } else {
+            match self.mag.cmp_ref(&rhs.mag) {
+                Ordering::Equal => Self::zero(),
+                Ordering::Greater => Self::from_parts(self.neg, self.mag.sub_ref(&rhs.mag)),
+                Ordering::Less => Self::from_parts(rhs.neg, rhs.mag.sub_ref(&self.mag)),
+            }
+        }
+    }
+
+    fn sub_ref(&self, rhs: &Self) -> Self {
+        self.add_ref(&rhs.negate())
+    }
+
+    fn mul_ref(&self, rhs: &Self) -> Self {
+        Self::from_parts(self.neg ^ rhs.neg, self.mag.mul_ref(&rhs.mag))
+    }
+
+    fn to_decimal(&self) -> String {
+        let digits = self.mag.to_decimal();
+        if self.is_negative() {
+            format!("-{digits}")
+        } else {
+            digits
+        }
+    }
+
+    fn pow_int(&self, exp: usize) -> Self {
+        let mag = self.mag.pow_u32(exp as u32);
+        let neg = self.neg && exp % 2 == 1;
+        Self::from_parts(neg, mag)
+    }
+
+    fn parse(text: &str) -> Result<Self, String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("empty integer".to_string());
+        }
+        let (neg, body) = if let Some(rest) = text.strip_prefix('-') {
+            (true, rest)
+        } else if let Some(rest) = text.strip_prefix('+') {
+            (false, rest)
+        } else {
+            (false, text)
+        };
+        Ok(Self::from_parts(neg, BigUint::parse_decimal(body)?))
+    }
+
+    fn to_i128(&self) -> Option<i128> {
+        let mag = self.mag.to_u128()?;
+        if self.neg {
+            if mag == (i128::MAX as u128) + 1 {
+                Some(i128::MIN)
+            } else if mag <= i128::MAX as u128 {
+                Some(-(mag as i128))
+            } else {
+                None
+            }
+        } else if mag <= i128::MAX as u128 {
+            Some(mag as i128)
+        } else {
+            None
+        }
+    }
+
+    fn to_f64(&self) -> f64 {
+        let v = self.mag.to_f64();
+        if self.neg { -v } else { v }
+    }
+}
+
+// ───────────────────────────── arbitrary-precision rational ─────────────────────────────
+
+#[derive(Clone, Debug)]
+pub struct BigRat {
+    num: BigInt,
+    den: BigUint,
+}
+
+impl BigRat {
+    fn new(mut num: BigInt, mut den: BigUint) -> Result<Self, String> {
+        if den.is_zero() {
             return Err("division by zero".to_string());
         }
-        if num == 0 {
-            return Ok(Self { num: 0, den: 1 });
+        if num.is_zero() {
+            return Ok(Self { num: BigInt::zero(), den: BigUint::one() });
         }
-        let sign = if den < 0 { -1 } else { 1 };
-        let g = gcd(num, den);
-        Ok(Self {
-            num: sign * (num / g),
-            den: sign.abs() * (den / g).abs(),
-        })
+        let g = BigUint::gcd(num.mag.clone(), den.clone());
+        if g != BigUint::one() {
+            num.mag = num.mag.div_rem(&g).0;
+            den = den.div_rem(&g).0;
+        }
+        Ok(Self { num, den })
     }
 
-    pub fn from_i128(n: i128) -> Self {
-        Self { num: n, den: 1 }
+    fn zero() -> Self {
+        Self { num: BigInt::zero(), den: BigUint::one() }
     }
 
-    pub fn zero() -> Self {
-        Self { num: 0, den: 1 }
+    fn one() -> Self {
+        Self { num: BigInt::one(), den: BigUint::one() }
     }
 
-    pub fn one() -> Self {
-        Self { num: 1, den: 1 }
+    fn from_i128(n: i128, d: i128) -> Result<Self, String> {
+        if d == 0 {
+            return Err("division by zero".to_string());
+        }
+        let num = BigInt::from_i128(n);
+        let den = BigInt::from_i128(d);
+        if den.is_negative() {
+            Self::new(num.negate(), den.mag)
+        } else {
+            Self::new(num, den.mag)
+        }
     }
 
-    pub fn is_zero(self) -> bool {
-        self.num == 0
+    fn is_zero(&self) -> bool {
+        self.num.is_zero()
     }
 
-    pub fn abs(self) -> Self {
-        Self { num: self.num.abs(), den: self.den }
+    fn bit_len(&self) -> usize {
+        self.num.mag.bit_len().max(self.den.bit_len()).max(1)
     }
 
-    pub fn parse(text: &str) -> Result<Self, String> {
+    fn is_negative(&self) -> bool {
+        self.num.is_negative()
+    }
+
+    fn abs(&self) -> Self {
+        Self { num: self.num.abs(), den: self.den.clone() }
+    }
+
+    fn negate(&self) -> Self {
+        Self { num: self.num.negate(), den: self.den.clone() }
+    }
+
+    fn cmp_ref(&self, rhs: &Self) -> Ordering {
+        let left = BigInt::from_parts(false, self.num.mag.mul_ref(&rhs.den));
+        let left = if self.num.is_negative() { left.negate() } else { left };
+        let right = BigInt::from_parts(false, rhs.num.mag.mul_ref(&self.den));
+        let right = if rhs.num.is_negative() { right.negate() } else { right };
+        left.cmp_ref(&right)
+    }
+
+    fn add_ref(&self, rhs: &Self) -> Self {
+        let num = self.num.mul_ref(&BigInt::from_parts(false, rhs.den.clone()))
+            .add_ref(&rhs.num.mul_ref(&BigInt::from_parts(false, self.den.clone())));
+        let den = self.den.mul_ref(&rhs.den);
+        Self::new(num, den).unwrap()
+    }
+
+    fn sub_ref(&self, rhs: &Self) -> Self {
+        self.add_ref(&rhs.negate())
+    }
+
+    fn mul_ref(&self, rhs: &Self) -> Self {
+        let num = self.num.mul_ref(&rhs.num);
+        let den = self.den.mul_ref(&rhs.den);
+        Self::new(num, den).unwrap()
+    }
+
+    fn div_ref(&self, rhs: &Self) -> Self {
+        assert!(!rhs.is_zero(), "division by zero");
+        let num = self.num.mul_ref(&BigInt::from_parts(false, rhs.den.clone()));
+        let den = self.den.mul_ref(&rhs.num.mag);
+        let num = if rhs.num.is_negative() { num.negate() } else { num };
+        Self::new(num, den).unwrap()
+    }
+
+    fn floor(&self) -> BigInt {
+        let (q, r) = self.num.mag.div_rem(&self.den);
+        let mut out = BigInt::from_parts(self.num.is_negative(), q);
+        if self.num.is_negative() && !r.is_zero() {
+            out = out.sub_ref(&BigInt::one());
+        }
+        out
+    }
+
+    fn ceil(&self) -> BigInt {
+        let (q, r) = self.num.mag.div_rem(&self.den);
+        let mut out = BigInt::from_parts(self.num.is_negative(), q);
+        if !self.num.is_negative() && !r.is_zero() {
+            out = out.add_ref(&BigInt::one());
+        }
+        out
+    }
+
+    fn to_f64(&self) -> f64 {
+        self.num.to_f64() / self.den.to_f64()
+    }
+
+    fn is_integer(&self) -> bool {
+        self.den == BigUint::one()
+    }
+
+    fn is_half_integer(&self) -> bool {
+        // Reduced denominator 2 means 2*t is an odd integer.
+        self.den == BigUint::from_u64(2)
+    }
+
+    fn is_even_integer(&self) -> bool {
+        self.is_integer() && self.num.is_even()
+    }
+
+    fn to_nonneg_usize(&self, limit: usize) -> Option<usize> {
+        if !self.is_integer() || self.num.is_negative() {
+            return None;
+        }
+        let v = self.num.mag.to_u128()?;
+        if v > limit as u128 { None } else { Some(v as usize) }
+    }
+
+    fn parse(text: &str) -> Result<Self, String> {
         let text = text.trim();
         if text.is_empty() {
             return Err("empty number".to_string());
@@ -75,125 +673,846 @@ impl Fraction {
             (false, text)
         };
         let value = if let Some((a, b)) = body.split_once('/') {
-            let n: i128 = a.parse().map_err(|_| format!("bad number {text:?}"))?;
-            let d: i128 = b.parse().map_err(|_| format!("bad number {text:?}"))?;
-            if d == 0 {
+            let num = BigInt::parse(a)?;
+            let den = BigInt::parse(b)?;
+            if den.is_zero() {
                 return Err("division by zero in number literal".to_string());
             }
-            Self::new(n, d)?
+            let neg_den = den.is_negative();
+            let r = Self::new(num, den.mag)?;
+            if neg_den { r.negate() } else { r }
         } else if let Some((a, b)) = body.split_once('.') {
-            let int_part: i128 = if a.is_empty() { 0 } else { a.parse().map_err(|_| format!("bad number {text:?}"))? };
-            let frac_digits = b.len();
-            let frac_part: i128 = if b.is_empty() { 0 } else { b.parse().map_err(|_| format!("bad number {text:?}"))? };
-            let scale = 10i128
-                .checked_pow(frac_digits as u32)
-                .ok_or_else(|| format!("number too precise: {text:?}"))?;
-            Self::new(int_part * scale + frac_part, scale)?
+            let int_part = if a.is_empty() { BigUint::zero() } else { BigUint::parse_decimal(a)? };
+            let frac_part = if b.is_empty() { BigUint::zero() } else { BigUint::parse_decimal(b)? };
+            let scale = BigUint::pow10(b.len());
+            let num = int_part.mul_ref(&scale).add_ref(&frac_part);
+            Self::new(BigInt::from_parts(false, num), scale)?
         } else {
-            let n: i128 = body.parse().map_err(|_| format!("bad number {text:?}"))?;
-            Self::from_i128(n)
+            Self::new(BigInt::parse(body)?, BigUint::one())?
         };
-        Ok(if neg { -value } else { value })
+        Ok(if neg { value.negate() } else { value })
     }
 
-    /// Exact display: integer, terminating decimal, or reduced fraction.
-    pub fn display_exact(self) -> String {
-        if self.den == 1 {
-            return self.num.to_string();
+    fn display_exact(&self) -> String {
+        if self.is_integer() {
+            return self.num.to_decimal();
         }
-        let mut d = self.den;
-        let mut twos = 0u32;
-        let mut fives = 0u32;
-        while d % 2 == 0 {
-            d /= 2;
-            twos += 1;
-        }
-        while d % 5 == 0 {
-            d /= 5;
-            fives += 1;
-        }
-        if d == 1 {
-            let scale = twos.max(fives);
-            if let Some(factor) = 10i128.checked_pow(scale) {
-                let sign = if self.num < 0 { "-" } else { "" };
-                let scaled = self.num.abs().checked_mul(factor).unwrap_or(i128::MAX) / self.den;
-                let digits = scaled.to_string();
-                if scale == 0 {
-                    return format!("{sign}{digits}");
-                }
-                let mut padded = digits;
-                while padded.len() <= scale as usize {
-                    padded.insert(0, '0');
-                }
-                let split = padded.len() - scale as usize;
-                let (int_part, frac_part) = padded.split_at(split);
-                let frac_trimmed = frac_part.trim_end_matches('0');
-                if frac_trimmed.is_empty() {
-                    return format!("{sign}{int_part}");
-                }
-                return format!("{sign}{int_part}.{frac_trimmed}");
+        let mut d = self.den.clone();
+        let mut twos = 0usize;
+        let mut fives = 0usize;
+        loop {
+            let (q, r) = d.div_rem_small(2);
+            if r == 0 {
+                d = q;
+                twos += 1;
+            } else {
+                break;
             }
         }
-        format!("{}/{}", self.num, self.den)
+        loop {
+            let (q, r) = d.div_rem_small(5);
+            if r == 0 {
+                d = q;
+                fives += 1;
+            } else {
+                break;
+            }
+        }
+        if d == BigUint::one() && twos.max(fives) <= 10000 {
+            let scale = twos.max(fives);
+            let factor = BigUint::pow10(scale);
+            let scaled_abs = self.num.mag.mul_ref(&factor).div_rem(&self.den).0;
+            let digits = scaled_abs.to_decimal();
+            let sign = if self.num.is_negative() { "-" } else { "" };
+            if scale == 0 {
+                return format!("{sign}{digits}");
+            }
+            let mut padded = digits;
+            while padded.len() <= scale {
+                padded.insert(0, '0');
+            }
+            let split = padded.len() - scale;
+            let (int_part, frac_part) = padded.split_at(split);
+            let frac_trimmed = frac_part.trim_end_matches('0');
+            if frac_trimmed.is_empty() {
+                return format!("{sign}{int_part}");
+            }
+            return format!("{sign}{int_part}.{frac_trimmed}");
+        }
+        format!("{}/{}", self.num.to_decimal(), self.den.to_decimal())
     }
 }
 
-impl fmt::Display for Fraction {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.display_exact())
+// ───────────────────────────── general scalar number tower ─────────────────────────────
+
+/// Scalar value used by Luckin.
+///
+/// - `Rat` is an exact arbitrary-precision rational.
+/// - `Float` is an IEEE-754 double for transcendental / approximate geometry.
+/// - `Complex` is an approximate complex number for spinor / Clifford / metric work.
+/// Maximum estimated bit length for exact rational results of exponentiation
+/// and VM values.  This bounds memory/CPU for hostile or accidental blow-ups.
+pub const MAX_RATIONAL_BITS: usize = 1_000_000;
+
+#[derive(Clone, Debug)]
+pub enum Number {
+    Rat(BigRat),
+    Float(f64),
+    Complex { re: f64, im: f64 },
+}
+
+impl Default for Number {
+    fn default() -> Self {
+        Self::zero()
     }
 }
 
-impl fmt::Debug for Fraction {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.display_exact())
+/// Backwards-compatible name used throughout the crate.
+pub type Fraction = Number;
+
+impl Number {
+    pub fn new(num: i128, den: i128) -> Result<Self, String> {
+        Ok(Self::Rat(BigRat::from_i128(num, den)?))
+    }
+
+    pub fn from_i128(n: i128) -> Self {
+        Self::Rat(BigRat::new(BigInt::from_i128(n), BigUint::one()).unwrap())
+    }
+
+    pub fn from_float(x: f64) -> Self {
+        Self::Float(x)
+    }
+
+    pub fn complex(re: f64, im: f64) -> Self {
+        if im == 0.0 {
+            Self::Float(re)
+        } else {
+            Self::Complex { re, im }
+        }
+    }
+
+    pub fn zero() -> Self {
+        Self::Rat(BigRat::zero())
+    }
+
+    pub fn one() -> Self {
+        Self::Rat(BigRat::one())
+    }
+
+    pub fn is_zero(&self) -> bool {
+        match self {
+            Self::Rat(r) => r.is_zero(),
+            Self::Float(x) => *x == 0.0,
+            Self::Complex { re, im } => *re == 0.0 && *im == 0.0,
+        }
+    }
+
+    pub fn bit_len(&self) -> usize {
+        match self {
+            Self::Rat(r) => r.bit_len(),
+            Self::Float(_) => 64,
+            Self::Complex { .. } => 128,
+        }
+    }
+
+    pub fn checked_div(&self, rhs: &Self) -> Result<Self, String> {
+        if rhs.is_zero() {
+            return Err("division by zero".to_string());
+        }
+        Ok(div_numbers(self, rhs))
+    }
+
+    pub fn abs(&self) -> Self {
+        match self {
+            Self::Rat(r) => Self::Rat(r.abs()),
+            Self::Float(x) => Self::Float(x.abs()),
+            Self::Complex { re, im } => Self::Float((re * re + im * im).sqrt()),
+        }
+    }
+
+    pub fn is_real(&self) -> bool {
+        match self {
+            Self::Rat(_) | Self::Float(_) => true,
+            Self::Complex { im, .. } => *im == 0.0,
+        }
+    }
+
+    pub fn is_negative(&self) -> bool {
+        match self {
+            Self::Rat(r) => r.is_negative(),
+            Self::Float(x) => *x < 0.0,
+            Self::Complex { re, im } => *im == 0.0 && *re < 0.0,
+        }
+    }
+
+    pub fn to_f64(&self) -> f64 {
+        match self {
+            Self::Rat(r) => r.to_f64(),
+            Self::Float(x) => *x,
+            Self::Complex { re, .. } => *re,
+        }
+    }
+
+    fn to_complex(&self) -> (f64, f64) {
+        match self {
+            Self::Rat(r) => (r.to_f64(), 0.0),
+            Self::Float(x) => (*x, 0.0),
+            Self::Complex { re, im } => (*re, *im),
+        }
+    }
+
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("empty number".to_string());
+        }
+        // Accept parenthesized complex display form, e.g. `(1+2i)` or `(-1-2i)`.
+        if text.starts_with('(') && text.ends_with(')') && text.contains('i') {
+            let inner = &text[1..text.len() - 1];
+            let body = inner.strip_suffix('i').unwrap_or(inner);
+            let mut split = None;
+            let chars: Vec<char> = body.chars().collect();
+            for idx in (1..chars.len()).rev() {
+                if chars[idx] == '+' || chars[idx] == '-' {
+                    let prev = chars[idx - 1];
+                    if prev != 'e' && prev != 'E' {
+                        split = Some(idx);
+                        break;
+                    }
+                }
+            }
+            if let Some(idx) = split {
+                let re_text: String = chars[..idx].iter().collect();
+                let im_text: String = chars[idx..].iter().collect();
+                let re = Self::parse(&re_text)?.to_f64();
+                let im = Self::parse(&im_text)?.to_f64();
+                return Ok(Self::complex(re, im));
+            }
+        }
+        // Accept a trailing `i` as an imaginary literal, e.g. `2i`, `-3/2i`.
+        if let Some(body) = text.strip_suffix('i') {
+            if body.is_empty() || body == "+" {
+                return Ok(Self::complex(0.0, 1.0));
+            }
+            if body == "-" {
+                return Ok(Self::complex(0.0, -1.0));
+            }
+            let im = Self::parse(body)?.to_f64();
+            return Ok(Self::complex(0.0, im));
+        }
+        if text.contains('e') || text.contains('E') {
+            let x: f64 = text
+                .parse()
+                .map_err(|_| format!("invalid floating-point literal {text:?}"))?;
+            if !x.is_finite() {
+                return Err(format!("non-finite literal {text:?}"));
+            }
+            return Ok(Self::Float(x));
+        }
+        Ok(Self::Rat(BigRat::parse(text)?))
+    }
+
+    pub fn display_exact(&self) -> String {
+        match self {
+            Self::Rat(r) => r.display_exact(),
+            Self::Float(x) => format_float(*x),
+            Self::Complex { re, im } => {
+                let sign = if *im < 0.0 { "-" } else { "+" };
+                format!("({}{}{}i)", format_float(*re), sign, format_float(im.abs()))
+            }
+        }
+    }
+
+    pub fn is_integer(&self) -> bool {
+        match self {
+            Self::Rat(r) => r.is_integer(),
+            Self::Float(x) => x.is_finite() && x.fract() == 0.0,
+            Self::Complex { im, .. } => *im == 0.0 && self.is_integer_real(),
+        }
+    }
+
+    fn is_integer_real(&self) -> bool {
+        match self {
+            Self::Complex { re, im } => *im == 0.0 && re.is_finite() && re.fract() == 0.0,
+            _ => false,
+        }
+    }
+
+    pub fn is_half_integer(&self) -> bool {
+        match self {
+            Self::Rat(r) => r.is_half_integer(),
+            Self::Float(x) => {
+                if !x.is_finite() { return false; }
+                let twice = x * 2.0;
+                twice.fract() == 0.0 && x.fract() != 0.0
+            }
+            Self::Complex { re, im } => *im == 0.0 && Self::Float(*re).is_half_integer(),
+        }
+    }
+
+    pub fn is_even_integer(&self) -> bool {
+        match self {
+            Self::Rat(r) => r.is_even_integer(),
+            Self::Float(x) => x.is_finite() && x.fract() == 0.0 && x.rem_euclid(2.0) == 0.0,
+            Self::Complex { re, im } => *im == 0.0 && re.is_finite() && re.fract() == 0.0 && re.rem_euclid(2.0) == 0.0,
+        }
+    }
+
+    pub fn to_floor(&self) -> Result<Self, String> {
+        match self {
+            Self::Rat(r) => Ok(Self::Rat(BigRat::new(r.floor(), BigUint::one()).unwrap())),
+            Self::Float(x) => Ok(Self::Float(x.floor())),
+            Self::Complex { .. } => Err("floor requires a real number".to_string()),
+        }
+    }
+
+    pub fn to_ceil(&self) -> Result<Self, String> {
+        match self {
+            Self::Rat(r) => Ok(Self::Rat(BigRat::new(r.ceil(), BigUint::one()).unwrap())),
+            Self::Float(x) => Ok(Self::Float(x.ceil())),
+            Self::Complex { .. } => Err("ceil requires a real number".to_string()),
+        }
+    }
+
+    pub fn to_round(&self) -> Result<Self, String> {
+        match self {
+            Self::Rat(r) => {
+                let half = BigRat::from_i128(1, 2)?;
+                let rounded = if r.is_negative() {
+                    r.sub_ref(&half).ceil()
+                } else {
+                    r.add_ref(&half).floor()
+                };
+                Ok(Self::Rat(BigRat::new(rounded, BigUint::one()).unwrap()))
+            }
+            Self::Float(x) => Ok(Self::Float(x.round())),
+            Self::Complex { .. } => Err("round requires a real number".to_string()),
+        }
+    }
+
+    pub fn signum(&self) -> Result<Self, String> {
+        match self {
+            Self::Rat(r) => Ok(Self::from_i128(if r.is_zero() { 0 } else if r.is_negative() { -1 } else { 1 })),
+            Self::Float(x) => {
+                if x.is_nan() {
+                    Err("sign of NaN is undefined".to_string())
+                } else {
+                    Ok(Self::Float(if *x == 0.0 { 0.0 } else { x.signum() }))
+                }
+            }
+            Self::Complex { .. } => Err("sign requires a real number".to_string()),
+        }
+    }
+
+    /// Render a value as a Luckin source literal that parses back to the same
+    /// numeric value (used by the formatter for embedded constants).
+    pub fn render_literal(&self) -> String {
+        match self {
+            Self::Rat(r) => r.display_exact(),
+            Self::Float(x) => format!("{:e}", x),
+            Self::Complex { re, im } => format!("complex({:e}, {:e})", re, im),
+        }
+    }
+
+    pub fn is_finite(&self) -> bool {
+        match self {
+            Self::Rat(_) => true,
+            Self::Float(x) => x.is_finite(),
+            Self::Complex { re, im } => re.is_finite() && im.is_finite(),
+        }
+    }
+
+    pub fn is_nan(&self) -> bool {
+        match self {
+            Self::Rat(_) => false,
+            Self::Float(x) => x.is_nan(),
+            Self::Complex { re, im } => re.is_nan() || im.is_nan(),
+        }
+    }
+
+    pub fn is_complex(&self) -> bool {
+        matches!(self, Self::Complex { im, .. } if *im != 0.0)
+    }
+
+    pub fn sinh(&self) -> Self {
+        match self {
+            Self::Complex { re, im } => Self::complex(re.sinh() * im.cos(), re.cosh() * im.sin()),
+            _ => Self::Float(self.to_f64().sinh()),
+        }
+    }
+
+    pub fn cosh(&self) -> Self {
+        match self {
+            Self::Complex { re, im } => Self::complex(re.cosh() * im.cos(), re.sinh() * im.sin()),
+            _ => Self::Float(self.to_f64().cosh()),
+        }
+    }
+
+    pub fn tanh(&self) -> Self {
+        self.sinh() / self.cosh()
+    }
+
+    pub fn asin(&self) -> Self {
+        match self {
+            Self::Complex { .. } => {
+                // asin(z) = -i ln(i z + sqrt(1 - z^2))
+                let i = Self::complex(0.0, 1.0);
+                let one = Self::one();
+                let z2 = self.clone() * self.clone();
+                let inner = i.clone() * self.clone() + (one - z2).sqrt().unwrap_or_else(|_| Self::Float(f64::NAN));
+                -(i * inner.ln().unwrap_or_else(|_| Self::Float(f64::NAN)))
+            }
+            _ => {
+                let x = self.to_f64();
+                if (-1.0..=1.0).contains(&x) {
+                    Self::Float(x.asin())
+                } else {
+                    let z = Self::Float(x);
+                    let i = Self::complex(0.0, 1.0);
+                    let inner = i.clone() * z.clone() + (Self::one() - z.clone() * z).sqrt().unwrap_or_else(|_| Self::Float(f64::NAN));
+                    -(i * inner.ln().unwrap_or_else(|_| Self::Float(f64::NAN)))
+                }
+            }
+        }
+    }
+
+    pub fn acos(&self) -> Self {
+        let pi_over_2 = Self::Float(std::f64::consts::FRAC_PI_2);
+        pi_over_2 - self.asin()
+    }
+
+    pub fn atan(&self) -> Self {
+        match self {
+            Self::Complex { .. } => {
+                let i = Self::complex(0.0, 1.0);
+                let one = Self::one();
+                let inner = (one.clone() - i.clone() * self.clone())
+                    / (one + i.clone() * self.clone());
+                let half_i = Self::complex(0.0, 0.5);
+                half_i * inner.ln().unwrap_or_else(|_| Self::Float(f64::NAN))
+            }
+            _ => Self::Float(self.to_f64().atan()),
+        }
+    }
+
+    pub fn atanh(&self) -> Result<Self, String> {
+        match self {
+            Self::Complex { re, im } => {
+                if *im == 0.0 && (*re == 1.0 || *re == -1.0) {
+                    return Err("atanh is undefined at +-1".to_string());
+                }
+                let one = Self::one();
+                let inner = (one.clone() + self.clone()).checked_div(&(one - self.clone()))?;
+                Ok(inner.ln()? / Self::Float(2.0))
+            }
+            _ => {
+                let x = self.to_f64();
+                if !x.is_finite() {
+                    return Err("atanh requires a finite input".to_string());
+                }
+                if x == 1.0 || x == -1.0 {
+                    return Err("atanh is undefined at +-1".to_string());
+                }
+                if x.abs() > 1.0 {
+                    let z = Self::Float(x);
+                    let one = Self::one();
+                    let inner = (one.clone() + z.clone()).checked_div(&(one - z))?;
+                    Ok(inner.ln()? / Self::Float(2.0))
+                } else {
+                    Ok(Self::Float(x.atanh()))
+                }
+            }
+        }
+    }
+
+    pub fn pow_number(&self, exp: &Self) -> Result<Self, String> {
+        // Exact rational / integer fast path preserves exactness.
+        if let (Self::Rat(base), Self::Rat(e)) = (self, exp) {
+            if e.is_integer() {
+                if let Some(n) = e.num.to_i128() {
+                    let mag_n = n.unsigned_abs();
+                    if mag_n <= 10000 {
+                        if mag_n > 0 && base.bit_len().saturating_mul(mag_n as usize) > MAX_RATIONAL_BITS {
+                            return Err(format!(
+                                "rational power result would exceed {} bits",
+                                MAX_RATIONAL_BITS
+                            ));
+                        }
+                        if n >= 0 {
+                            return Ok(Self::Rat(BigRat::new(
+                                base.num.pow_int(n as usize),
+                                base.den.pow_u32(n as u32),
+                            )?));
+                        }
+                        if base.is_zero() {
+                            return Err("division by zero: 0 raised to a negative power".to_string());
+                        }
+                        let pos = Self::Rat(BigRat::new(
+                            base.num.pow_int(mag_n as usize),
+                            base.den.pow_u32(mag_n as u32),
+                        )?);
+                        return Ok(Self::one() / pos);
+                    }
+                }
+            }
+        }
+        if self.is_zero() {
+            if let Some(ord) = exp.partial_cmp(&Self::zero()) {
+                if ord == Ordering::Greater {
+                    return Ok(Self::zero());
+                }
+            }
+            return Err("0 cannot be raised to a non-positive power".to_string());
+        }
+        // Real positive base with real exponent can stay real.
+        if self.is_real() && exp.is_real() {
+            let b = self.to_f64();
+            let e = exp.to_f64();
+            if b > 0.0 {
+                let v = b.powf(e);
+                if !v.is_finite() {
+                    return Err(format!("pow result is non-finite: {b}^{e}"));
+                }
+                return Ok(Self::Float(v));
+            }
+        }
+        // General complex exponential: z^w = exp(w * ln z).
+        let lnz = self.ln()?;
+        let prod = exp.clone() * lnz;
+        Ok(prod.exp())
+    }
+
+    pub fn to_nonneg_integer(&self, limit: usize) -> Result<usize, String> {
+        match self {
+            Self::Rat(r) => r
+                .to_nonneg_usize(limit)
+                .ok_or_else(|| format!("expected non-negative integer <= {limit}, got {}", self.display_exact())),
+            Self::Float(x) => {
+                if x.is_finite() && *x >= 0.0 && x.fract() == 0.0 && *x <= limit as f64 {
+                    Ok(*x as usize)
+                } else {
+                    Err(format!("expected non-negative integer <= {limit}, got {}", self.display_exact()))
+                }
+            }
+            Self::Complex { .. } => Err("expected a real integer, got complex number".to_string()),
+        }
+    }
+
+    pub fn as_nonneg_usize(&self) -> Option<usize> {
+        match self {
+            Self::Rat(r) => r.to_nonneg_usize(usize::MAX),
+            _ => None,
+        }
+    }
+
+    pub fn to_i128_exact(&self) -> Option<i128> {
+        match self {
+            Self::Rat(r) if r.is_integer() => r.num.to_i128(),
+            _ => None,
+        }
+    }
+
+    pub fn re(&self) -> Self {
+        match self {
+            Self::Rat(_) | Self::Float(_) => self.clone(),
+            Self::Complex { re, .. } => Self::Float(*re),
+        }
+    }
+
+    pub fn im(&self) -> Self {
+        match self {
+            Self::Rat(_) | Self::Float(_) => Self::zero(),
+            Self::Complex { im, .. } => Self::Float(*im),
+        }
+    }
+
+    pub fn conj(&self) -> Self {
+        match self {
+            Self::Complex { re, im } => Self::Complex { re: *re, im: -im },
+            _ => self.clone(),
+        }
+    }
+
+    pub fn norm_sq(&self) -> Self {
+        match self {
+            Self::Rat(r) => Self::Rat(r.mul_ref(r)),
+            Self::Float(x) => Self::Float(x * x),
+            Self::Complex { re, im } => Self::Float(re * re + im * im),
+        }
+    }
+
+    pub fn arg(&self) -> Self {
+        match self {
+            Self::Rat(r) => Self::Float(if r.is_negative() { std::f64::consts::PI } else { 0.0 }),
+            Self::Float(x) => Self::Float(if *x < 0.0 { std::f64::consts::PI } else { 0.0 }),
+            Self::Complex { re, im } => Self::Float(im.atan2(*re)),
+        }
+    }
+
+    pub fn sqrt(&self) -> Result<Self, String> {
+        match self {
+            Self::Rat(r) => {
+                if r.is_negative() {
+                    let mag = r.abs();
+                    let root = Self::Rat(mag).sqrt()?;
+                    return Ok(Self::complex(0.0, root.to_f64()));
+                }
+                let nroot = r.num.mag.sqrt_floor();
+                let droot = r.den.sqrt_floor();
+                let exact_n = nroot.mul_ref(&nroot) == r.num.mag;
+                let exact_d = droot.mul_ref(&droot) == r.den;
+                if exact_n && exact_d {
+                    Ok(Self::Rat(BigRat::new(BigInt::from_parts(false, nroot), droot)?))
+                } else {
+                    Ok(Self::Float(r.to_f64().sqrt()))
+                }
+            }
+            Self::Float(x) => {
+                if *x < 0.0 {
+                    Ok(Self::complex(0.0, (-*x).sqrt()))
+                } else {
+                    Ok(Self::Float(x.sqrt()))
+                }
+            }
+            Self::Complex { re, im } => {
+                let r = (re * re + im * im).sqrt();
+                let a = ((r + *re) / 2.0).max(0.0).sqrt();
+                let b = ((r - *re) / 2.0).max(0.0).sqrt() * if *im < 0.0 { -1.0 } else { 1.0 };
+                Ok(Self::complex(a, b))
+            }
+        }
+    }
+
+    pub fn exp(&self) -> Self {
+        match self {
+            Self::Complex { re, im } => {
+                let e = re.exp();
+                Self::complex(e * im.cos(), e * im.sin())
+            }
+            _ => Self::Float(self.to_f64().exp()),
+        }
+    }
+
+    pub fn ln(&self) -> Result<Self, String> {
+        match self {
+            Self::Complex { re, im } => Ok(Self::complex(
+                (re * re + im * im).sqrt().ln(),
+                im.atan2(*re),
+            )),
+            _ => {
+                let x = self.to_f64();
+                if x > 0.0 {
+                    Ok(Self::Float(x.ln()))
+                } else if x < 0.0 {
+                    Ok(Self::complex(x.abs().ln(), std::f64::consts::PI))
+                } else {
+                    Err("ln is undefined at 0".to_string())
+                }
+            }
+        }
+    }
+
+    pub fn sin(&self) -> Self {
+        match self {
+            Self::Complex { re, im } => Self::complex(re.sin() * im.cosh(), re.cos() * im.sinh()),
+            _ => Self::Float(self.to_f64().sin()),
+        }
+    }
+
+    pub fn cos(&self) -> Self {
+        match self {
+            Self::Complex { re, im } => Self::complex(re.cos() * im.cosh(), -re.sin() * im.sinh()),
+            _ => Self::Float(self.to_f64().cos()),
+        }
+    }
+
+    pub fn tan(&self) -> Self {
+        self.sin() / self.cos()
+    }
+
+    pub fn cis(theta: &Self) -> Result<Self, String> {
+        if !theta.is_real() {
+            return Err("cis requires a real angle".to_string());
+        }
+        let t = theta.to_f64();
+        Ok(Self::complex(t.cos(), t.sin()))
+    }
+
+    pub fn pow_int(&self, exp: usize) -> Self {
+        let mut result = Self::one();
+        let mut base = self.clone();
+        let mut n = exp;
+        while n > 0 {
+            if n & 1 == 1 {
+                result = result * base.clone();
+            }
+            n >>= 1;
+            if n > 0 {
+                base = base.clone() * base;
+            }
+        }
+        result
     }
 }
 
-impl Add for Fraction {
-    type Output = Fraction;
-    fn add(self, rhs: Fraction) -> Fraction {
-        Fraction::new(self.num * rhs.den + rhs.num * self.den, self.den * rhs.den).unwrap()
+fn format_float(x: f64) -> String {
+    if x.is_nan() {
+        return "NaN".to_string();
+    }
+    if x.is_infinite() {
+        return if x.is_sign_negative() { "-inf".to_string() } else { "inf".to_string() };
+    }
+    if x == 0.0 {
+        return "0".to_string();
+    }
+    let s = format!("{:.12}", x);
+    let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+    trimmed.to_string()
+}
+
+impl PartialEq for Number {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Rat(a), Self::Rat(b)) => a.cmp_ref(b) == Ordering::Equal,
+            (Self::Float(a), Self::Float(b)) => a == b,
+            (Self::Complex { re: ar, im: ai }, Self::Complex { re: br, im: bi }) => ar == br && ai == bi,
+            (Self::Rat(r), Self::Float(x)) | (Self::Float(x), Self::Rat(r)) => r.to_f64() == *x,
+            (Self::Rat(r), Self::Complex { re, im }) | (Self::Complex { re, im }, Self::Rat(r)) => {
+                *im == 0.0 && r.to_f64() == *re
+            }
+            (Self::Float(x), Self::Complex { re, im }) | (Self::Complex { re, im }, Self::Float(x)) => {
+                *im == 0.0 && x == re
+            }
+        }
     }
 }
 
-impl Sub for Fraction {
-    type Output = Fraction;
-    fn sub(self, rhs: Fraction) -> Fraction {
-        Fraction::new(self.num * rhs.den - rhs.num * self.den, self.den * rhs.den).unwrap()
-    }
-}
-
-impl Mul for Fraction {
-    type Output = Fraction;
-    fn mul(self, rhs: Fraction) -> Fraction {
-        Fraction::new(self.num * rhs.num, self.den * rhs.den).unwrap()
-    }
-}
-
-impl Div for Fraction {
-    type Output = Fraction;
-    fn div(self, rhs: Fraction) -> Fraction {
-        assert!(rhs.num != 0, "division by zero");
-        Fraction::new(self.num * rhs.den, self.den * rhs.num).unwrap()
-    }
-}
-
-impl Neg for Fraction {
-    type Output = Fraction;
-    fn neg(self) -> Fraction {
-        Fraction { num: -self.num, den: self.den }
-    }
-}
-
-impl PartialOrd for Fraction {
+impl PartialOrd for Number {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
+        match (self, other) {
+            (Self::Rat(a), Self::Rat(b)) => Some(a.cmp_ref(b)),
+            (Self::Float(a), Self::Float(b)) => a.partial_cmp(b),
+            (Self::Rat(a), Self::Float(b)) => a.to_f64().partial_cmp(b),
+            (Self::Float(a), Self::Rat(b)) => a.partial_cmp(&b.to_f64()),
+            (Self::Complex { re: ar, im: ai }, Self::Complex { re: br, im: bi }) => {
+                if *ai == 0.0 && *bi == 0.0 { ar.partial_cmp(br) } else { None }
+            }
+            (Self::Complex { re, im }, Self::Float(x)) | (Self::Float(x), Self::Complex { re, im }) => {
+                if *im == 0.0 { re.partial_cmp(x) } else { None }
+            }
+            (Self::Complex { re, im }, Self::Rat(r)) | (Self::Rat(r), Self::Complex { re, im }) => {
+                if *im == 0.0 { re.partial_cmp(&r.to_f64()) } else { None }
+            }
+        }
     }
 }
 
-impl Ord for Fraction {
-    fn cmp(&self, other: &Self) -> Ordering {
-        (self.num * other.den).cmp(&(other.num * self.den))
+impl fmt::Display for Number {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.display_exact())
+    }
+}
+
+fn add_numbers(a: &Number, b: &Number) -> Number {
+    match (a, b) {
+        (Number::Rat(x), Number::Rat(y)) => Number::Rat(x.add_ref(y)),
+        (Number::Float(x), Number::Float(y)) => Number::Float(x + y),
+        (Number::Rat(x), Number::Float(y)) | (Number::Float(y), Number::Rat(x)) => {
+            Number::Float(x.to_f64() + y)
+        }
+        _ => {
+            let (ar, ai) = a.to_complex();
+            let (br, bi) = b.to_complex();
+            Number::complex(ar + br, ai + bi)
+        }
+    }
+}
+
+fn sub_numbers(a: &Number, b: &Number) -> Number {
+    match (a, b) {
+        (Number::Rat(x), Number::Rat(y)) => Number::Rat(x.sub_ref(y)),
+        (Number::Float(x), Number::Float(y)) => Number::Float(x - y),
+        (Number::Rat(x), Number::Float(y)) => Number::Float(x.to_f64() - y),
+        (Number::Float(x), Number::Rat(y)) => Number::Float(x - y.to_f64()),
+        _ => {
+            let (ar, ai) = a.to_complex();
+            let (br, bi) = b.to_complex();
+            Number::complex(ar - br, ai - bi)
+        }
+    }
+}
+
+fn mul_numbers(a: &Number, b: &Number) -> Number {
+    match (a, b) {
+        (Number::Rat(x), Number::Rat(y)) => Number::Rat(x.mul_ref(y)),
+        (Number::Float(x), Number::Float(y)) => Number::Float(x * y),
+        (Number::Rat(x), Number::Float(y)) | (Number::Float(y), Number::Rat(x)) => {
+            Number::Float(x.to_f64() * y)
+        }
+        _ => {
+            let (ar, ai) = a.to_complex();
+            let (br, bi) = b.to_complex();
+            Number::complex(ar * br - ai * bi, ar * bi + ai * br)
+        }
+    }
+}
+
+fn div_numbers(a: &Number, b: &Number) -> Number {
+    match (a, b) {
+        (Number::Rat(x), Number::Rat(y)) => {
+            if y.is_zero() {
+                Number::Float(f64::NAN)
+            } else {
+                Number::Rat(x.div_ref(y))
+            }
+        }
+        (Number::Float(x), Number::Float(y)) => Number::Float(x / y),
+        (Number::Rat(x), Number::Float(y)) => Number::Float(x.to_f64() / y),
+        (Number::Float(x), Number::Rat(y)) => Number::Float(x / y.to_f64()),
+        _ => {
+            let (ar, ai) = a.to_complex();
+            let (br, bi) = b.to_complex();
+            let denom = br * br + bi * bi;
+            Number::complex((ar * br + ai * bi) / denom, (ai * br - ar * bi) / denom)
+        }
+    }
+}
+
+impl Add for Number {
+    type Output = Number;
+    fn add(self, rhs: Number) -> Number {
+        add_numbers(&self, &rhs)
+    }
+}
+
+impl Sub for Number {
+    type Output = Number;
+    fn sub(self, rhs: Number) -> Number {
+        sub_numbers(&self, &rhs)
+    }
+}
+
+impl Mul for Number {
+    type Output = Number;
+    fn mul(self, rhs: Number) -> Number {
+        mul_numbers(&self, &rhs)
+    }
+}
+
+impl Div for Number {
+    type Output = Number;
+    fn div(self, rhs: Number) -> Number {
+        div_numbers(&self, &rhs)
+    }
+}
+
+impl Neg for Number {
+    type Output = Number;
+    fn neg(self) -> Number {
+        match self {
+            Number::Rat(r) => Number::Rat(r.negate()),
+            Number::Float(x) => Number::Float(-x),
+            Number::Complex { re, im } => Number::Complex { re: -re, im: -im },
+        }
     }
 }

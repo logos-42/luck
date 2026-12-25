@@ -53,28 +53,52 @@ fn lex(source: &str) -> Result<Vec<Token>, LangError> {
             tokens.push(Token { kind: TokKind::Ident(text), line });
             continue;
         }
-        if c.is_ascii_digit() {
+        if c.is_ascii_digit() || (c == '.' && i + 1 < chars.len() && chars[i + 1].is_ascii_digit()) {
             let start = i;
-            while i < chars.len() && chars[i].is_ascii_digit() {
+            if c == '.' {
                 i += 1;
+                while i < chars.len() && chars[i].is_ascii_digit() {
+                    i += 1;
+                }
+            } else {
+                while i < chars.len() && chars[i].is_ascii_digit() {
+                    i += 1;
+                }
+                if i < chars.len() && chars[i] == '/' {
+                    // fraction literal
+                    i += 1;
+                    let dstart = i;
+                    while i < chars.len() && chars[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                    if dstart == i {
+                        return Err(LangError::at(line, "expected digits after '/' in number"));
+                    }
+                } else if i < chars.len() && chars[i] == '.' && i + 1 < chars.len() && chars[i + 1].is_ascii_digit() {
+                    i += 1;
+                    while i < chars.len() && chars[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                }
             }
-            if i < chars.len() && chars[i] == '/' {
-                // fraction literal
-                let slash = i;
+            // Scientific notation: 1e-3, 2.5E+4
+            if i < chars.len() && (chars[i] == 'e' || chars[i] == 'E') {
+                let save = i;
                 i += 1;
-                let dstart = i;
+                if i < chars.len() && (chars[i] == '+' || chars[i] == '-') {
+                    i += 1;
+                }
+                let estart = i;
                 while i < chars.len() && chars[i].is_ascii_digit() {
                     i += 1;
                 }
-                if dstart == i {
-                    return Err(LangError::at(line, "expected digits after '/' in number"));
+                if estart == i {
+                    i = save;
                 }
-                let _ = slash;
-            } else if i < chars.len() && chars[i] == '.' && i + 1 < chars.len() && chars[i + 1].is_ascii_digit() {
+            }
+            // Optional imaginary suffix on numeric literal, e.g. 2i.
+            if i < chars.len() && chars[i] == 'i' && (i + 1 >= chars.len() || !(chars[i + 1].is_ascii_alphanumeric() || chars[i + 1] == '_')) {
                 i += 1;
-                while i < chars.len() && chars[i].is_ascii_digit() {
-                    i += 1;
-                }
             }
             let text: String = chars[start..i].iter().collect();
             tokens.push(Token { kind: TokKind::Number(text), line });
@@ -100,12 +124,12 @@ fn lex(source: &str) -> Result<Vec<Token>, LangError> {
         }
         // multi-char operators
         let two: String = chars[i..(i + 2).min(chars.len())].iter().collect();
-        if ["==", "!=", "<=", ">=", "&&", "||"].contains(&two.as_str()) {
+        if ["==", "!=", "<=", ">=", "&&", "||", "**"].contains(&two.as_str()) {
             tokens.push(Token { kind: TokKind::Op(two), line });
             i += 2;
             continue;
         }
-        if "=<>+-*/!".contains(c) {
+        if "=<>+-*/!%".contains(c) {
             tokens.push(Token { kind: TokKind::Op(c.to_string()), line });
             i += 1;
             continue;
@@ -216,10 +240,10 @@ impl Parser {
 
     fn expect_int(&mut self) -> Result<(usize, usize), LangError> {
         let (v, line) = self.expect_number()?;
-        if v.den != 1 || v.num < 0 {
-            return Err(LangError::at(line, "expected non-negative integer"));
-        }
-        Ok((v.num as usize, line))
+        let n = v
+            .to_nonneg_integer(usize::MAX)
+            .map_err(|_| LangError::at(line, "expected non-negative integer"))?;
+        Ok((n, line))
     }
 
     fn expect_stmt_end(&mut self) -> Result<(), LangError> {
@@ -631,6 +655,8 @@ impl Parser {
                 BinOp::Mul
             } else if self.is_op("/") {
                 BinOp::Div
+            } else if self.is_op("%") {
+                BinOp::Mod
             } else {
                 break;
             };
@@ -653,7 +679,18 @@ impl Parser {
             self.advance();
             return self.parse_unary();
         }
-        self.parse_primary()
+        self.parse_power()
+    }
+
+    fn parse_power(&mut self) -> Result<Expr, LangError> {
+        let left = self.parse_primary()?;
+        if self.is_op("**") {
+            let line = self.cur().line;
+            self.advance();
+            let right = self.parse_unary()?;
+            return Ok(Expr::Binary { op: BinOp::Pow, left: Box::new(left), right: Box::new(right), line });
+        }
+        Ok(left)
     }
 
     fn parse_primary(&mut self) -> Result<Expr, LangError> {
@@ -714,6 +751,9 @@ impl Parser {
                     "kappa" => Ok(Expr::Kappa(tok.line)),
                     "true" => Ok(Expr::Number(Fraction::one(), tok.line)),
                     "false" => Ok(Expr::Number(Fraction::zero(), tok.line)),
+                    "pi" => Ok(Expr::Number(Fraction::from_float(std::f64::consts::PI), tok.line)),
+                    "tau" => Ok(Expr::Number(Fraction::from_float(std::f64::consts::TAU), tok.line)),
+                    "e" => Ok(Expr::Number(Fraction::from_float(std::f64::consts::E), tok.line)),
                     _ => {
                         if self.is_punct('(') {
                             self.advance();
@@ -796,7 +836,9 @@ impl Parser {
                         || self.is_op("+")
                         || self.is_op("-")
                         || self.is_op("*")
-                        || self.is_op("/");
+                        || self.is_op("/")
+                        || self.is_op("%")
+                        || self.is_op("**");
                     if !continues_value {
                         return Ok(inner);
                     }

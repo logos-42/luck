@@ -3,7 +3,7 @@ use std::fs;
 use std::path::Path;
 
 use luckin::analyzer::analyze;
-use luckin::asm::{parse_asm, run_asm};
+use luckin::asm::{parse_asm, run_asm, run_asm_with_config, VmConfig};
 use luckin::fraction::Fraction;
 use luckin::*;
 
@@ -594,4 +594,163 @@ fn phase_variables_are_lexically_scoped_and_shiftable() {
         "#,
     );
     assert_eq!(res.steps, 0);
+}
+
+#[test]
+fn numeric_tower_exact_float_complex_and_math() {
+    let src = r#"
+        assert 1/3 + 1/6 == 1/2
+        assert 2 ** 100 == 1267650600228229401496703205376
+        assert 7 % 3 == 1
+        assert sqrt(9) == 3
+        assert sqrt(2) * sqrt(2) > 1
+        assert sin(0) == 0
+        assert cos(0) == 1
+        assert tan(0) == 0
+        assert exp(0) == 1
+        assert ln(exp(1)) == 1
+        assert sinh(0) == 0
+        assert cosh(0) == 1
+        assert tanh(0) == 0
+        assert asin(0) == 0
+        assert acos(1) == 0
+        assert atan(0) == 0
+        assert atan2(1, 0) > 1
+        assert ceil(7/3) == 3
+        assert ceil(-7/3) == -2
+        assert round(5/2) == 3
+        assert round(-7/5) == -1
+        assert round(-3/2) == -2
+        assert sign(-4) == -1
+        assert sign(0) == 0
+        assert complex(3, 4) == 3 + 4i
+        assert norm_sq(3 + 4i) == 25
+        assert abs(3 + 4i) == 5
+        assert conj(3 + 4i) == 3 - 4i
+        assert re(3 + 4i) == 3
+        assert im(3 + 4i) == 4
+        assert cis_turns(1/2) == -1
+        assert cis_turns(1/4) == 1i
+        assert spinor_u(1/2) == 1i
+        assert spinor_u(1) == -1
+        assert polar(2, 0) == 2
+        print 2 ** 100
+        print complex(1, 2)
+        print sqrt(2)
+        "#;
+    let res = run(src);
+    assert_eq!(res.outputs[0], "(2 ** 100) = 1267650600228229401496703205376");
+    assert_eq!(res.outputs[1], "complex(1, 2) = (1+2i)");
+    assert!(res.outputs[2].starts_with("sqrt(2) = 1.414213562"));
+    let asm = compile_source(src, "asm").unwrap();
+    let via_asm = run_asm_source(&asm).unwrap();
+    assert_eq!(via_asm.outputs, res.outputs);
+}
+
+#[test]
+fn geometry_metric_and_spacetime_builtins() {
+    let src = r#"
+        assert dot2(1, 2, 3, 4) == 11
+        assert dot3(1, 2, 3, 4, 5, 6) == 32
+        assert cross2(1, 2, 3, 4) == -2
+        assert cross_x(1, 2, 3, 4, 5, 6) == -3
+        assert cross_y(1, 2, 3, 4, 5, 6) == 6
+        assert cross_z(1, 2, 3, 4, 5, 6) == -3
+        assert norm2(3, 4) == 5
+        assert norm3(2, 3, 6) == 7
+        assert dist2(0, 0, 3, 4) == 5
+        assert dist3(0, 0, 0, 2, 3, 6) == 7
+        assert det2(3/4, 1/4, 1/4, -1/4) == -1/4
+        assert det3(1, 2, 3, 0, 1, 4, 5, 6, 0) == 1
+        assert det4(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1) == 1
+        assert gram_det2(1, 2, 3, 4) == 4
+        assert gamma(0, 1) == 1
+        assert rapidity(0, 1) == 0
+        assert gordon_tx(1, 2) == 1/4
+        assert gordon_xx(2) == -1/4
+        assert gordon_det(1, 2) == -1/4
+        assert minkowski_dot1(1, 0, 1, 0, 2) == 1
+        assert geodesic_interval(1, 2, 0, 0, 2) == 0
+        assert newtonian_phi(1, 1, 1) == -1
+        assert escape_velocity(1, 1, 1) == sqrt(2)
+        assert orbital_velocity(1, 1, 1) == 1
+        assert schwarzschild_radius(1, 1, 1) == 2
+        assert lorentz_t(1, 0, 0, 1) == 1
+        assert lorentz_x(1, 0, 0, 1) == 0
+        assert det3(1, 0, 0, 0, 1, 0, 0, 0, 1 + 2i) == 1 + 2i
+        assert det_n(2, 1, 2, 3, 4) == -2
+        assert det_n(3, 1, 2, 3, 0, 1, 4, 5, 6, 0) == 1
+        assert det_n(3, 1, 2, 3, 2, 4, 6, 0, 0, 1) == 0
+        assert det_n(4, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1) == 1
+        assert det_n(2, 1 + 2i, 0, 0, 1) == 1 + 2i
+        assert dot_n(2, 1, 2, 3, 4) == 11
+        assert dot_n(3, 1, 2, 3, 4, 5, 6) == 32
+        assert minkowski_dot4(1, 0, 0, 0, 1, 0, 0, 0, 2) == 1
+        assert minkowski_dot4(1, 2, 0, 0, 1, 2, 0, 0, 2) == 0
+        assert rank2_mass_sq(1 + 2i, 0, 0, 1) == 5
+        print norm3(2, 3, 6)
+        print gamma(1, 2)
+        "#;
+    let res = run(src);
+    assert_eq!(res.outputs[0], "norm3(2, 3, 6) = 7");
+    assert!(res.outputs[1].starts_with("gamma(1, 2) = 1.154700"));
+    let asm = compile_source(src, "asm").unwrap();
+    let via_asm = run_asm_source(&asm).unwrap();
+    assert_eq!(via_asm.outputs, res.outputs);
+}
+
+#[test]
+fn vm_fuel_stack_and_domain_errors() {
+    let src = "let n = 0\nwhile true {\n set n = n + 1\n}\n";
+    let program = parse_source(src).unwrap();
+    let analysis = analyze(&program);
+    let instrs = luckin::asm::compile_program(&program, &analysis).unwrap();
+    let cfg = VmConfig { max_steps: 200, ..VmConfig::default() };
+    let err = run_asm_with_config(&instrs, &cfg).unwrap_err();
+    assert!(err.message.contains("step limit"));
+
+    assert!(run_source("assert 1 / 0 == 0\n").is_err());
+    assert!(run_source("assert ln(0) == 0\n").is_err());
+    assert!(run_source("assert atanh(1) == 0\n").is_err());
+    assert!(run_source("assert gamma(1, 0) == 0\n").is_err());
+    assert!(run_source("assert det3(1, 2) == 0\n").is_err());
+    assert!(run_source("assert det_n(33, 1) == 0\n").is_err());
+    assert!(run_source("assert det_n(2, 1, 2, 3) == 0\n").is_err());
+
+    // Library-level checked division and domain errors must not panic.
+    assert!(Fraction::new(1, 2).unwrap().checked_div(&Fraction::zero()).is_err());
+    let nan = Fraction::one() / Fraction::zero();
+    assert!(nan.is_nan());
+    assert!(Fraction::one().atanh().is_err());
+    assert!(Fraction::from_i128(-1).atanh().is_err());
+
+    // Value-size limit bounds exact rational growth.
+    let program = parse_source("assert 2 ** 1000 > 0\n").unwrap();
+    let analysis = analyze(&program);
+    let instrs = luckin::asm::compile_program(&program, &analysis).unwrap();
+    let cfg = VmConfig { max_value_bits: 128, ..VmConfig::default() };
+    let err = run_asm_with_config(&instrs, &cfg).unwrap_err();
+    assert!(err.message.contains("value size limit"));
+}
+
+#[test]
+fn formatter_roundtrip_is_semantically_preserving() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+    for entry in fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|s| s.to_str()) != Some("luckin") {
+            continue;
+        }
+        let src = fs::read_to_string(&path).unwrap();
+        let program = parse_source(&src).unwrap();
+        let formatted = luckin::ast::render_program(&program);
+        let reparsed = parse_source(&formatted)
+            .unwrap_or_else(|e| panic!("formatted {} does not parse: {e}\n{formatted}", path.display()));
+        assert_eq!(luckin::ast::render_program(&reparsed), formatted, "{}", path.display());
+        let r1 = run(&src);
+        let r2 = run(&formatted);
+        assert_eq!(r1.outputs, r2.outputs, "{}", path.display());
+        assert_eq!(r1.fields, r2.fields, "{}", path.display());
+        assert_eq!(r1.mus, r2.mus, "{}", path.display());
+    }
 }

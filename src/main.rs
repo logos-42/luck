@@ -1,5 +1,6 @@
 use std::env;
 use std::fs;
+use std::io::{self, BufRead, Write};
 use std::process;
 
 use luckin::analyzer::analyze;
@@ -17,6 +18,13 @@ fn usage() -> String {
         "  check <file.luckin> [--json]",
         "  compile <file.luckin> [--target plan|asm] [--json] [-o <file>]",
         "  run-asm <file.asm> [--json] [--no-summary]",
+        "  fmt <file.luckin> [--write|--check]",
+        "  repl",
+        "  version",
+        "",
+        "Environment:",
+        "  LUCKIN_MAX_STEPS, LUCKIN_MAX_STACK, LUCKIN_MAX_CALL_DEPTH, LUCKIN_MAX_OUTPUTS,",
+        "  LUCKIN_MAX_VALUE_BITS",
         "",
         "Examples:",
         "  luckin run examples/program.luckin",
@@ -37,7 +45,7 @@ fn print_summary(fields: &std::collections::BTreeMap<String, Vec<Fraction>>, mus
     }
     for (name, mu) in mus {
         println!("mu {name} = {}", mu.display_exact());
-        println!("massfactor {name} = {}", (Fraction::one() - *mu).display_exact());
+        println!("massfactor {name} = {}", (Fraction::one() - mu.clone()).display_exact());
     }
     println!("cost = {}", cost.display_exact());
     println!("steps = {steps}");
@@ -237,10 +245,158 @@ fn cmd_run_asm(args: &[String]) -> Result<i32, LangError> {
     Ok(0)
 }
 
+fn cmd_fmt(args: &[String]) -> Result<i32, LangError> {
+    let file = args.first().ok_or_else(|| LangError::new("fmt: missing file"))?;
+    let write = args.iter().any(|a| a == "--write" || a == "-w");
+    let check = args.iter().any(|a| a == "--check");
+    let source = load(file)?;
+    let program = parse_source(&source)?;
+    let formatted = render_program(&program);
+    if check {
+        if source == formatted {
+            Ok(0)
+        } else {
+            eprintln!("{file}: would be reformatted");
+            Ok(1)
+        }
+    } else if write {
+        fs::write(file, &formatted).map_err(|e| LangError::new(format!("{file}: {e}")))?;
+        Ok(0)
+    } else {
+        print!("{formatted}");
+        Ok(0)
+    }
+}
+
+fn is_statement_start(line: &str) -> bool {
+    let first = line.split_whitespace().next().unwrap_or("");
+    matches!(
+        first,
+        "field" | "region" | "snapshot" | "mu" | "param" | "phase" | "shift"
+            | "let" | "set" | "flatten" | "update" | "print" | "assert" | "repeat"
+            | "for" | "if" | "while" | "break" | "continue" | "return" | "fn"
+    )
+}
+
+fn is_incomplete_parse(e: &LangError) -> bool {
+    e.message.contains("unterminated")
+        || e.message.contains("expected '}'")
+        || e.message.contains("expected expression, got Eof")
+        || e.message.contains("expected end of statement, got Eof")
+}
+
+fn cmd_repl() -> Result<i32, LangError> {
+    let stdin = io::stdin();
+    let mut stdout = io::stdout();
+    let mut buffer = String::new();
+    let mut printed_outputs = 0usize;
+    println!("Luckin {} REPL — :help for commands, :quit to exit", env!("CARGO_PKG_VERSION"));
+    loop {
+        print!("luckin> ");
+        let _ = stdout.flush();
+        let mut line = String::new();
+        let n = stdin.lock().read_line(&mut line).map_err(|e| LangError::new(e.to_string()))?;
+        if n == 0 {
+            break;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match trimmed {
+            ":quit" | ":q" | ":exit" => break,
+            ":reset" => {
+                buffer.clear();
+                printed_outputs = 0;
+                println!("reset");
+                continue;
+            }
+            ":show" => {
+                print!("{buffer}");
+                continue;
+            }
+            ":help" => {
+                println!(":quit  exit   :reset  clear program   :show  print accumulated source");
+                println!("Enter statements (blocks may span lines) or a scalar expression to print it.");
+                continue;
+            }
+            _ => {}
+        }
+        // Expression shorthand: evaluate `print <line>` against the accumulated program.
+        if !is_statement_start(trimmed) {
+            let candidate = format!("{buffer}print {trimmed}\n");
+            if let Ok(program) = parse_source(&candidate) {
+                let analysis = analyze(&program);
+                if analysis.errors.is_empty() {
+                    match run_program(&program, &analysis) {
+                        Ok(res) => {
+                            for out in res.outputs.iter().skip(printed_outputs) {
+                                println!("{out}");
+                            }
+                            printed_outputs = res.outputs.len();
+                            continue;
+                        }
+                        Err(e) => {
+                            eprintln!("error: {e}");
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        let saved = buffer.clone();
+        buffer.push_str(&line);
+        if !line.ends_with('\n') {
+            buffer.push('\n');
+        }
+        match parse_source(&buffer) {
+            Ok(program) => {
+                let analysis = analyze(&program);
+                if !analysis.errors.is_empty() {
+                    for e in &analysis.errors {
+                        eprintln!("error: {e}");
+                    }
+                    buffer = saved;
+                    continue;
+                }
+                match run_program(&program, &analysis) {
+                    Ok(res) => {
+                        for w in &res.warnings {
+                            eprintln!("warning: {w}");
+                        }
+                        for out in res.outputs.iter().skip(printed_outputs) {
+                            println!("{out}");
+                        }
+                        printed_outputs = res.outputs.len();
+                    }
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        buffer = saved;
+                    }
+                }
+            }
+            Err(e) => {
+                if is_incomplete_parse(&e) {
+                    print!("... ");
+                    let _ = stdout.flush();
+                } else {
+                    eprintln!("error: {e}");
+                    buffer = saved;
+                }
+            }
+        }
+    }
+    Ok(0)
+}
+
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
         println!("{}", usage());
+        return;
+    }
+    if args[0] == "-V" || args[0] == "--version" || args[0] == "version" {
+        println!("luckin {}", env!("CARGO_PKG_VERSION"));
         return;
     }
     let cmd = args[0].as_str();
@@ -250,6 +406,8 @@ fn main() {
         "check" => cmd_check(rest),
         "compile" => cmd_compile(rest),
         "run-asm" => cmd_run_asm(rest),
+        "fmt" => cmd_fmt(rest),
+        "repl" => cmd_repl(),
         other => Err(LangError::new(format!("unknown command {other:?}\n{}", usage()))),
     };
     match result {

@@ -118,8 +118,8 @@ pub fn analyze(program: &[Stmt]) -> Analysis {
                 if a.mus.contains_key(name) {
                     a.errors.push(format!("line {line}: duplicate mu state {name:?}"));
                 } else {
-                    a.mus.insert(name.clone(), *value);
-                    if *value < Fraction::zero() || *value > Fraction::one() {
+                    a.mus.insert(name.clone(), value.clone());
+                    if value < &Fraction::zero() || value > &Fraction::one() {
                         a.warnings.push(format!(
                             "line {line}: mu {name:?} initial value {} is outside the usual [0, 1] window",
                             value.display_exact()
@@ -130,10 +130,10 @@ pub fn analyze(program: &[Stmt]) -> Analysis {
             Stmt::ParamDecl { name, value, line } => {
                 if name != "kappa" {
                     a.errors.push(format!("line {line}: unknown parameter {name:?} (only 'kappa' is defined)"));
-                } else if *value <= Fraction::zero() {
+                } else if value <= &Fraction::zero() {
                     a.errors.push(format!("line {line}: kappa must be > 0"));
                 } else {
-                    a.params.insert(name.clone(), *value);
+                    a.params.insert(name.clone(), value.clone());
                 }
             }
             _ => {}
@@ -496,14 +496,54 @@ fn check_expr(
         }
         Expr::Call { name, args, line } => {
             let builtin_arity = match name.as_str() {
-                "abs" | "closure" | "threshold" | "spinor_sign" | "floor" => Some(1usize),
-                "min" | "max" | "pow" | "pass3" | "capacity" | "min_depth" | "gordon_tt" => Some(2usize),
-                "proper_time" | "flow_deviation" | "defect_mu" | "freq_depth" => Some(3usize),
-                "det2" | "gordon_proper_time" | "rank2_mass_sq" | "holo_ok" | "energy_min" => Some(4usize),
-                "min_energy_budget" => Some(5usize),
+                "abs" | "closure" | "threshold" | "spinor_sign" | "floor"
+                | "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan"
+                | "sinh" | "cosh" | "tanh" | "atanh" | "exp" | "ln"
+                | "ceil" | "round" | "sign" | "conj" | "re" | "im" | "arg"
+                | "norm_sq" | "cis_turns" | "spinor_u" | "gordon_xx" => Some(1usize),
+                "min" | "max" | "pow" | "pass3" | "capacity" | "min_depth" | "gordon_tt"
+                | "atan2" | "complex" | "polar" | "gamma" | "rapidity" | "gordon_tx"
+                | "gordon_det" | "norm2" => Some(2usize),
+                "proper_time" | "flow_deviation" | "defect_mu" | "freq_depth"
+                | "newtonian_phi" | "escape_velocity" | "orbital_velocity"
+                | "schwarzschild_radius" | "norm3" => Some(3usize),
+                "det2" | "gordon_proper_time" | "rank2_mass_sq" | "holo_ok" | "energy_min"
+                | "lorentz_t" | "lorentz_x" | "dot2" | "dist2" | "cross2"
+                | "gram_det2" => Some(4usize),
+                "min_energy_budget" | "minkowski_dot1" | "geodesic_interval" => Some(5usize),
+                "dot3" | "dist3" | "cross_x" | "cross_y" | "cross_z" => Some(6usize),
+                "det3" => Some(9usize),
+                "det4" => Some(16usize),
+                "minkowski_dot4" => Some(9usize),
                 _ => None,
             };
-            if let Some(expected) = builtin_arity {
+            if name == "det_n" || name == "dot_n" {
+                if args.len() < 2 {
+                    a.errors.push(format!(
+                        "line {line}: built-in function {name:?} expects at least 2 argument(s), got {}",
+                        args.len()
+                    ));
+                } else if let Expr::Number(n, _) = &args[0] {
+                    match n.to_nonneg_integer(32) {
+                        Ok(dim) => {
+                            let expected = if name == "det_n" {
+                                1 + dim * dim
+                            } else {
+                                1 + 2 * dim
+                            };
+                            if args.len() != expected {
+                                a.errors.push(format!(
+                                    "line {line}: built-in function {name:?} with dimension {dim} expects {expected} argument(s), got {}",
+                                    args.len()
+                                ));
+                            }
+                        }
+                        Err(_) => a.errors.push(format!(
+                            "line {line}: {name} dimension must be a non-negative integer <= 32"
+                        )),
+                    }
+                }
+            } else if let Some(expected) = builtin_arity {
                 if args.len() != expected {
                     a.errors.push(format!(
                         "line {line}: built-in function {name:?} expects {expected} argument(s), got {}",
