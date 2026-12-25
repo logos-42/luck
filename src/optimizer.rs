@@ -62,6 +62,11 @@ fn optimize_block(stmts: &[Stmt], regions: &BTreeMap<String, Vec<usize>>) -> Vec
                 body: optimize_block(&f.body, regions),
                 line: f.line,
             }),
+            Stmt::Module { name, body, line } => Stmt::Module {
+                name: name.clone(),
+                body: optimize_block(body, regions),
+                line: *line,
+            },
             other => other.clone(),
         };
         current.push(optimized);

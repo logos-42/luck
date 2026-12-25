@@ -60,6 +60,17 @@ fn dedup_keep_order(items: Vec<String>) -> Vec<String> {
 }
 
 pub fn analyze(program: &[Stmt]) -> Analysis {
+    match crate::modules::expand_modules(program) {
+        Ok(expanded) => analyze_flat(&expanded),
+        Err(err) => {
+            let mut a = Analysis::default();
+            a.errors.push(err.to_string());
+            a
+        }
+    }
+}
+
+fn analyze_flat(program: &[Stmt]) -> Analysis {
     let mut a = Analysis::default();
 
     // Pass 1: top-level declarations and functions.
@@ -325,6 +336,12 @@ fn walk_stmt(
         Stmt::FnDef(f) => {
             a.errors.push(format!("line {}: function {:?} cannot be nested", f.line, f.name));
         }
+        Stmt::Module { name, line, .. } => {
+            a.errors.push(format!("line {line}: module {name:?} must be flattened before analysis"));
+        }
+        Stmt::Import { path, line } => {
+            a.errors.push(format!("line {line}: unresolved import {path:?}"));
+        }
         Stmt::Flatten { region, field_name, line } => {
             check_field(a, field_name.as_deref(), *line, default_field);
             check_region(a, region, *line);
@@ -345,8 +362,11 @@ fn walk_stmt(
             check_expr(a, expr, scopes, top_let_names, false);
             declare_var(a, scopes, name.clone(), *line, false);
         }
-        Stmt::PhaseDecl { name, expr, line } => {
+        Stmt::PhaseDecl { name, expr, direction, line } => {
             check_expr(a, expr, scopes, top_let_names, false);
+            if let Some(dir) = direction {
+                check_expr(a, dir, scopes, top_let_names, false);
+            }
             declare_var(a, scopes, name.clone(), *line, false);
         }
         Stmt::ShiftPhase { name, delta, line } => {
@@ -360,6 +380,12 @@ fn walk_stmt(
             if !var_defined(scopes, name) {
                 a.errors.push(format!("line {line}: assignment to undeclared variable {name:?}"));
             }
+        }
+        Stmt::SetField { name, expr, line } => {
+            if !a.fields.contains_key(name) {
+                a.errors.push(format!("line {line}: unknown field {name:?}"));
+            }
+            check_expr(a, expr, scopes, top_let_names, false);
         }
         Stmt::Print { expr, .. } => {
             check_expr(a, expr, scopes, top_let_names, true);
@@ -450,7 +476,28 @@ fn check_expr(
     allow_field: bool,
 ) {
     match expr {
-        Expr::Number(_, _) | Expr::Kappa(_) | Expr::Cost(_) | Expr::Steps(_) => {}
+        Expr::Number(_, _) | Expr::String(_, _) | Expr::Kappa(_) | Expr::Cost(_) | Expr::Steps(_) => {}
+        Expr::Array(items, _) => {
+            for item in items {
+                check_expr(a, item, scopes, top_let_names, false);
+            }
+        }
+        Expr::Struct { fields, .. } => {
+            let mut seen = BTreeSet::new();
+            for (key, value) in fields {
+                if !seen.insert(key.clone()) {
+                    a.errors.push(format!("duplicate struct field {key:?}"));
+                }
+                check_expr(a, value, scopes, top_let_names, false);
+            }
+        }
+        Expr::Index { target, index, .. } => {
+            check_expr(a, target, scopes, top_let_names, false);
+            check_expr(a, index, scopes, top_let_names, false);
+        }
+        Expr::FieldAccess { target, .. } => {
+            check_expr(a, target, scopes, top_let_names, false);
+        }
         Expr::Var(name, line) => {
             if !var_defined(scopes, name) && !top_let_names.contains(name) {
                 a.errors.push(format!("line {line}: unknown variable {name:?}"));
@@ -459,9 +506,8 @@ fn check_expr(
         Expr::Field(name, line) => {
             if !a.fields.contains_key(name) {
                 a.errors.push(format!("line {line}: unknown field {name:?}"));
-            } else if !allow_field {
-                a.errors.push(format!("line {line}: field {name:?} is not a scalar expression"));
             }
+            let _ = allow_field;
         }
         Expr::Mu(name, line) => {
             if !a.mus.contains_key(name) {
@@ -495,28 +541,6 @@ fn check_expr(
             check_expr(a, right, scopes, top_let_names, false);
         }
         Expr::Call { name, args, line } => {
-            let builtin_arity = match name.as_str() {
-                "abs" | "closure" | "threshold" | "spinor_sign" | "floor"
-                | "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan"
-                | "sinh" | "cosh" | "tanh" | "atanh" | "exp" | "ln"
-                | "ceil" | "round" | "sign" | "conj" | "re" | "im" | "arg"
-                | "norm_sq" | "cis_turns" | "spinor_u" | "gordon_xx" => Some(1usize),
-                "min" | "max" | "pow" | "pass3" | "capacity" | "min_depth" | "gordon_tt"
-                | "atan2" | "complex" | "polar" | "gamma" | "rapidity" | "gordon_tx"
-                | "gordon_det" | "norm2" => Some(2usize),
-                "proper_time" | "flow_deviation" | "defect_mu" | "freq_depth"
-                | "newtonian_phi" | "escape_velocity" | "orbital_velocity"
-                | "schwarzschild_radius" | "norm3" => Some(3usize),
-                "det2" | "gordon_proper_time" | "rank2_mass_sq" | "holo_ok" | "energy_min"
-                | "lorentz_t" | "lorentz_x" | "dot2" | "dist2" | "cross2"
-                | "gram_det2" => Some(4usize),
-                "min_energy_budget" | "minkowski_dot1" | "geodesic_interval" => Some(5usize),
-                "dot3" | "dist3" | "cross_x" | "cross_y" | "cross_z" => Some(6usize),
-                "det3" => Some(9usize),
-                "det4" => Some(16usize),
-                "minkowski_dot4" => Some(9usize),
-                _ => None,
-            };
             if name == "det_n" || name == "dot_n" {
                 if args.len() < 2 {
                     a.errors.push(format!(
@@ -543,14 +567,21 @@ fn check_expr(
                         )),
                     }
                 }
-            } else if let Some(expected) = builtin_arity {
+            } else if name == "phase_along" {
+                if args.len() != 2 && args.len() != 3 {
+                    a.errors.push(format!(
+                        "line {line}: built-in function \"phase_along\" expects 2 or 3 argument(s), got {}",
+                        args.len()
+                    ));
+                }
+            } else if let Some(expected) = builtin_arity(name) {
                 if args.len() != expected {
                     a.errors.push(format!(
                         "line {line}: built-in function {name:?} expects {expected} argument(s), got {}",
                         args.len()
                     ));
                 }
-            } else {
+            } else if !is_builtin(name) {
                 match a.functions.get(name) {
                     None => a.errors.push(format!("line {line}: unknown function {name:?}")),
                     Some(params) => {
@@ -589,6 +620,62 @@ fn check_bool(
             check_bool(a, y, scopes, top_let_names);
         }
     }
+}
+
+
+/// Fixed-arity built-in functions (excluding variadic `det_n`, `dot_n`, and
+/// `phase_along`).
+pub fn builtin_arity(name: &str) -> Option<usize> {
+    match name {
+        "abs" | "closure" | "threshold" | "spinor_sign" | "floor"
+        | "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan"
+        | "sinh" | "cosh" | "tanh" | "atanh" | "exp" | "ln"
+        | "ceil" | "round" | "sign" | "conj" | "re" | "im" | "arg"
+        | "norm_sq" | "cis_turns" | "spinor_u" | "gordon_xx"
+        | "len" | "type" | "str" | "to_string" | "keys" | "sum" | "mean"
+        | "is_number" | "is_string" | "is_array" | "is_struct" | "is_tensor"
+        | "is_phase" | "is_section" | "is_finite" | "is_nan" | "all_finite"
+        | "phase_direction" | "phase_turns" | "phase_amplitude"
+        | "section_phase" | "section_normal"
+        | "combine_sections" | "combine_phases"
+        | "laplacian" | "gradient"
+        | "tensor_shape" | "tensor_rank" | "tensor_data" | "tensor_transpose"
+        | "tensor_trace" | "assert_finite" | "tensor_det" | "tensor_sum"
+        | "tensor_norm" => Some(1),
+        "min" | "max" | "pow" | "pass3" | "capacity" | "min_depth" | "gordon_tt"
+        | "atan2" | "complex" | "polar" | "gamma" | "rapidity" | "gordon_tx"
+        | "gordon_det" | "norm2"
+        | "section" | "phase_combine" | "get" | "has_field" | "append" | "concat"
+        | "range" | "validate_len" | "tensor" | "tensor_get" | "tensor_add"
+        | "tensor_scale" | "matmul" | "outer" | "tensor_reshape"
+        | "phase_projection" | "phase_rotate" | "assert_len" | "assert_shape"
+        | "tensor_permute" | "tensor_dot" | "heat_step" => Some(2),
+        "proper_time" | "flow_deviation" | "defect_mu" | "freq_depth"
+        | "newtonian_phi" | "escape_velocity" | "orbital_velocity"
+        | "schwarzschild_radius" | "norm3"
+        | "slice" | "close" | "assert_close" | "diffuse" | "tensor_contract"
+        | "assert_in_range" | "christoffel_symbols" | "laplacian_2d"
+        | "pde_heat" | "advect" | "tensor_update" => Some(3),
+        "det2" | "gordon_proper_time" | "rank2_mass_sq" | "holo_ok" | "energy_min"
+        | "lorentz_t" | "lorentz_x" | "dot2" | "dist2" | "cross2"
+        | "gram_det2" | "wave_step" | "divergence_2d" | "curl_2d" => Some(4),
+        "min_energy_budget" | "minkowski_dot1" | "geodesic_interval" | "pde_wave" => Some(5),
+        "dot3" | "dist3" | "cross_x" | "cross_y" | "cross_z"
+        | "mean_curvature" | "gaussian_curvature_form" => Some(6),
+        "det3" => Some(9),
+        "det4" => Some(16),
+        "minkowski_dot4" => Some(9),
+        "gaussian_curvature" | "scalar_curvature_2d" => Some(18),
+        _ => None,
+    }
+}
+
+pub fn is_builtin(name: &str) -> bool {
+    builtin_arity(name).is_some()
+        || matches!(
+            name,
+            "det_n" | "dot_n" | "phase_along"
+        )
 }
 
 pub fn analyze_or_error(program: &[Stmt]) -> Result<Analysis, LangError> {

@@ -15,12 +15,13 @@ pub enum Stmt {
     SnapshotDecl { name: String, source: String, line: usize },
     MuDecl { name: String, value: Fraction, line: usize },
     ParamDecl { name: String, value: Fraction, line: usize },
-    PhaseDecl { name: String, expr: Expr, line: usize },
+    PhaseDecl { name: String, expr: Expr, direction: Option<Expr>, line: usize },
     ShiftPhase { name: String, delta: Expr, line: usize },
     Flatten { region: String, field_name: Option<String>, line: usize },
     UpdateMu { mu: String, region: String, snapshot: String, field_name: Option<String>, line: usize },
     Let { name: String, expr: Expr, line: usize },
     Set { name: String, expr: Expr, line: usize },
+    SetField { name: String, expr: Expr, line: usize },
     Print { expr: Expr, line: usize },
     Assert { cond: BoolExpr, line: usize },
     AssertField { name: String, op: String, values: Vec<Fraction>, line: usize },
@@ -31,6 +32,8 @@ pub enum Stmt {
     Break { line: usize },
     Continue { line: usize },
     Return { expr: Expr, line: usize },
+    Module { name: String, body: Vec<Stmt>, line: usize },
+    Import { path: String, line: usize },
     FnDef(Function),
 }
 
@@ -48,6 +51,7 @@ impl Stmt {
             | Stmt::UpdateMu { line, .. }
             | Stmt::Let { line, .. }
             | Stmt::Set { line, .. }
+            | Stmt::SetField { line, .. }
             | Stmt::Print { line, .. }
             | Stmt::Assert { line, .. }
             | Stmt::AssertField { line, .. }
@@ -57,7 +61,9 @@ impl Stmt {
             | Stmt::While { line, .. }
             | Stmt::Break { line }
             | Stmt::Continue { line }
-            | Stmt::Return { line, .. } => *line,
+            | Stmt::Return { line, .. }
+            | Stmt::Module { line, .. }
+            | Stmt::Import { line, .. } => *line,
             Stmt::FnDef(f) => f.line,
         }
     }
@@ -112,6 +118,9 @@ impl CmpOp {
 #[derive(Clone, Debug)]
 pub enum Expr {
     Number(Fraction, usize),
+    String(String, usize),
+    Array(Vec<Expr>, usize),
+    Struct { name: String, fields: Vec<(String, Expr)>, line: usize },
     Var(String, usize),
     Kappa(usize),
     Field(String, usize),
@@ -122,6 +131,8 @@ pub enum Expr {
     Progress { region: String, source: String, field_name: Option<String>, line: usize },
     Cost(usize),
     Steps(usize),
+    Index { target: Box<Expr>, index: Box<Expr>, line: usize },
+    FieldAccess { target: Box<Expr>, field: String, line: usize },
     Neg(Box<Expr>, usize),
     Binary { op: BinOp, left: Box<Expr>, right: Box<Expr>, line: usize },
     Call { name: String, args: Vec<Expr>, line: usize },
@@ -131,6 +142,9 @@ impl Expr {
     pub fn line(&self) -> usize {
         match self {
             Expr::Number(_, l)
+            | Expr::String(_, l)
+            | Expr::Array(_, l)
+            | Expr::Struct { line: l, .. }
             | Expr::Var(_, l)
             | Expr::Kappa(l)
             | Expr::Field(_, l)
@@ -141,6 +155,8 @@ impl Expr {
             | Expr::Progress { line: l, .. }
             | Expr::Cost(l)
             | Expr::Steps(l)
+            | Expr::Index { line: l, .. }
+            | Expr::FieldAccess { line: l, .. }
             | Expr::Neg(_, l)
             | Expr::Binary { line: l, .. }
             | Expr::Call { line: l, .. } => *l,
@@ -177,6 +193,18 @@ pub fn fmt_field(values: &[Fraction]) -> String {
 pub fn render_expr(expr: &Expr) -> String {
     match expr {
         Expr::Number(v, _) => v.render_literal(),
+        Expr::String(s, _) => format!("{:?}", s),
+        Expr::Array(items, _) => {
+            let rendered: Vec<String> = items.iter().map(render_expr).collect();
+            format!("[{}]", rendered.join(", "))
+        }
+        Expr::Struct { name, fields, .. } => {
+            let rendered: Vec<String> = fields
+                .iter()
+                .map(|(k, v)| format!("{k}: {}", render_expr(v)))
+                .collect();
+            format!("{name} {{ {} }}", rendered.join(", "))
+        }
         Expr::Var(name, _) => name.clone(),
         Expr::Kappa(_) => "kappa".to_string(),
         Expr::Field(name, _) => format!("field {name}"),
@@ -193,6 +221,8 @@ pub fn render_expr(expr: &Expr) -> String {
         }
         Expr::Cost(_) => "cost".to_string(),
         Expr::Steps(_) => "steps".to_string(),
+        Expr::Index { target, index, .. } => format!("{}[{}]", render_expr(target), render_expr(index)),
+        Expr::FieldAccess { target, field, .. } => format!("{}.{field}", render_expr(target)),
         Expr::Neg(inner, _) => format!("-{}", render_expr(inner)),
         Expr::Binary { op, left, right, .. } => {
             format!("({} {} {})", render_expr(left), op.symbol(), render_expr(right))
@@ -232,7 +262,13 @@ pub fn render_stmt(st: &Stmt, indent: usize) -> String {
         Stmt::SnapshotDecl { name, source, .. } => format!("{pad}snapshot {name} = {source}"),
         Stmt::MuDecl { name, value, .. } => format!("{pad}mu {name} = {}", value.display_exact()),
         Stmt::ParamDecl { name, value, .. } => format!("{pad}param {name} = {}", value.display_exact()),
-        Stmt::PhaseDecl { name, expr, .. } => format!("{pad}phase {name} = {}", render_expr(expr)),
+        Stmt::PhaseDecl { name, expr, direction, .. } => {
+            let dir = direction
+                .as_ref()
+                .map(|d| format!(" along {}", render_expr(d)))
+                .unwrap_or_default();
+            format!("{pad}phase {name} = {}{dir}", render_expr(expr))
+        }
         Stmt::ShiftPhase { name, delta, .. } => format!("{pad}shift {name} by {}", render_expr(delta)),
         Stmt::Flatten { region, field_name, .. } => {
             let suffix = field_name.as_ref().map(|f| format!(" on {f}")).unwrap_or_default();
@@ -244,6 +280,7 @@ pub fn render_stmt(st: &Stmt, indent: usize) -> String {
         }
         Stmt::Let { name, expr, .. } => format!("{pad}let {name} = {}", render_expr(expr)),
         Stmt::Set { name, expr, .. } => format!("{pad}set {name} = {}", render_expr(expr)),
+        Stmt::SetField { name, expr, .. } => format!("{pad}set field {name} = {}", render_expr(expr)),
         Stmt::Print { expr, .. } => format!("{pad}print {}", render_expr(expr)),
         Stmt::Assert { cond, .. } => format!("{pad}assert {}", render_bool(cond)),
         Stmt::AssertField { name, op, values, .. } => {
@@ -298,6 +335,15 @@ pub fn render_stmt(st: &Stmt, indent: usize) -> String {
         Stmt::Break { .. } => format!("{pad}break"),
         Stmt::Continue { .. } => format!("{pad}continue"),
         Stmt::Return { expr, .. } => format!("{pad}return {}", render_expr(expr)),
+        Stmt::Module { name, body, .. } => {
+            let mut lines = vec![format!("{pad}module {name} {{")];
+            for child in body {
+                lines.push(render_stmt(child, indent + 2));
+            }
+            lines.push(format!("{pad}}}"));
+            lines.join("\n")
+        }
+        Stmt::Import { path, .. } => format!("{pad}import {:?}", path),
         Stmt::FnDef(f) => {
             let params = f.params.join(", ");
             let mut lines = vec![format!("{pad}fn {}({params}) {{", f.name)];

@@ -1,0 +1,11 @@
+module math {
+  let scale = 3
+
+  fn square(x) {
+    return x * x
+  }
+
+  fn scaled(x) {
+    return square(x) * scale
+  }
+}

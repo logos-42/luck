@@ -19,6 +19,7 @@ fn usage() -> String {
         "  compile <file.luckin> [--target plan|asm] [--json] [-o <file>]",
         "  run-asm <file.asm> [--json] [--no-summary]",
         "  fmt <file.luckin> [--write|--check]",
+        "  bench <file.luckin> [--iterations N] [--json]",
         "  repl",
         "  version",
         "",
@@ -30,6 +31,7 @@ fn usage() -> String {
         "  luckin run examples/program.luckin",
         "  luckin compile examples/program.luckin --target asm",
         "  luckin run-asm out.asm",
+        "  luckin bench examples/program.luckin --iterations 1000",
     ]
     .join("\n")
 }
@@ -56,8 +58,7 @@ fn cmd_run(args: &[String]) -> Result<i32, LangError> {
     let json = args.iter().any(|a| a == "--json");
     let no_summary = args.iter().any(|a| a == "--no-summary");
     let verbose = args.iter().any(|a| a == "-v" || a == "--verbose");
-    let source = load(file)?;
-    let program = parse_source(&source)?;
+    let program = parse_file(file)?;
     let analysis = analyze(&program);
     for w in &analysis.warnings {
         eprintln!("warning: {w}");
@@ -93,8 +94,7 @@ fn cmd_run(args: &[String]) -> Result<i32, LangError> {
 fn cmd_check(args: &[String]) -> Result<i32, LangError> {
     let file = args.first().ok_or_else(|| LangError::new("check: missing file"))?;
     let json = args.iter().any(|a| a == "--json");
-    let source = load(file)?;
-    let program = parse_source(&source)?;
+    let program = parse_file(file)?;
     let analysis = analyze(&program);
     let optimized = optimizer::optimize_program(&program);
     if json {
@@ -180,8 +180,7 @@ fn cmd_compile(args: &[String]) -> Result<i32, LangError> {
         }
         i += 1;
     }
-    let source = load(file)?;
-    let program = parse_source(&source)?;
+    let program = parse_file(file)?;
     let analysis = analyze(&program);
     if !analysis.errors.is_empty() {
         for err in &analysis.errors {
@@ -245,6 +244,52 @@ fn cmd_run_asm(args: &[String]) -> Result<i32, LangError> {
     Ok(0)
 }
 
+fn cmd_bench(args: &[String]) -> Result<i32, LangError> {
+    let file = args.first().ok_or_else(|| LangError::new("bench: missing file"))?;
+    let mut iterations = 100usize;
+    let mut json = false;
+    let mut i = 1usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--iterations" | "-n" => {
+                i += 1;
+                let raw = args.get(i).ok_or_else(|| LangError::new("bench: --iterations needs a value"))?;
+                iterations = raw.parse::<usize>().map_err(|_| LangError::new("bench: invalid iteration count"))?;
+                if iterations == 0 {
+                    return Err(LangError::new("bench: iterations must be >= 1"));
+                }
+            }
+            "--json" => json = true,
+            _ => {}
+        }
+        i += 1;
+    }
+    let result = benchmark_file(file, iterations)?;
+    if json {
+        println!(
+            "{{\"file\": \"{}\", \"iterations\": {}, \"compile_ns\": {}, \"run_total_ns\": {}, \"run_min_ns\": {}, \"run_mean_ns\": {}, \"steps\": {}, \"outputs\": {}}}",
+            json_escape(file),
+            result.iterations,
+            result.compile_ns,
+            result.run_total_ns,
+            result.run_min_ns,
+            result.run_mean_ns,
+            result.steps,
+            result.outputs
+        );
+    } else {
+        println!("bench {file}");
+        println!("iterations = {}", result.iterations);
+        println!("compile_ns = {}", result.compile_ns);
+        println!("run_total_ns = {}", result.run_total_ns);
+        println!("run_min_ns = {}", result.run_min_ns);
+        println!("run_mean_ns = {}", result.run_mean_ns);
+        println!("steps = {}", result.steps);
+        println!("outputs = {}", result.outputs);
+    }
+    Ok(0)
+}
+
 fn cmd_fmt(args: &[String]) -> Result<i32, LangError> {
     let file = args.first().ok_or_else(|| LangError::new("fmt: missing file"))?;
     let write = args.iter().any(|a| a == "--write" || a == "-w");
@@ -275,6 +320,7 @@ fn is_statement_start(line: &str) -> bool {
         "field" | "region" | "snapshot" | "mu" | "param" | "phase" | "shift"
             | "let" | "set" | "flatten" | "update" | "print" | "assert" | "repeat"
             | "for" | "if" | "while" | "break" | "continue" | "return" | "fn"
+            | "module" | "import"
     )
 }
 
@@ -407,6 +453,7 @@ fn main() {
         "compile" => cmd_compile(rest),
         "run-asm" => cmd_run_asm(rest),
         "fmt" => cmd_fmt(rest),
+        "bench" | "benchmark" => cmd_bench(rest),
         "repl" => cmd_repl(),
         other => Err(LangError::new(format!("unknown command {other:?}\n{}", usage()))),
     };

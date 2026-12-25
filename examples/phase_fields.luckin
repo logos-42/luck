@@ -1,0 +1,119 @@
+# Directional phase, composable sections, first-class data, arbitrary-rank
+# tensors, field simulation, differential-geometry helpers, and validation.
+#
+# All arithmetic below stays exact rational unless a transcendental operation
+# (for example sqrt of a non-square or cis_turns) requires IEEE-754/float.
+
+# ── Directional phases and sections ─────────────────────────────────────────
+phase p = 1/4 along [1, 0, 0]
+phase q = 1/2 along [0, 1, 0]
+shift p by 1/4
+assert phase_turns(p) == 1/2
+assert phase_direction(p) == [1, 0, 0]
+assert phase_projection(p, [2, 0, 0]) == 2
+
+let s1 = section(p, [1, 0, 0])
+let s2 = section(q, [0, 1, 0])
+assert is_section(s1) == 1
+assert section_normal(s1) == [1, 0, 0]
+let combined = combine_sections([s1, s2])
+assert is_phase(combined) == 1
+
+# A pure shift never changes μ / R_ci; these are separate declarations.
+
+# ── First-class arrays, strings, and structs ────────────────────────────────
+let xs = [1, 2, 3]
+assert len(xs) == 3
+assert xs[1] == 2
+assert sum(append(xs, 4)) == 10
+assert sum(slice(xs, 1, 3)) == 5
+assert xs == concat([1], [2, 3])
+
+let greeting = "phase" + "-" + "field"
+assert len(greeting) == 11
+assert slice(greeting, 0, 5) == "phase"
+assert type(3) == "number"
+assert type("x") == "string"
+
+let origin = Point { x: 1, y: 2 }
+let moved = Point { x: 3, y: 4 }
+assert origin.x == 1
+assert moved["y"] == 4
+assert has_field(moved, "x") == 1
+assert get(moved, "y") == 4
+assert keys(moved) == ["x", "y"]
+
+# ── Arbitrary-rank tensors ──────────────────────────────────────────────────
+let m = tensor([2, 2], [1, 2, 3, 4])
+assert tensor_shape(m) == [2, 2]
+assert tensor_rank(m) == 2
+assert tensor_get(m, [1, 0]) == 3
+assert tensor_det(m) == -2
+assert tensor_trace(m) == 5
+assert tensor_sum(m) == 10
+assert tensor_norm(tensor([2], [3, 4])) == 5
+
+let mt = tensor_transpose(m)
+assert tensor_get(mt, [0, 1]) == 3
+let mp = tensor_permute(m, [1, 0])
+assert tensor_get(mp, [0, 1]) == 3
+let updated = tensor_update(m, [0, 0], 10)
+assert tensor_get(updated, [0, 0]) == 10
+assert tensor_get(m, [0, 0]) == 1
+
+let product = tensor_dot(m, mt)
+assert tensor_get(product, [0, 0]) == 5
+assert tensor_get(product, [1, 1]) == 25
+let trace = tensor_contract(m, 0, 1)
+assert tensor_get(trace, []) == 5
+assert tensor_reshape(m, [4]) == tensor([4], [1, 2, 3, 4])
+
+# ── Field simulation / PDE layer ────────────────────────────────────────────
+field flow = [0, 1, 0, 0]
+let diffused = pde_heat(field flow, 1/4, 2)
+set field flow = diffused
+assert close(field flow[1], 3/8, 1/1000000) == 1
+
+let step = heat_step([0, 1, 0], 1/4)
+assert step == [1/4, 1/2, 1/4]
+let wave = pde_wave([0, 1, 0], [0, 1, 0], 1, 1/2, 1)
+assert close(wave[1], 1/2, 1/1000000) == 1
+let advected = advect([0, 1, 2], 1, 1/2)
+assert advected == [0, 1/2, 3/2]
+
+let lap2 = laplacian_2d([3, 3, 3, 3], 2, 2)
+assert lap2 == [0, 0, 0, 0]
+let vx = [0, 1, 0, 1]
+let vy = [0, 0, 1, 1]
+assert divergence_2d(vx, vy, 2, 2) == [2, 2, 2, 2]
+assert curl_2d(vx, vy, 2, 2) == [0, 0, 0, 0]
+
+# ── Differential geometry ───────────────────────────────────────────────────
+# Polar metric at r = 2: g = diag(1, 4), dr block derivative diag(0, 4).
+let polar_g = [1, 0, 0, 4]
+let polar_dg = [0, 0, 0, 4, 0, 0, 0, 0]
+let christoffel = christoffel_symbols(polar_g, polar_dg, 2)
+# Gamma^r_{theta,theta} = -r = -2 at index 0*4 + 1*2 + 1 = 3
+assert christoffel[3] == -2
+# Gamma^theta_{r,theta} = Gamma^theta_{theta,r} = 1/r = 1/2
+assert christoffel[5] == 1/2
+assert christoffel[6] == 1/2
+
+# Unit sphere in graph form: E = 1, F = 0, G = 1, second form e = f = 1, g = 1
+# is a plane; constant values have zero curvature.
+assert gaussian_curvature_form(1, 0, 1, 1, 0, 1) == 1
+assert mean_curvature(1, 0, 1, 1, 0, 1) == 1
+assert scalar_curvature_2d(1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) == 0
+
+# ── Data validation layer ───────────────────────────────────────────────────
+assert assert_finite([1, 2, 3]) == 1
+assert assert_len([1, 2], 2) == 1
+assert assert_in_range(2, 1, 3) == 1
+assert assert_shape(m, [2, 2]) == 1
+assert validate_len("abc", 3) == 1
+
+# A phase rotation multiplies a value by cis(2*pi*turns).
+let rotated = phase_rotate(1, 1/8)
+assert close(arg(rotated), tau / 8, 1/1000000) == 1
+
+print "phase_fields ok"

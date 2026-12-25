@@ -3,6 +3,8 @@ use std::collections::BTreeMap;
 use crate::analyzer::Analysis;
 use crate::ast::*;
 use crate::fraction::{Fraction, MAX_RATIONAL_BITS};
+use crate::ops;
+use crate::value::Value;
 use crate::LangError;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -15,6 +17,14 @@ pub enum AsmInstr {
     Flatten(String, Option<String>),
     Update(String, String, String, Option<String>),
     Push(Fraction),
+    PushString(String),
+    LoadField(String),
+    MakeArray(usize),
+    MakeStruct(String, Vec<String>),
+    IndexGet,
+    PhaseAlong,
+    SetField(String),
+    Builtin(String, usize),
     LoadGlobal(String),
     LoadLocal(String),
     StoreGlobal(String),
@@ -156,6 +166,20 @@ impl AsmInstr {
                 None => format!("UPDATE {m} {r} {s}"),
             },
             AsmInstr::Push(v) => format!("PUSH {}", v.display_exact()),
+            AsmInstr::PushString(v) => format!("PUSH_STRING {}", quote_asm(v)),
+            AsmInstr::LoadField(n) => format!("LOAD_FIELD {n}"),
+            AsmInstr::MakeArray(n) => format!("MAKE_ARRAY {n}"),
+            AsmInstr::MakeStruct(n, fields) => {
+                if fields.is_empty() {
+                    format!("MAKE_STRUCT {n}")
+                } else {
+                    format!("MAKE_STRUCT {n} {}", fields.join(" "))
+                }
+            }
+            AsmInstr::IndexGet => "INDEX_GET".to_string(),
+            AsmInstr::PhaseAlong => "PHASE_ALONG".to_string(),
+            AsmInstr::SetField(n) => format!("SET_FIELD {n}"),
+            AsmInstr::Builtin(n, argc) => format!("BUILTIN {n} {argc}"),
             AsmInstr::LoadGlobal(n) => format!("LOAD_GLOBAL {n}"),
             AsmInstr::LoadLocal(n) => format!("LOAD_LOCAL {n}"),
             AsmInstr::StoreGlobal(n) => format!("STORE_GLOBAL {n}"),
@@ -418,6 +442,12 @@ impl<'a> Compiler<'a> {
 
     fn compile_stmt(&mut self, st: &Stmt) -> Result<(), LangError> {
         match st {
+            Stmt::Module { name, line, .. } => {
+                return Err(LangError::at(*line, format!("module {name:?} must be flattened before compilation")));
+            }
+            Stmt::Import { path, line } => {
+                return Err(LangError::at(*line, format!("unresolved import {path:?}")));
+            }
             Stmt::FieldDecl { name, values, .. } => {
                 self.emit(AsmInstr::Field(name.clone(), values.clone()));
             }
@@ -436,8 +466,12 @@ impl<'a> Compiler<'a> {
                 }
                 self.emit(AsmInstr::Kappa(value.clone()));
             }
-            Stmt::PhaseDecl { name, expr, .. } => {
+            Stmt::PhaseDecl { name, expr, direction, .. } => {
                 self.compile_expr(expr)?;
+                if let Some(dir) = direction {
+                    self.compile_expr(dir)?;
+                    self.emit(AsmInstr::PhaseAlong);
+                }
                 let slot = self.declare(name);
                 self.emit_store_slot(&slot);
             }
@@ -463,6 +497,10 @@ impl<'a> Compiler<'a> {
                 self.compile_expr(expr)?;
                 let slot = self.resolve(name, *line)?;
                 self.emit_store_slot(&slot);
+            }
+            Stmt::SetField { name, expr, .. } => {
+                self.compile_expr(expr)?;
+                self.emit(AsmInstr::SetField(name.clone()));
             }
             Stmt::Print { expr, .. } => match expr {
                 Expr::Field(name, _) => self.emit(AsmInstr::PrintField(name.clone())),
@@ -660,14 +698,36 @@ impl<'a> Compiler<'a> {
     fn compile_expr(&mut self, expr: &Expr) -> Result<(), LangError> {
         match expr {
             Expr::Number(v, _) => self.emit(AsmInstr::Push(v.clone())),
+            Expr::String(v, _) => self.emit(AsmInstr::PushString(v.clone())),
+            Expr::Array(items, _) => {
+                for item in items {
+                    self.compile_expr(item)?;
+                }
+                self.emit(AsmInstr::MakeArray(items.len()));
+            }
+            Expr::Struct { name, fields, .. } => {
+                let keys: Vec<String> = fields.iter().map(|(k, _)| k.clone()).collect();
+                for (_, value) in fields {
+                    self.compile_expr(value)?;
+                }
+                self.emit(AsmInstr::MakeStruct(name.clone(), keys));
+            }
+            Expr::Index { target, index, .. } => {
+                self.compile_expr(target)?;
+                self.compile_expr(index)?;
+                self.emit(AsmInstr::IndexGet);
+            }
+            Expr::FieldAccess { target, field, .. } => {
+                self.compile_expr(target)?;
+                self.emit(AsmInstr::PushString(field.clone()));
+                self.emit(AsmInstr::IndexGet);
+            }
             Expr::Var(name, line) => {
                 let slot = self.resolve(name, *line)?;
                 self.emit_load_slot(&slot);
             }
             Expr::Kappa(_) => self.emit(AsmInstr::PushKappa),
-            Expr::Field(name, line) => {
-                return Err(LangError::at(*line, format!("field {name:?} is not a scalar expression")));
-            }
+            Expr::Field(name, _) => self.emit(AsmInstr::LoadField(name.clone())),
             Expr::Mu(name, _) => self.emit(AsmInstr::PushMu(name.clone())),
             Expr::MassFactor(name, _) => self.emit(AsmInstr::PushMassFactor(name.clone())),
             Expr::Rci(name, _) => self.emit(AsmInstr::PushRci(name.clone())),
@@ -942,7 +1002,11 @@ impl<'a> Compiler<'a> {
                     for arg in args {
                         self.compile_expr(arg)?;
                     }
-                    self.emit(AsmInstr::Call(name.clone(), args.len()));
+                    if crate::analyzer::is_builtin(name) {
+                        self.emit(AsmInstr::Builtin(name.clone(), args.len()));
+                    } else {
+                        self.emit(AsmInstr::Call(name.clone(), args.len()));
+                    }
                 }
             },
         }
@@ -1002,8 +1066,9 @@ impl<'a> Compiler<'a> {
 }
 
 pub fn compile_program(program: &[Stmt], analysis: &Analysis) -> Result<Vec<AsmInstr>, LangError> {
+    let expanded = crate::modules::expand_modules(program)?;
     let mut c = Compiler::new(analysis);
-    c.compile_program(program)?;
+    c.compile_program(&expanded)?;
     Ok(c.instrs)
 }
 
@@ -1143,6 +1208,28 @@ pub fn parse_asm(source: &str) -> Result<Vec<AsmInstr>, LangError> {
             "PUSH" => {
                 let v = parse_frac(need(&toks, 1, "number")?).map_err(|e| line_err(e.message))?;
                 AsmInstr::Push(v)
+            }
+            "PUSH_STRING" => AsmInstr::PushString(need(&toks, 1, "string")?.to_string()),
+            "LOAD_FIELD" => AsmInstr::LoadField(need(&toks, 1, "field")?.to_string()),
+            "MAKE_ARRAY" => {
+                let n = need(&toks, 1, "array length")?
+                    .parse::<usize>()
+                    .map_err(|_| line_err("bad array length".to_string()))?;
+                AsmInstr::MakeArray(n)
+            }
+            "MAKE_STRUCT" => {
+                let name = need(&toks, 1, "struct name")?.to_string();
+                AsmInstr::MakeStruct(name, toks[2..].to_vec())
+            }
+            "INDEX_GET" => AsmInstr::IndexGet,
+            "PHASE_ALONG" => AsmInstr::PhaseAlong,
+            "SET_FIELD" => AsmInstr::SetField(need(&toks, 1, "field")?.to_string()),
+            "BUILTIN" => {
+                let name = need(&toks, 1, "builtin name")?.to_string();
+                let argc = need(&toks, 2, "builtin arg count")?
+                    .parse::<usize>()
+                    .map_err(|_| line_err("bad builtin arg count".to_string()))?;
+                AsmInstr::Builtin(name, argc)
             }
             "LOAD_GLOBAL" => AsmInstr::LoadGlobal(need(&toks, 1, "name")?.to_string()),
             "LOAD_LOCAL" => AsmInstr::LoadLocal(need(&toks, 1, "name")?.to_string()),
@@ -1378,12 +1465,48 @@ fn quadratic_energy_bound(
     Ok(factor * modes)
 }
 
-fn pop_n(stack: &mut Vec<Fraction>, n: usize) -> Result<Vec<Fraction>, LangError> {
+fn pop_value(stack: &mut Vec<Value>) -> Result<Value, LangError> {
+    stack
+        .pop()
+        .ok_or_else(|| LangError::new("stack underflow".to_string()))
+}
+
+fn pop_num(stack: &mut Vec<Value>) -> Result<Fraction, LangError> {
+    pop_value(stack)?
+        .into_number()
+        .map_err(LangError::new)
+}
+
+
+fn pop_n_values(stack: &mut Vec<Value>, n: usize) -> Result<Vec<Value>, LangError> {
     if stack.len() < n {
         return Err(LangError::new("stack underflow"));
     }
     let start = stack.len() - n;
     Ok(stack.drain(start..).collect())
+}
+
+fn pop_n(stack: &mut Vec<Value>, n: usize) -> Result<Vec<Fraction>, LangError> {
+    let vals = pop_n_values(stack, n)?;
+    vals.into_iter()
+        .map(|v| v.into_number().map_err(LangError::new))
+        .collect()
+}
+
+fn value_bit_len(v: &Value) -> usize {
+    match v {
+        Value::Number(n) => n.bit_len(),
+        Value::String(s) => s.len().saturating_mul(8).max(64),
+        Value::Array(items) => items.iter().map(value_bit_len).sum::<usize>().max(64),
+        Value::Struct(_, fields) => fields.values().map(value_bit_len).sum::<usize>().max(64),
+        Value::Tensor(t) => t.data.iter().map(|n| n.bit_len()).sum::<usize>().max(64),
+        Value::Phase(p) => p.turns.bit_len() + p.direction.iter().map(|n| n.bit_len()).sum::<usize>(),
+        Value::Section { phase, normal } => {
+            phase.turns.bit_len()
+                + phase.direction.iter().map(|n| n.bit_len()).sum::<usize>()
+                + normal.iter().map(|n| n.bit_len()).sum::<usize>()
+        }
+    }
 }
 
 fn require_real(x: &Fraction, what: &str) -> Result<f64, LangError> {
@@ -1550,7 +1673,7 @@ pub struct VmResult {
 
 struct Frame {
     return_pc: usize,
-    locals: BTreeMap<String, Fraction>,
+    locals: BTreeMap<String, Value>,
 }
 
 #[derive(Clone, Debug)]
@@ -1629,14 +1752,14 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
     let mut regions: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     let mut snapshots: BTreeMap<String, Vec<Fraction>> = BTreeMap::new();
     let mut mus: BTreeMap<String, Fraction> = BTreeMap::new();
-    let mut globals: BTreeMap<String, Fraction> = BTreeMap::new();
+    let mut globals: BTreeMap<String, Value> = BTreeMap::new();
     let mut kappa = Fraction::one();
     let mut cost = Fraction::zero();
     let mut steps = 0usize;
     let mut outputs: Vec<String> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
     let mut ledger: Vec<BTreeMap<String, String>> = Vec::new();
-    let mut stack: Vec<Fraction> = Vec::new();
+    let mut stack: Vec<Value> = Vec::new();
     let mut frames: Vec<Frame> = Vec::new();
     let mut pc = 0usize;
     let mut executed = 0usize;
@@ -1659,10 +1782,10 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
             )));
         }
         if let Some(top) = stack.last() {
-            if top.bit_len() > config.max_value_bits {
+            if value_bit_len(top) > config.max_value_bits {
                 return Err(err(format!(
                     "value size limit exceeded ({} bits > {}); set LUCKIN_MAX_VALUE_BITS to raise",
-                    top.bit_len(),
+                    value_bit_len(top),
                     config.max_value_bits
                 )));
             }
@@ -1821,7 +1944,67 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                 entry.insert("mu_after".to_string(), mu_after.display_exact());
                 ledger.push(entry);
             }
-            AsmInstr::Push(v) => stack.push(v),
+            AsmInstr::Push(v) => stack.push(Value::Number(v)),
+            AsmInstr::PushString(v) => stack.push(Value::String(v)),
+            AsmInstr::LoadField(name) => {
+                let values = fields
+                    .get(&name)
+                    .cloned()
+                    .ok_or_else(|| err(format!("unknown field {name:?}")))?;
+                stack.push(Value::Array(values.into_iter().map(Value::Number).collect()));
+            }
+            AsmInstr::MakeArray(n) => {
+                let items = pop_n_values(&mut stack, n)?;
+                stack.push(Value::Array(items));
+            }
+            AsmInstr::MakeStruct(name, keys) => {
+                let values = pop_n_values(&mut stack, keys.len())?;
+                let mut map = BTreeMap::new();
+                for (k, v) in keys.into_iter().zip(values.into_iter()) {
+                    map.insert(k, v);
+                }
+                stack.push(Value::Struct(name, map));
+            }
+            AsmInstr::IndexGet => {
+                let index = pop_value(&mut stack)?;
+                let target = pop_value(&mut stack)?;
+                stack.push(ops::index_value(target, index).map_err(LangError::new)?);
+            }
+            AsmInstr::PhaseAlong => {
+                let direction = pop_value(&mut stack)?;
+                let turns = pop_value(&mut stack)?;
+                stack.push(
+                    ops::call_builtin("phase_along", vec![turns, direction])
+                        .map_err(LangError::new)?,
+                );
+            }
+            AsmInstr::SetField(name) => {
+                let v = pop_value(&mut stack)?;
+                let values = ops::value_to_field_values(v).map_err(LangError::new)?;
+                let existing_len = fields
+                    .get(&name)
+                    .map(|x| x.len())
+                    .ok_or_else(|| err(format!("unknown field {name:?}")))?;
+                if values.len() != existing_len {
+                    return Err(err(format!(
+                        "set field {name}: got {} values, expected {existing_len}",
+                        values.len()
+                    )));
+                }
+                fields.insert(name.clone(), values.clone());
+                steps += 1;
+                let mut entry = BTreeMap::new();
+                entry.insert("step".to_string(), steps.to_string());
+                entry.insert("op".to_string(), "set_field".to_string());
+                entry.insert("field".to_string(), name);
+                entry.insert("field_after".to_string(), fmt_field(&values));
+                ledger.push(entry);
+            }
+            AsmInstr::Builtin(name, argc) => {
+                let args = pop_n_values(&mut stack, argc)?;
+                let out = ops::call_builtin(&name, args).map_err(LangError::new)?;
+                stack.push(out);
+            }
             AsmInstr::LoadGlobal(name) => {
                 let v = globals
                     .get(&name)
@@ -1839,11 +2022,11 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                 stack.push(v);
             }
             AsmInstr::StoreGlobal(name) => {
-                let v = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
+                let v = pop_value(&mut stack)?;
                 globals.insert(name, v);
             }
             AsmInstr::StoreLocal(name) => {
-                let v = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
+                let v = pop_value(&mut stack)?;
                 let frame = frames
                     .last_mut()
                     .ok_or_else(|| err("STORE_LOCAL outside function".to_string()))?;
@@ -1852,165 +2035,165 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
             AsmInstr::Add | AsmInstr::Sub | AsmInstr::Mul | AsmInstr::Div
             | AsmInstr::Mod | AsmInstr::PowOp
             | AsmInstr::Eq | AsmInstr::Ne | AsmInstr::Lt | AsmInstr::Le | AsmInstr::Gt | AsmInstr::Ge => {
-                let b = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                let a = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
+                let b = pop_value(&mut stack)?;
+                let a = pop_value(&mut stack)?;
                 let out = match ins {
-                    AsmInstr::Add => a + b,
-                    AsmInstr::Sub => a - b,
-                    AsmInstr::Mul => a * b,
-                    AsmInstr::Div => a.checked_div(&b).map_err(LangError::new)?,
-                    AsmInstr::Mod => {
-                        if b.is_zero() {
-                            return Err(err("modulo by zero".to_string()));
-                        }
-                        if !a.is_real() || !b.is_real() {
-                            return Err(err("modulo requires real operands".to_string()));
-                        }
-                        let q = a.clone().checked_div(&b).map_err(LangError::new)?.to_floor().map_err(LangError::new)?;
-                        a - q * b
+                    AsmInstr::Add => ops::add_values(a, b).map_err(LangError::new)?,
+                    AsmInstr::Sub => ops::sub_values(a, b).map_err(LangError::new)?,
+                    AsmInstr::Mul => ops::mul_values(a, b).map_err(LangError::new)?,
+                    AsmInstr::Div => ops::div_values(a, b).map_err(LangError::new)?,
+                    AsmInstr::Mod => ops::mod_values(a, b).map_err(LangError::new)?,
+                    AsmInstr::PowOp => ops::pow_values(a, b).map_err(LangError::new)?,
+                    AsmInstr::Eq => Value::bool(a == b),
+                    AsmInstr::Ne => Value::bool(a != b),
+                    AsmInstr::Lt | AsmInstr::Le | AsmInstr::Gt | AsmInstr::Ge => {
+                        use std::cmp::Ordering;
+                        let ord = ops::order_values(&a, &b).map_err(LangError::new)?;
+                        let ok = match ins {
+                            AsmInstr::Lt => ord == Ordering::Less,
+                            AsmInstr::Le => ord != Ordering::Greater,
+                            AsmInstr::Gt => ord == Ordering::Greater,
+                            AsmInstr::Ge => ord != Ordering::Less,
+                            _ => unreachable!(),
+                        };
+                        Value::bool(ok)
                     }
-                    AsmInstr::PowOp => a.pow_number(&b).map_err(LangError::new)?,
-                    AsmInstr::Eq => if a == b { Fraction::one() } else { Fraction::zero() },
-                    AsmInstr::Ne => if a != b { Fraction::one() } else { Fraction::zero() },
-                    AsmInstr::Lt => if a < b { Fraction::one() } else { Fraction::zero() },
-                    AsmInstr::Le => if a <= b { Fraction::one() } else { Fraction::zero() },
-                    AsmInstr::Gt => if a > b { Fraction::one() } else { Fraction::zero() },
-                    AsmInstr::Ge => if a >= b { Fraction::one() } else { Fraction::zero() },
                     _ => unreachable!(),
                 };
                 stack.push(out);
             }
             AsmInstr::Neg => {
-                let a = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                stack.push(-a);
+                let a = pop_value(&mut stack)?;
+                stack.push(ops::neg_value(a).map_err(LangError::new)?);
             }
             AsmInstr::Abs => {
-                let a = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                stack.push(a.abs());
+                let a = pop_value(&mut stack)?;
+                stack.push(ops::abs_value(a).map_err(LangError::new)?);
             }
             AsmInstr::Min | AsmInstr::Max => {
-                let b = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                let a = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
+                let b = pop_value(&mut stack)?;
+                let a = pop_value(&mut stack)?;
+                let ord = ops::order_values(&a, &b).map_err(LangError::new)?;
                 let out = match ins {
-                    AsmInstr::Min => if a <= b { a } else { b },
-                    AsmInstr::Max => if a >= b { a } else { b },
+                    AsmInstr::Min => if ord != std::cmp::Ordering::Greater { a } else { b },
+                    AsmInstr::Max => if ord != std::cmp::Ordering::Less { a } else { b },
                     _ => unreachable!(),
                 };
                 stack.push(out);
             }
             AsmInstr::Sqrt => {
-                let a = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                stack.push(a.sqrt().map_err(LangError::new)?);
+                let a = pop_num(&mut stack)?;
+                stack.push(Value::Number(a.sqrt().map_err(LangError::new)?));
             }
             AsmInstr::Sin => {
-                let a = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                stack.push(a.sin());
+                let a = pop_num(&mut stack)?;
+                stack.push(Value::Number(a.sin()));
             }
             AsmInstr::Cos => {
-                let a = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                stack.push(a.cos());
+                let a = pop_num(&mut stack)?;
+                stack.push(Value::Number(a.cos()));
             }
             AsmInstr::Tan => {
-                let a = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                stack.push(a.tan());
+                let a = pop_num(&mut stack)?;
+                stack.push(Value::Number(a.tan()));
             }
             AsmInstr::Asin => {
-                let a = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                stack.push(a.asin());
+                let a = pop_num(&mut stack)?;
+                stack.push(Value::Number(a.asin()));
             }
             AsmInstr::Acos => {
-                let a = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                stack.push(a.acos());
+                let a = pop_num(&mut stack)?;
+                stack.push(Value::Number(a.acos()));
             }
             AsmInstr::Atan => {
-                let a = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                stack.push(a.atan());
+                let a = pop_num(&mut stack)?;
+                stack.push(Value::Number(a.atan()));
             }
             AsmInstr::Sinh => {
-                let a = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                stack.push(a.sinh());
+                let a = pop_num(&mut stack)?;
+                stack.push(Value::Number(a.sinh()));
             }
             AsmInstr::Cosh => {
-                let a = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                stack.push(a.cosh());
+                let a = pop_num(&mut stack)?;
+                stack.push(Value::Number(a.cosh()));
             }
             AsmInstr::Tanh => {
-                let a = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                stack.push(a.tanh());
+                let a = pop_num(&mut stack)?;
+                stack.push(Value::Number(a.tanh()));
             }
             AsmInstr::Atanh => {
-                let a = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                stack.push(a.atanh().map_err(LangError::new)?);
+                let a = pop_num(&mut stack)?;
+                stack.push(Value::Number(a.atanh().map_err(LangError::new)?));
             }
             AsmInstr::Exp => {
-                let a = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                stack.push(a.exp());
+                let a = pop_num(&mut stack)?;
+                stack.push(Value::Number(a.exp()));
             }
             AsmInstr::Ln => {
-                let a = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                stack.push(a.ln().map_err(LangError::new)?);
+                let a = pop_num(&mut stack)?;
+                stack.push(Value::Number(a.ln().map_err(LangError::new)?));
             }
             AsmInstr::Ceil => {
-                let a = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                stack.push(a.to_ceil().map_err(LangError::new)?);
+                let a = pop_num(&mut stack)?;
+                stack.push(Value::Number(a.to_ceil().map_err(LangError::new)?));
             }
             AsmInstr::Round => {
-                let a = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                stack.push(a.to_round().map_err(LangError::new)?);
+                let a = pop_num(&mut stack)?;
+                stack.push(Value::Number(a.to_round().map_err(LangError::new)?));
             }
             AsmInstr::Sign => {
-                let a = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                stack.push(a.signum().map_err(LangError::new)?);
+                let a = pop_num(&mut stack)?;
+                stack.push(Value::Number(a.signum().map_err(LangError::new)?));
             }
             AsmInstr::Conj => {
-                let a = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                stack.push(a.conj());
+                let a = pop_num(&mut stack)?;
+                stack.push(Value::Number(a.conj()));
             }
             AsmInstr::Re => {
-                let a = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                stack.push(a.re());
+                let a = pop_num(&mut stack)?;
+                stack.push(Value::Number(a.re()));
             }
             AsmInstr::Im => {
-                let a = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                stack.push(a.im());
+                let a = pop_num(&mut stack)?;
+                stack.push(Value::Number(a.im()));
             }
             AsmInstr::Arg => {
-                let a = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                stack.push(a.arg());
+                let a = pop_num(&mut stack)?;
+                stack.push(Value::Number(a.arg()));
             }
             AsmInstr::NormSq => {
-                let a = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                stack.push(a.norm_sq());
+                let a = pop_num(&mut stack)?;
+                stack.push(Value::Number(a.norm_sq()));
             }
             AsmInstr::CisTurns => {
-                let a = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                stack.push(cis_turns_value(a, std::f64::consts::TAU, "cis_turns")?);
+                let a = pop_num(&mut stack)?;
+                stack.push(Value::Number(cis_turns_value(a, std::f64::consts::TAU, "cis_turns")?));
             }
             AsmInstr::SpinorU => {
-                let a = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                stack.push(cis_turns_value(a, std::f64::consts::PI, "spinor_u")?);
+                let a = pop_num(&mut stack)?;
+                stack.push(Value::Number(cis_turns_value(a, std::f64::consts::PI, "spinor_u")?));
             }
             AsmInstr::Atan2 => {
                 let args = pop_n(&mut stack, 2)?;
                 let y = require_real(&args[0], "atan2")?;
                 let x = require_real(&args[1], "atan2")?;
-                stack.push(Fraction::from_float(y.atan2(x)));
+                stack.push(Value::Number(Fraction::from_float(y.atan2(x))));
             }
             AsmInstr::Complex => {
                 let args = pop_n(&mut stack, 2)?;
                 let re = require_real(&args[0], "complex")?;
                 let im = require_real(&args[1], "complex")?;
-                stack.push(Fraction::complex(re, im));
+                stack.push(Value::Number(Fraction::complex(re, im)));
             }
             AsmInstr::Polar => {
                 let args = pop_n(&mut stack, 2)?;
                 let r = require_real(&args[0], "polar")?;
                 let z = cis_turns_value(args[1].clone(), std::f64::consts::TAU, "polar")?;
-                stack.push(Fraction::from_float(r) * z);
+                stack.push(Value::Number(Fraction::from_float(r) * z));
             }
             AsmInstr::Gamma => {
                 let args = pop_n(&mut stack, 2)?;
-                stack.push(gamma_value(&args[0], &args[1])?);
+                stack.push(Value::Number(gamma_value(&args[0], &args[1])?));
             }
             AsmInstr::Rapidity => {
                 let args = pop_n(&mut stack, 2)?;
@@ -2019,15 +2202,15 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                 if c == 0.0 {
                     return Err(err("rapidity requires c != 0".to_string()));
                 }
-                stack.push(Fraction::from_float(v / c).atanh().map_err(LangError::new)?);
+                stack.push(Value::Number(Fraction::from_float(v / c).atanh().map_err(LangError::new)?));
             }
             AsmInstr::LorentzT => {
                 let args = pop_n(&mut stack, 4)?;
-                stack.push(lorentz_transform(&args[0], &args[1], &args[2], &args[3], true)?);
+                stack.push(Value::Number(lorentz_transform(&args[0], &args[1], &args[2], &args[3], true)?));
             }
             AsmInstr::LorentzX => {
                 let args = pop_n(&mut stack, 4)?;
-                stack.push(lorentz_transform(&args[0], &args[1], &args[2], &args[3], false)?);
+                stack.push(Value::Number(lorentz_transform(&args[0], &args[1], &args[2], &args[3], false)?));
             }
             AsmInstr::GordonTx => {
                 let args = pop_n(&mut stack, 2)?;
@@ -2036,14 +2219,14 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                 if c.is_zero() {
                     return Err(err("gordon_tx requires c != 0".to_string()));
                 }
-                stack.push(v / (c.clone() * c));
+                stack.push(Value::Number(v / (c.clone() * c)));
             }
             AsmInstr::GordonXX => {
-                let c = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
+                let c = pop_num(&mut stack)?;
                 if c.is_zero() {
                     return Err(err("gordon_xx requires c != 0".to_string()));
                 }
-                stack.push(-Fraction::one() / (c.clone() * c));
+                stack.push(Value::Number(-Fraction::one() / (c.clone() * c)));
             }
             AsmInstr::GordonDet => {
                 let args = pop_n(&mut stack, 2)?;
@@ -2056,7 +2239,7 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                 let gtt = Fraction::one() - (v.clone() * v.clone()) / c2.clone();
                 let gtx = v / c2.clone();
                 let gxx = -Fraction::one() / c2;
-                stack.push(gtt * gxx - gtx.clone() * gtx);
+                stack.push(Value::Number(gtt * gxx - gtx.clone() * gtx));
             }
             AsmInstr::MinkowskiDot1 => {
                 let args = pop_n(&mut stack, 5)?;
@@ -2065,7 +2248,7 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                     return Err(err("minkowski_dot1 requires c != 0".to_string()));
                 }
                 let spatial = args[1].clone() * args[3].clone() / (c.clone() * c);
-                stack.push(args[0].clone() * args[2].clone() - spatial);
+                stack.push(Value::Number(args[0].clone() * args[2].clone() - spatial));
             }
             AsmInstr::GeodesicInterval => {
                 let args = pop_n(&mut stack, 5)?;
@@ -2076,14 +2259,14 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                 let spatial = args[1].clone() * args[1].clone()
                     + args[2].clone() * args[2].clone()
                     + args[3].clone() * args[3].clone();
-                stack.push(args[0].clone() * args[0].clone() - spatial / (c.clone() * c));
+                stack.push(Value::Number(args[0].clone() * args[0].clone() - spatial / (c.clone() * c)));
             }
             AsmInstr::NewtonianPhi => {
                 let args = pop_n(&mut stack, 3)?;
                 if args[2].is_zero() {
                     return Err(err("newtonian_phi requires r != 0".to_string()));
                 }
-                stack.push(-(args[1].clone() * args[0].clone()) / args[2].clone());
+                stack.push(Value::Number(-(args[1].clone() * args[0].clone()) / args[2].clone()));
             }
             AsmInstr::EscapeVelocity => {
                 let args = pop_n(&mut stack, 3)?;
@@ -2091,7 +2274,7 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                     return Err(err("escape_velocity requires r != 0".to_string()));
                 }
                 let ratio = Fraction::from_i128(2) * args[1].clone() * args[0].clone() / args[2].clone();
-                stack.push(ratio.sqrt().map_err(LangError::new)?);
+                stack.push(Value::Number(ratio.sqrt().map_err(LangError::new)?));
             }
             AsmInstr::OrbitalVelocity => {
                 let args = pop_n(&mut stack, 3)?;
@@ -2099,7 +2282,7 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                     return Err(err("orbital_velocity requires r != 0".to_string()));
                 }
                 let ratio = args[1].clone() * args[0].clone() / args[2].clone();
-                stack.push(ratio.sqrt().map_err(LangError::new)?);
+                stack.push(Value::Number(ratio.sqrt().map_err(LangError::new)?));
             }
             AsmInstr::SchwarzschildRadius => {
                 let args = pop_n(&mut stack, 3)?;
@@ -2107,59 +2290,59 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                 if c.is_zero() {
                     return Err(err("schwarzschild_radius requires c != 0".to_string()));
                 }
-                stack.push(Fraction::from_i128(2) * args[1].clone() * args[0].clone() / (c.clone() * c));
+                stack.push(Value::Number(Fraction::from_i128(2) * args[1].clone() * args[0].clone() / (c.clone() * c)));
             }
             AsmInstr::Norm2 => {
                 let a = pop_n(&mut stack, 2)?;
                 let sq = a[0].clone() * a[0].clone() + a[1].clone() * a[1].clone();
-                stack.push(sq.sqrt().map_err(LangError::new)?);
+                stack.push(Value::Number(sq.sqrt().map_err(LangError::new)?));
             }
             AsmInstr::Norm3 => {
                 let a = pop_n(&mut stack, 3)?;
                 let sq = a[0].clone() * a[0].clone()
                     + a[1].clone() * a[1].clone()
                     + a[2].clone() * a[2].clone();
-                stack.push(sq.sqrt().map_err(LangError::new)?);
+                stack.push(Value::Number(sq.sqrt().map_err(LangError::new)?));
             }
             AsmInstr::Dot2 => {
                 let a = pop_n(&mut stack, 4)?;
-                stack.push(a[0].clone() * a[2].clone() + a[1].clone() * a[3].clone());
+                stack.push(Value::Number(a[0].clone() * a[2].clone() + a[1].clone() * a[3].clone()));
             }
             AsmInstr::Dist2 => {
                 let a = pop_n(&mut stack, 4)?;
                 let dx = a[0].clone() - a[2].clone();
                 let dy = a[1].clone() - a[3].clone();
-                stack.push((dx.clone() * dx + dy.clone() * dy).sqrt().map_err(LangError::new)?);
+                stack.push(Value::Number((dx.clone() * dx + dy.clone() * dy).sqrt().map_err(LangError::new)?));
             }
             AsmInstr::Cross2 => {
                 let a = pop_n(&mut stack, 4)?;
-                stack.push(a[0].clone() * a[3].clone() - a[1].clone() * a[2].clone());
+                stack.push(Value::Number(a[0].clone() * a[3].clone() - a[1].clone() * a[2].clone()));
             }
             AsmInstr::CrossX => {
                 let a = pop_n(&mut stack, 6)?;
                 // a = [ax, ay, az, bx, by, bz]
-                stack.push(a[1].clone() * a[5].clone() - a[2].clone() * a[4].clone());
+                stack.push(Value::Number(a[1].clone() * a[5].clone() - a[2].clone() * a[4].clone()));
             }
             AsmInstr::CrossY => {
                 let a = pop_n(&mut stack, 6)?;
-                stack.push(a[2].clone() * a[3].clone() - a[0].clone() * a[5].clone());
+                stack.push(Value::Number(a[2].clone() * a[3].clone() - a[0].clone() * a[5].clone()));
             }
             AsmInstr::CrossZ => {
                 let a = pop_n(&mut stack, 6)?;
-                stack.push(a[0].clone() * a[4].clone() - a[1].clone() * a[3].clone());
+                stack.push(Value::Number(a[0].clone() * a[4].clone() - a[1].clone() * a[3].clone()));
             }
             AsmInstr::GramDet2 => {
                 let a = pop_n(&mut stack, 4)?;
                 let det = a[0].clone() * a[3].clone() - a[1].clone() * a[2].clone();
-                stack.push(det.clone() * det);
+                stack.push(Value::Number(det.clone() * det));
             }
             AsmInstr::Dot3 => {
                 let a = pop_n(&mut stack, 6)?;
-                stack.push(
+                stack.push(Value::Number(
                     a[0].clone() * a[3].clone()
                         + a[1].clone() * a[4].clone()
                         + a[2].clone() * a[5].clone(),
-                );
+                ));
             }
             AsmInstr::Dist3 => {
                 let a = pop_n(&mut stack, 6)?;
@@ -2167,25 +2350,25 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                 let dy = a[1].clone() - a[4].clone();
                 let dz = a[2].clone() - a[5].clone();
                 let sq = dx.clone() * dx + dy.clone() * dy + dz.clone() * dz;
-                stack.push(sq.sqrt().map_err(LangError::new)?);
+                stack.push(Value::Number(sq.sqrt().map_err(LangError::new)?));
             }
             AsmInstr::Det3 => {
                 let a = pop_n(&mut stack, 9)?;
-                stack.push(det3_slice(&a));
+                stack.push(Value::Number(det3_slice(&a)));
             }
             AsmInstr::Det4 => {
                 let a = pop_n(&mut stack, 16)?;
-                stack.push(det4_slice(&a));
+                stack.push(Value::Number(det4_slice(&a)));
             }
             AsmInstr::DetN => {
-                let n_val = stack.pop().ok_or_else(|| err("stack underflow at DET_N".to_string()))?;
+                let n_val = pop_num(&mut stack)?;
                 let n = n_val.to_nonneg_integer(32).map_err(LangError::new)?;
                 let count = n.checked_mul(n).ok_or_else(|| err("DET_N dimension overflow".to_string()))?;
                 let entries = pop_n(&mut stack, count)?;
-                stack.push(det_matrix(&entries, n));
+                stack.push(Value::Number(det_matrix(&entries, n)));
             }
             AsmInstr::DotN => {
-                let n_val = stack.pop().ok_or_else(|| err("stack underflow at DOT_N".to_string()))?;
+                let n_val = pop_num(&mut stack)?;
                 let n = n_val.to_nonneg_integer(32).map_err(LangError::new)?;
                 let count = n.checked_mul(2).ok_or_else(|| err("DOT_N dimension overflow".to_string()))?;
                 let entries = pop_n(&mut stack, count)?;
@@ -2193,7 +2376,7 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                 for i in 0..n {
                     total = total + entries[i].clone() * entries[n + i].clone();
                 }
-                stack.push(total);
+                stack.push(Value::Number(total));
             }
             AsmInstr::MinkowskiDot4 => {
                 let a = pop_n(&mut stack, 9)?;
@@ -2205,14 +2388,14 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                 let spatial = a[1].clone() * a[5].clone()
                     + a[2].clone() * a[6].clone()
                     + a[3].clone() * a[7].clone();
-                stack.push(a[0].clone() * a[4].clone() - spatial / (c.clone() * c));
+                stack.push(Value::Number(a[0].clone() * a[4].clone() - spatial / (c.clone() * c)));
             }
             AsmInstr::Closure => {
-                let t = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                stack.push(closure_sign(t));
+                let t = pop_num(&mut stack)?;
+                stack.push(Value::Number(closure_sign(t)));
             }
             AsmInstr::SpinorSign => {
-                let t = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
+                let t = pop_num(&mut stack)?;
                 // Phase t is measured in turns (theta / 2pi).  For U(theta) =
                 // cos(theta/2) I + i sin(theta/2) sigma_3, U is +-I exactly at
                 // integer turns: U(2pi) = -I, U(4pi) = +I.
@@ -2221,19 +2404,19 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                 } else {
                     Fraction::zero()
                 };
-                stack.push(out);
+                stack.push(Value::Number(out));
             }
             AsmInstr::Threshold => {
-                let sigma = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                stack.push(threshold_value(sigma)?);
+                let sigma = pop_num(&mut stack)?;
+                stack.push(Value::Number(threshold_value(sigma)?));
             }
             AsmInstr::Floor => {
-                let x = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                stack.push(floor_fraction(x)?);
+                let x = pop_num(&mut stack)?;
+                stack.push(Value::Number(floor_fraction(x)?));
             }
             AsmInstr::Pass3 => {
-                let sigma = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                let mu = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
+                let sigma = pop_num(&mut stack)?;
+                let mu = pop_num(&mut stack)?;
                 if mu == Fraction::one() {
                     return Err(err("pass3 is undefined at mu = 1".to_string()));
                 }
@@ -2243,142 +2426,142 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                 } else {
                     Fraction::zero()
                 };
-                stack.push(out);
+                stack.push(Value::Number(out));
             }
             AsmInstr::Pow => {
-                let exp = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                let base = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                stack.push(base.pow_number(&exp).map_err(LangError::new)?);
+                let exp = pop_num(&mut stack)?;
+                let base = pop_num(&mut stack)?;
+                stack.push(Value::Number(base.pow_number(&exp).map_err(LangError::new)?));
             }
             AsmInstr::Det2 => {
-                let d = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                let c = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                let b = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                let a = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                stack.push(a * d - b * c);
+                let d = pop_num(&mut stack)?;
+                let c = pop_num(&mut stack)?;
+                let b = pop_num(&mut stack)?;
+                let a = pop_num(&mut stack)?;
+                stack.push(Value::Number(a * d - b * c));
             }
             AsmInstr::ProperTime => {
-                let c = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                let dx = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                let dt = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
+                let c = pop_num(&mut stack)?;
+                let dx = pop_num(&mut stack)?;
+                let dt = pop_num(&mut stack)?;
                 if c.is_zero() {
                     return Err(err("proper_time requires c != 0".to_string()));
                 }
-                stack.push(dt.clone() * dt.clone() - (dx.clone() * dx) / (c.clone() * c));
+                stack.push(Value::Number(dt.clone() * dt.clone() - (dx.clone() * dx) / (c.clone() * c)));
             }
             AsmInstr::FlowDeviation => {
-                let c = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                let dt = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                let dx = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
+                let c = pop_num(&mut stack)?;
+                let dt = pop_num(&mut stack)?;
+                let dx = pop_num(&mut stack)?;
                 if dt.is_zero() {
                     return Err(err("flow_deviation requires dt != 0".to_string()));
                 }
-                stack.push(dx / dt - c);
+                stack.push(Value::Number(dx / dt - c));
             }
             AsmInstr::GordonTT => {
-                let c = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                let v = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
+                let c = pop_num(&mut stack)?;
+                let v = pop_num(&mut stack)?;
                 if c.is_zero() {
                     return Err(err("gordon_tt requires c != 0".to_string()));
                 }
-                stack.push(Fraction::one() - (v.clone() * v) / (c.clone() * c));
+                stack.push(Value::Number(Fraction::one() - (v.clone() * v) / (c.clone() * c)));
             }
             AsmInstr::GordonProperTime => {
-                let c = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                let v = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                let dx = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                let dt = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
+                let c = pop_num(&mut stack)?;
+                let v = pop_num(&mut stack)?;
+                let dx = pop_num(&mut stack)?;
+                let dt = pop_num(&mut stack)?;
                 if c.is_zero() {
                     return Err(err("gordon_proper_time requires c != 0".to_string()));
                 }
                 let rel = dx - v * dt.clone();
-                stack.push(dt.clone() * dt.clone() - (rel.clone() * rel) / (c.clone() * c));
+                stack.push(Value::Number(dt.clone() * dt.clone() - (rel.clone() * rel) / (c.clone() * c)));
             }
             AsmInstr::DefectMu => {
-                let defect = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                let coupling = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                let base = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                stack.push(base + coupling * defect);
+                let defect = pop_num(&mut stack)?;
+                let coupling = pop_num(&mut stack)?;
+                let base = pop_num(&mut stack)?;
+                stack.push(Value::Number(base + coupling * defect));
             }
             AsmInstr::Capacity => {
-                let n = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                let q = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                stack.push(pow_fraction(q, n)?);
+                let n = pop_num(&mut stack)?;
+                let q = pop_num(&mut stack)?;
+                stack.push(Value::Number(pow_fraction(q, n)?));
             }
             AsmInstr::HoloOk => {
-                let n = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                let q = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                let d = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                let l = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
+                let n = pop_num(&mut stack)?;
+                let q = pop_num(&mut stack)?;
+                let d = pop_num(&mut stack)?;
+                let l = pop_num(&mut stack)?;
                 let lhs = pow_fraction(l, d)?;
                 let rhs = pow_fraction(q, n)?;
-                stack.push(if lhs <= rhs { Fraction::one() } else { Fraction::zero() });
+                stack.push(Value::Number(if lhs <= rhs { Fraction::one() } else { Fraction::zero() }));
             }
             AsmInstr::MinDepth => {
-                let d = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                let l = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                stack.push(min_sign_depth(l, d)?);
+                let d = pop_num(&mut stack)?;
+                let l = pop_num(&mut stack)?;
+                stack.push(Value::Number(min_sign_depth(l, d)?));
             }
             AsmInstr::FreqDepth => {
-                let c = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                let omega = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                let r = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
+                let c = pop_num(&mut stack)?;
+                let omega = pop_num(&mut stack)?;
+                let r = pop_num(&mut stack)?;
                 if c.is_zero() {
                     return Err(err("freq_depth requires c != 0".to_string()));
                 }
                 let bound = Fraction::from_i128(2) * r * omega / c;
-                stack.push(floor_fraction(bound)? + Fraction::one());
+                stack.push(Value::Number(floor_fraction(bound)? + Fraction::one()));
             }
             AsmInstr::EnergyMin => {
-                let n = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                let r = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                let c = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                let hbar = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                stack.push(quadratic_energy_bound(hbar, c, r, n)?);
+                let n = pop_num(&mut stack)?;
+                let r = pop_num(&mut stack)?;
+                let c = pop_num(&mut stack)?;
+                let hbar = pop_num(&mut stack)?;
+                stack.push(Value::Number(quadratic_energy_bound(hbar, c, r, n)?));
             }
             AsmInstr::MinEnergyBudget => {
-                let d = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                let l = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                let r = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                let c = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                let hbar = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
+                let d = pop_num(&mut stack)?;
+                let l = pop_num(&mut stack)?;
+                let r = pop_num(&mut stack)?;
+                let c = pop_num(&mut stack)?;
+                let hbar = pop_num(&mut stack)?;
                 let n = min_sign_depth(l, d)?;
-                stack.push(quadratic_energy_bound(hbar, c, r, n)?);
+                stack.push(Value::Number(quadratic_energy_bound(hbar, c, r, n)?));
             }
             AsmInstr::Rank2MassSq => {
-                let d = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                let c = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                let b = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                let a = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
+                let d = pop_num(&mut stack)?;
+                let c = pop_num(&mut stack)?;
+                let b = pop_num(&mut stack)?;
+                let a = pop_num(&mut stack)?;
                 let det = a * d - b * c;
-                stack.push(det.norm_sq());
+                stack.push(Value::Number(det.norm_sq()));
             }
             AsmInstr::Not => {
-                let a = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                stack.push(if a.is_zero() { Fraction::one() } else { Fraction::zero() });
+                let a = pop_num(&mut stack)?;
+                stack.push(Value::Number(if a.is_zero() { Fraction::one() } else { Fraction::zero() }));
             }
             AsmInstr::And | AsmInstr::Or => {
-                let b = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                let a = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
+                let b = pop_num(&mut stack)?;
+                let a = pop_num(&mut stack)?;
                 let out = match ins {
                     AsmInstr::And => if !a.is_zero() && !b.is_zero() { Fraction::one() } else { Fraction::zero() },
                     AsmInstr::Or => if !a.is_zero() || !b.is_zero() { Fraction::one() } else { Fraction::zero() },
                     _ => unreachable!(),
                 };
-                stack.push(out);
+                stack.push(Value::Number(out));
             }
             AsmInstr::Jmp(label) => {
                 pc = *labels.get(&label).ok_or_else(|| err(format!("unknown label {label:?}")))?;
             }
             AsmInstr::Jz(label) => {
                 let v = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                if v.is_zero() {
+                if !v.truthy() {
                     pc = *labels.get(&label).ok_or_else(|| err(format!("unknown label {label:?}")))?;
                 }
             }
             AsmInstr::Jnz(label) => {
                 let v = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
-                if !v.is_zero() {
+                if v.truthy() {
                     pc = *labels.get(&label).ok_or_else(|| err(format!("unknown label {label:?}")))?;
                 }
             }
@@ -2398,7 +2581,7 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                     return Err(err("stack underflow in CALL".to_string()));
                 }
                 let start = stack.len() - argc;
-                let args: Vec<Fraction> = stack.drain(start..).collect();
+                let args: Vec<Value> = stack.drain(start..).collect();
                 let mut locals = BTreeMap::new();
                 for (p, v) in params.into_iter().zip(args.into_iter()) {
                     locals.insert(p, v);
@@ -2429,14 +2612,14 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                 if outputs.len() >= config.max_outputs {
                     return Err(err("output limit exceeded".to_string()));
                 }
-                outputs.push(v.display_exact());
+                outputs.push(v.display());
             }
             AsmInstr::PrintNamed(label) => {
                 let v = stack.pop().ok_or_else(|| err("stack underflow at PRINT".to_string()))?;
                 if outputs.len() >= config.max_outputs {
                     return Err(err("output limit exceeded".to_string()));
                 }
-                outputs.push(format!("{label} = {}", v.display_exact()));
+                outputs.push(format!("{label} = {}", v.display()));
             }
             AsmInstr::PrintField(name) => {
                 let vals = fields
@@ -2449,7 +2632,7 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
             }
             AsmInstr::AssertTrue => {
                 let v = stack.pop().ok_or_else(|| err("stack underflow at ASSERT".to_string()))?;
-                if v.is_zero() {
+                if !v.truthy() {
                     return Err(err("assertion failed".to_string()));
                 }
             }
@@ -2472,14 +2655,14 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                     .get(&name)
                     .cloned()
                     .ok_or_else(|| err(format!("unknown mu state {name:?}")))?;
-                stack.push(v);
+                stack.push(Value::Number(v));
             }
             AsmInstr::PushMassFactor(name) => {
                 let v = mus
                     .get(&name)
                     .cloned()
                     .ok_or_else(|| err(format!("unknown mu state {name:?}")))?;
-                stack.push(Fraction::one() - v);
+                stack.push(Value::Number(Fraction::one() - v));
             }
             AsmInstr::PushRci(name) => {
                 let v = mus
@@ -2489,7 +2672,7 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                 if v == Fraction::one() {
                     return Err(err(format!("rci is undefined at mu {name} = 1")));
                 }
-                stack.push(v.clone() / (Fraction::one() - v));
+                stack.push(Value::Number(v.clone() / (Fraction::one() - v)));
             }
             AsmInstr::PushEnergy(region, field_name) => {
                 let reg = regions
@@ -2503,7 +2686,7 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                 if let Some(bad) = reg.iter().copied().find(|i| *i >= values.len()) {
                     return Err(err(format!("region {region:?} index {bad} out of bounds")));
                 }
-                stack.push(fluctuation_energy(&reg, values));
+                stack.push(Value::Number(fluctuation_energy(&reg, values)));
             }
             AsmInstr::PushProgress(region, snapshot, field_name) => {
                 let reg = regions
@@ -2527,11 +2710,11 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                     )));
                 }
                 let q = fluctuation_energy(&reg, values);
-                stack.push(Fraction::one() - q / q0);
+                stack.push(Value::Number(Fraction::one() - q / q0));
             }
-            AsmInstr::PushCost => stack.push(cost.clone()),
-            AsmInstr::PushSteps => stack.push(Fraction::from_i128(steps as i128)),
-            AsmInstr::PushKappa => stack.push(kappa.clone()),
+            AsmInstr::PushCost => stack.push(Value::Number(cost.clone())),
+            AsmInstr::PushSteps => stack.push(Value::Number(Fraction::from_i128(steps as i128))),
+            AsmInstr::PushKappa => stack.push(Value::Number(kappa.clone())),
         }
     }
 

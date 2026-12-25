@@ -89,12 +89,15 @@ cargo test
 
 ./target/release/luckin run examples/phase_vibration.luckin
 ./target/release/luckin run examples/geometry_math.luckin
+./target/release/luckin run examples/phase_fields.luckin
+./target/release/luckin run examples/modules/main.luckin
 ./target/release/luckin run examples/flat.luckin
 ./target/release/luckin check examples/overlap.luckin
 ./target/release/luckin compile examples/laminar.luckin
 ./target/release/luckin compile examples/program.luckin --target asm
 ./target/release/luckin run-asm examples/assembly_demo.asm
 ./target/release/luckin fmt examples/geometry_math.luckin --check
+./target/release/luckin bench examples/program.luckin --iterations 1000
 ./target/release/luckin repl
 ```
 
@@ -110,6 +113,7 @@ During development you can use `cargo run -- <command> ...` or
 | `compile <file.luckin> [--target plan\|asm] [--json] [-o <file>]` | emit optimized Luckin plan or Luckin-ASM |
 | `run-asm <file.asm> [--json] [--no-summary]` | assemble and execute Luckin-ASM |
 | `fmt <file.luckin> [--write\|--check]` | canonical formatter / round-trip check |
+| `bench <file.luckin> [--iterations N] [--json]` | benchmark the optimized Luckin-ASM kernel (compile/run timings, steps, outputs) |
 | `repl` | interactive read-eval-print loop (`:help`, `:reset`, `:show`, `:quit`) |
 | `version` | print the Luckin version |
 
@@ -159,7 +163,7 @@ assert pass3(4/5, 1) == 1
 | `region name = {0, 1, 3..5}` | control subset `A`; indices 0-based | `A ⊆ {0..n-1}` |
 | `snapshot name = field` | frozen copy for baseline `Q_A(ref)` | reference field `v₀` |
 | `mu name = value` | scalar state μ (normally `[0,1]`) | TD12–TD18 |
-| `phase name = expr` | phase variable in turns (`theta / (2*pi)`) | phase-vibration root |
+| `phase name = expr [along [d0, d1, ...]]` | phase variable in turns (`theta / (2*pi)`), optionally with a vibration direction | phase-vibration root |
 | `shift name by delta` | pure phase translation; never changes `mu` or `R_ci` | `shiftPhase` no-response |
 | `param kappa = value` | cost coefficient `κ > 0` | GCA7 |
 | `flatten R [on F]` | `P_R`: set cells in `R` to their mean | GCA0–GCA2 |
@@ -175,7 +179,9 @@ assert pass3(4/5, 1) == 1
 | scalar arithmetic | `+ - * / % **`, unary `-`, parentheses; exact `a/b`, decimal `0.25`, scientific `1e-3`, and imaginary `4i` literals; constants `pi`, `tau`, `e` |
 | numeric tower | exact arbitrary-precision rationals, IEEE-754 floats, and complex numbers; mixed arithmetic promotes safely (rationals stay exact when both operands are rational) |
 | variables | `let x = expr` (lexically scoped), `set x = expr` |
-| phase variables | `phase p = expr`, `shift p by delta` |
+| first-class data | arrays `[1, 2, 3]` (index, `len`, `append`, `concat`, `slice`, `range`, `sum`, `mean`, `get`), strings `"text"` (`+`, indexing, slicing), structs `Point { x: 1, y: 2 }` (`.field`, `["field"]`, `keys`, `has_field`, `type`), and `set field F = expr` |
+| modules and imports | `module math { fn square(x) { ... } let scale = 3 }` with `math.square(4)` / `math.scale`; `import "relative/file.luckin"` recursively flattens files with cycle detection |
+| phase variables | `phase p = expr`, `phase p = expr along [...]`, `shift p by delta`; phase values are first-class and direction-preserving |
 | booleans | comparisons `== != < <= > >=`, `and`/`&&`, `or`/`||`, `not`/`!`, `true`/`false` |
 | conditionals | `if cond { ... } else if ... { ... } else { ... }` |
 | loops | `while cond { ... }`, fixed `repeat N { ... }`, `for i in a..b { ... }` (half-open), `for i in a..=b { ... }` (inclusive) |
@@ -187,6 +193,11 @@ assert pass3(4/5, 1) == 1
 | Euclidean geometry | `dot2`, `dot3`, `dot_n(n, ...)`, `cross2`, `cross_x/y/z`, `norm2`, `norm3`, `dist2`, `dist3`, `gram_det2`, `det2`, `det3`, `det4`, `det_n(n, ...)` for arbitrary rank up to 32 (exact rational, float, or complex entries) |
 | space-flow / metric | `flow_deviation(dx, dt, c)`, `proper_time(dt, dx, c)`, `gordon_proper_time(dt, dx, v, c)`, `gordon_tt(v, c)`, `gordon_tx(v, c)`, `gordon_xx(c)`, `gordon_det(v, c)`, `gamma(v, c)`, `rapidity(v, c)`, `lorentz_t(t, x, v, c)`, `lorentz_x(t, x, v, c)`, `minkowski_dot1(t1,x1,t2,x2,c)`, `minkowski_dot4(t1,x1,y1,z1,t2,x2,y2,z2,c)`, `geodesic_interval(dt,dx,dy,dz,c)`, `newtonian_phi(G,M,r)`, `escape_velocity(G,M,r)`, `orbital_velocity(G,M,r)`, `schwarzschild_radius(G,M,c)` |
 | QFTFlow / holography | `rank2_mass_sq(p1x,p1y,p2x,p2y)`, `capacity(q,N)`, `holo_ok(L,d,q,N)`, `min_depth(L,d)`, `freq_depth(R,Omega,c)`, `energy_min(hbar,c,R,N)`, `min_energy_budget(hbar,c,R,L,d)` |
+| directional phases / sections | `phase_along(turns, [dx, ...], [amplitude])`, `phase_turns`, `phase_direction`, `phase_amplitude`, `phase_projection(p, normal)`, `phase_rotate(value, turns)`, `section(p, normal)`, `section_phase`, `section_normal`, `combine_phases`, `phase_combine`, `combine_sections` |
+| arbitrary-rank tensors | `tensor(shape, flat_data)`, `tensor_shape`, `tensor_rank`, `tensor_data`, `tensor_get` / `t[...]`, `tensor_update`, `tensor_add`, `tensor_scale`, `tensor_transpose`, `tensor_permute(t, axes)`, `tensor_reshape`, `tensor_contract(t, axis_a, axis_b)`, `tensor_dot(a, b)`, `tensor_det`, `tensor_trace`, `tensor_sum`, `tensor_norm`, `matmul`, `outer` |
+| field simulation / PDE | `heat_step(field, rate)`, `diffuse(field, rate, steps)`, `pde_heat(field, rate, steps)`, `wave_step(current, previous, c, dt)`, `pde_wave(current, previous, c, dt, steps)`, `advect(field, velocity, dt)`, `gradient(field)`, `laplacian(field)`, `laplacian_2d(data, rows, cols)`, `divergence_2d(vx, vy, rows, cols)`, `curl_2d(vx, vy, rows, cols)` |
+| differential geometry / curvature | `christoffel_symbols(g, dg, dim)` (exact rational Gauss-Jordan inverse, returns `Γ^l_{ij}`), `gaussian_curvature(...)`, `scalar_curvature_2d(...)`, `mean_curvature(E,F,G,e,f,g)`, `gaussian_curvature_form(E,F,G,e,f,g)` |
+| data validation | `assert_finite(x)`, `assert_len(x, n)`, `assert_in_range(x, lo, hi)`, `assert_shape(t, shape)`, `assert_close(a, b, tol)`, `close(a, b, tol)`, `validate_len(x, n)`, `is_number/string/array/struct/tensor/phase/section`, `is_finite`, `is_nan`, `all_finite` |
 | gravity queries | `energy R [on F]`, `mu M`, `massfactor M`, `progress R from S [on F]`, `cost`, `steps`, `kappa` |
 
 Variables in nested blocks are block-scoped; a `for` loop variable lives only in
@@ -210,6 +221,16 @@ variables are also lexically scoped and are measured in turns, so `1` is a full
   `0 <= n <= 32`, using exact Gaussian elimination on rationals and pivoted
   elimination on floats/complex values. `dot_n(n, a1, ..., an, b1, ..., bn)` is
   the matching rank-`n` inner product.
+- First-class `tensor(shape, data)` values support arbitrary rank (bounded only
+  by addressable memory and VM value-size limits): transpose/permute, reshape,
+  contraction over any pair of axes, generalized dot, determinant, trace,
+  elementwise arithmetic, and indexed updates all execute in the same VM as
+  the high-level language.
+- Arrays and tensors are immutable values; `append`, `concat`, `tensor_update`,
+  and `set field` return/install new values instead of mutating shared state.
+  Field simulation is written explicitly with `let`/`set`/loops and
+  `heat_step`/`wave_step`/`set field`, keeping the optimizer's field/cost
+  semantics untouched.
 - Geometry built-ins are ordinary expressions, so they compose with variables,
   functions, loops, conditionals, and both execution paths (high-level `run`
   and compiled Luckin-ASM).
@@ -230,6 +251,16 @@ R_ci(μ)    = μ / (1 − μ)                 (requires μ ≠ 1)
 
 Cost ledger per `flatten`: `κ · Q_A(v_before) / 2` (GCA7). A second flatten of
 an already-flat region costs zero; repeating a control is idempotent (GCA1).
+
+### Modules, imports, and benchmarks
+
+A module block is flattened into `module.member` names and resolved statically,
+so members participate in the same scoping, analyzer, optimizer, and ASM
+pipeline as ordinary top-level declarations. Imports are resolved relative to
+the importing file, recursively, with cycle detection. The `bench` CLI command
+(or `benchmark_file` / `benchmark_source` in the library) times the compiled
+Luckin-ASM kernel and reports compile time, total/minimum/mean run time, step
+count, and output count.
 
 ### Static checks and optimizer
 
@@ -289,6 +320,8 @@ The ISA includes:
   and exact-value bit-length bound, configurable through `VmConfig` or the
   `LUCKIN_MAX_*` environment variables; division by zero and domain errors are
   reported as errors instead of panicking
+- first-class values: `PUSH_STRING`, `LOAD_FIELD`, `MAKE_ARRAY`, `MAKE_STRUCT`,
+  `INDEX_GET`, `PHASE_ALONG`, `SET_FIELD`, `BUILTIN name argc`
 - variables: `LOAD_GLOBAL`, `STORE_GLOBAL`, `LOAD_LOCAL`, `STORE_LOCAL`
 - control flow: `LABEL`, `JMP`, `JZ`, `JNZ`, `FUNC`, `CALL name argc`, `RET`,
   `HALT`
@@ -323,6 +356,8 @@ HALT
 |---|---|
 | `examples/phase_vibration.luckin` | phase closure, half-angle spinor, `R_ci`, 3σ line, defect window, `u`, proper time, Gordon metric, rank-2 mass, holographic capacity and energy budget |
 | `examples/geometry_math.luckin` | arbitrary-precision rationals, floats, complex numbers, transcendentals, complex spinors, 2D/3D/nD vectors, determinants up to rank-N, Gordon metric, Lorentz transform, and weak-field potentials |
+| `examples/phase_fields.luckin` | directional phases, sections, arrays/strings/structs, arbitrary-rank tensors, field PDEs, Christoffel symbols, curvature, phase rotation, and validation |
+| `examples/modules/main.luckin` + `mathlib.luckin` | file imports and namespaced modules |
 | `examples/flat.luckin` | one flatten: `Q_A = 0`, `η = 1`, `μ = 1`, `m_eff = 0`, cost `1/4` |
 | `examples/overlap.luckin` | partial overlap `A={0,1}`, `B={1,2}`: `[1/2,1/4,1/4]`, `η=15/16` |
 | `examples/overlap_reversed.luckin` | same controls reversed: `[1/2,1/2,0]`, `η=1` |
@@ -345,10 +380,16 @@ HALT
   experiment passes.
 - Exact rational arithmetic is used for algebraic identities; float/complex
   results are approximate IEEE-754 values, and mixed rational/float comparisons
-  go through float conversion. `det_n`/`dot_n` cover arbitrary rank up to 32,
-  not arbitrary-size tensor algebra.
-- The assembly backend is a portable stack VM, not a hardware/ISA target.
-- The current surface language has scalar values, fields, regions, and
-  snapshots; first-class arrays/strings/structs/modules, a native-code backend,
-  and a full differential-geometry/PDE/data-validation layer remain future
-  work.
+  go through float conversion. `det_n`/`dot_n` retain their explicit rank up to
+  32; first-class `tensor` values support arbitrary rank bounded by memory and
+  VM limits.
+- The assembly backend is a portable stack VM, not a native machine-code
+  backend. Performance work is currently exposed through the `bench` command
+  and library benchmark API rather than a native-code generator.
+- Differential geometry helpers cover Christoffel symbols, Gaussian/mean/scalar
+  curvature formulas, and finite-difference 1D/2D PDE operators. They are a
+  practical mathematical layer, not a symbolic tensor-calculus proof assistant
+  or a general arbitrary-dimensional curvature/PDE solver.
+- Modules flatten to qualified names at analysis/compile time; there is no
+  package registry, visibility system, or mutually recursive cross-file type
+  system. Imports are plain file inclusion with cycle detection.

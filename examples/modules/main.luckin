@@ -1,0 +1,7 @@
+import "mathlib.luckin"
+
+assert math.square(4) == 16
+assert math.scale == 3
+assert math.scaled(2) == 12
+assert type(math.square(5)) == "number"
+print math.square(5)

@@ -1,0 +1,1655 @@
+use std::cmp::Ordering;
+
+use crate::fraction::Fraction;
+use crate::value::{PhaseValue, Tensor, Value};
+
+fn into_num(v: Value, what: &str) -> Result<Fraction, String> {
+    match v {
+        Value::Number(n) => Ok(n),
+        other => Err(format!("{what} requires a number, got {}", other.type_name())),
+    }
+}
+
+fn as_num(v: &Value, what: &str) -> Result<Fraction, String> {
+    match v {
+        Value::Number(n) => Ok(n.clone()),
+        other => Err(format!("{what} requires a number, got {}", other.type_name())),
+    }
+}
+
+fn as_usize(v: &Value, what: &str) -> Result<usize, String> {
+    as_num(v, what)?.to_nonneg_integer(usize::MAX)
+}
+
+fn numbers_from_value(v: Value, what: &str) -> Result<Vec<Fraction>, String> {
+    match v {
+        Value::Array(items) => items
+            .into_iter()
+            .map(|x| into_num(x, what))
+            .collect::<Result<Vec<_>, _>>(),
+        Value::Tensor(t) if t.rank() == 1 => Ok(t.data),
+        other => Err(format!("{what} requires a numeric array, got {}", other.type_name())),
+    }
+}
+
+fn array_of_numbers(xs: Vec<Fraction>) -> Value {
+    Value::Array(xs.into_iter().map(Value::Number).collect())
+}
+
+pub fn value_to_field_values(v: Value) -> Result<Vec<Fraction>, String> {
+    numbers_from_value(v, "set field")
+}
+
+fn elementwise_unary(v: Value, what: &str, f: &dyn Fn(Fraction) -> Result<Fraction, String>) -> Result<Value, String> {
+    match v {
+        Value::Array(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(match item {
+                    Value::Number(n) => Value::Number(f(n)?),
+                    Value::Array(_) | Value::Tensor(_) => elementwise_unary(item, what, f)?,
+                    other => return Err(format!("{what} requires numeric data, got {}", other.type_name())),
+                });
+            }
+            Ok(Value::Array(out))
+        }
+        Value::Tensor(t) => {
+            let mut data = Vec::with_capacity(t.data.len());
+            for n in t.data {
+                data.push(f(n)?);
+            }
+            Ok(Value::Tensor(Tensor::new(t.shape, data)?))
+        }
+        Value::Number(n) => Ok(Value::Number(f(n)?)),
+        other => Err(format!("{what} requires numeric data, got {}", other.type_name())),
+    }
+}
+
+pub fn neg_value(v: Value) -> Result<Value, String> {
+    match v {
+        Value::Number(n) => Ok(Value::Number(-n)),
+        Value::Phase(mut p) => {
+            p.turns = -p.turns;
+            Ok(Value::Phase(p))
+        }
+        other => elementwise_unary(other, "negation", &|n| Ok(-n)),
+    }
+}
+
+pub fn abs_value(v: Value) -> Result<Value, String> {
+    match v {
+        Value::Number(n) => Ok(Value::Number(n.abs())),
+        other => elementwise_unary(other, "abs", &|n| Ok(n.abs())),
+    }
+}
+
+fn add_phase_number(mut p: PhaseValue, n: Fraction) -> Value {
+    p.turns = p.turns + n;
+    Value::Phase(p)
+}
+
+pub fn add_values(a: Value, b: Value) -> Result<Value, String> {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => Ok(Value::Number(x + y)),
+        (Value::String(x), Value::String(y)) => Ok(Value::String(format!("{x}{y}"))),
+        (Value::Array(mut x), Value::Array(y)) => {
+            x.extend(y);
+            Ok(Value::Array(x))
+        }
+        (Value::Phase(p), Value::Number(n)) => Ok(add_phase_number(p, n)),
+        (Value::Number(n), Value::Phase(p)) => Ok(add_phase_number(p, n)),
+        (Value::Phase(mut p), Value::Phase(q)) => {
+            p.turns = p.turns + q.turns;
+            if p.direction.is_empty() {
+                p.direction = q.direction;
+            } else if !q.direction.is_empty() {
+                if p.direction.len() != q.direction.len() {
+                    return Err("phase directions have different dimensions".to_string());
+                }
+                for (x, y) in p.direction.iter_mut().zip(q.direction.into_iter()) {
+                    *x = x.clone() + y;
+                }
+            }
+            Ok(Value::Phase(p))
+        }
+        (Value::Tensor(x), Value::Tensor(y)) if x.shape == y.shape => {
+            let data = x
+                .data
+                .into_iter()
+                .zip(y.data.into_iter())
+                .map(|(a, b)| a + b)
+                .collect();
+            Ok(Value::Tensor(Tensor::new(x.shape, data)?))
+        }
+        (Value::Tensor(t), Value::Number(n)) => {
+            let data = t.data.into_iter().map(|a| a + n.clone()).collect();
+            Ok(Value::Tensor(Tensor::new(t.shape, data)?))
+        }
+        (Value::Number(n), Value::Tensor(t)) => {
+            let data = t.data.into_iter().map(|a| a + n.clone()).collect();
+            Ok(Value::Tensor(Tensor::new(t.shape, data)?))
+        }
+        (Value::Array(items), Value::Number(n)) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(add_values(item, Value::Number(n.clone()))?);
+            }
+            Ok(Value::Array(out))
+        }
+        (Value::Number(n), Value::Array(items)) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(add_values(Value::Number(n.clone()), item)?);
+            }
+            Ok(Value::Array(out))
+        }
+        (x, y) => Err(format!(
+            "cannot add {} and {}",
+            x.type_name(),
+            y.type_name()
+        )),
+    }
+}
+
+pub fn sub_values(a: Value, b: Value) -> Result<Value, String> {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => Ok(Value::Number(x - y)),
+        (Value::Phase(mut p), Value::Number(n)) => {
+            p.turns = p.turns - n;
+            Ok(Value::Phase(p))
+        }
+        (Value::Phase(mut p), Value::Phase(q)) => {
+            p.turns = p.turns - q.turns;
+            Ok(Value::Phase(p))
+        }
+        (Value::Tensor(x), Value::Tensor(y)) if x.shape == y.shape => {
+            let data = x
+                .data
+                .into_iter()
+                .zip(y.data.into_iter())
+                .map(|(a, b)| a - b)
+                .collect();
+            Ok(Value::Tensor(Tensor::new(x.shape, data)?))
+        }
+        (Value::Tensor(t), Value::Number(n)) => {
+            let data = t.data.into_iter().map(|a| a - n.clone()).collect();
+            Ok(Value::Tensor(Tensor::new(t.shape, data)?))
+        }
+        (Value::Number(n), Value::Tensor(t)) => {
+            let data = t.data.into_iter().map(|a| n.clone() - a).collect();
+            Ok(Value::Tensor(Tensor::new(t.shape, data)?))
+        }
+        (Value::Array(items), Value::Number(n)) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(sub_values(item, Value::Number(n.clone()))?);
+            }
+            Ok(Value::Array(out))
+        }
+        (x, y) => Err(format!(
+            "cannot subtract {} and {}",
+            x.type_name(),
+            y.type_name()
+        )),
+    }
+}
+
+fn scale_array(items: Vec<Value>, n: &Fraction, what: &str) -> Result<Value, String> {
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        out.push(match item {
+            Value::Number(x) => Value::Number(x * n.clone()),
+            Value::Array(_) | Value::Tensor(_) => scale_value(item, n.clone(), what)?,
+            other => return Err(format!("{what} requires numeric data, got {}", other.type_name())),
+        });
+    }
+    Ok(Value::Array(out))
+}
+
+fn scale_value(v: Value, n: Fraction, what: &str) -> Result<Value, String> {
+    match v {
+        Value::Number(x) => Ok(Value::Number(x * n)),
+        Value::Array(items) => scale_array(items, &n, what),
+        Value::Tensor(t) => {
+            let data = t.data.into_iter().map(|x| x * n.clone()).collect();
+            Ok(Value::Tensor(Tensor::new(t.shape, data)?))
+        }
+        other => Err(format!("{what} requires numeric data, got {}", other.type_name())),
+    }
+}
+
+pub fn mul_values(a: Value, b: Value) -> Result<Value, String> {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => Ok(Value::Number(x * y)),
+        (Value::Number(n), other) => scale_value(other, n, "multiplication"),
+        (other, Value::Number(n)) => scale_value(other, n, "multiplication"),
+        (Value::Tensor(x), Value::Tensor(y)) if x.shape == y.shape => {
+            let data = x
+                .data
+                .into_iter()
+                .zip(y.data.into_iter())
+                .map(|(a, b)| a * b)
+                .collect();
+            Ok(Value::Tensor(Tensor::new(x.shape, data)?))
+        }
+        (x, y) => Err(format!(
+            "cannot multiply {} and {}",
+            x.type_name(),
+            y.type_name()
+        )),
+    }
+}
+
+pub fn div_values(a: Value, b: Value) -> Result<Value, String> {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => Ok(Value::Number(x.checked_div(&y)?)),
+        (other, Value::Number(n)) => {
+            if n.is_zero() {
+                return Err("division by zero".to_string());
+            }
+            scale_value(other, Fraction::one().checked_div(&n)?, "division")
+        }
+        (x, y) => Err(format!(
+            "cannot divide {} by {}",
+            x.type_name(),
+            y.type_name()
+        )),
+    }
+}
+
+pub fn mod_values(a: Value, b: Value) -> Result<Value, String> {
+    let x = into_num(a, "modulo")?;
+    let y = into_num(b, "modulo")?;
+    if y.is_zero() {
+        return Err("modulo by zero".to_string());
+    }
+    if !x.is_real() || !y.is_real() {
+        return Err("modulo requires real operands".to_string());
+    }
+    let q = x.checked_div(&y)?.to_floor()?;
+    Ok(Value::Number(x - q * y))
+}
+
+pub fn pow_values(a: Value, b: Value) -> Result<Value, String> {
+    let x = into_num(a, "power")?;
+    let y = into_num(b, "power")?;
+    Ok(Value::Number(x.pow_number(&y)?))
+}
+
+pub fn order_values(a: &Value, b: &Value) -> Result<Ordering, String> {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => x
+            .partial_cmp(y)
+            .ok_or_else(|| "comparison with NaN is undefined".to_string()),
+        (Value::String(x), Value::String(y)) => Ok(x.cmp(y)),
+        (x, y) => Err(format!(
+            "cannot order {} and {}",
+            x.type_name(),
+            y.type_name()
+        )),
+    }
+}
+
+pub fn index_value(target: Value, index: Value) -> Result<Value, String> {
+    match target {
+        Value::Array(items) => {
+            let idx = into_num(index, "array index")?.to_nonneg_integer(usize::MAX)?;
+            items
+                .get(idx)
+                .cloned()
+                .ok_or_else(|| format!("array index {idx} out of bounds (length {})", items.len()))
+        }
+        Value::String(s) => {
+            let idx = into_num(index, "string index")?.to_nonneg_integer(usize::MAX)?;
+            s.chars()
+                .nth(idx)
+                .map(|c| Value::String(c.to_string()))
+                .ok_or_else(|| format!("string index {idx} out of bounds (length {})", s.chars().count()))
+        }
+        Value::Struct(_, fields) => match index {
+            Value::String(key) => fields
+                .get(&key)
+                .cloned()
+                .ok_or_else(|| format!("struct has no field {key:?}")),
+            other => Err(format!(
+                "struct index must be a string, got {}",
+                other.type_name()
+            )),
+        },
+        Value::Tensor(t) => {
+            let indices = match index {
+                Value::Number(n) => vec![n.to_nonneg_integer(usize::MAX)?],
+                Value::Array(items) => items
+                    .into_iter()
+                    .map(|v| into_num(v, "tensor index")?.to_nonneg_integer(usize::MAX))
+                    .collect::<Result<Vec<_>, _>>()?,
+                other => {
+                    return Err(format!(
+                        "tensor index must be a number or index array, got {}",
+                        other.type_name()
+                    ))
+                }
+            };
+            let flat = t.index(&indices)?;
+            Ok(Value::Number(t.data[flat].clone()))
+        }
+        Value::Section { phase, normal } => match index {
+            Value::String(key) => match key.as_str() {
+                "phase" => Ok(Value::Phase(phase)),
+                "normal" => Ok(array_of_numbers(normal)),
+                "turns" => Ok(Value::Number(phase.turns)),
+                other => Err(format!("section has no field {other:?}")),
+            },
+            other => Err(format!(
+                "section index must be a string, got {}",
+                other.type_name()
+            )),
+        },
+        Value::Phase(p) => match index {
+            Value::String(key) => match key.as_str() {
+                "turns" => Ok(Value::Number(p.turns)),
+                "direction" => Ok(array_of_numbers(p.direction)),
+                "amplitude" => Ok(Value::Number(p.amplitude)),
+                other => Err(format!("phase has no field {other:?}")),
+            },
+            Value::Number(n) => {
+                let idx = n.to_nonneg_integer(usize::MAX)?;
+                p.direction
+                    .get(idx)
+                    .cloned()
+                    .map(Value::Number)
+                    .ok_or_else(|| format!("phase direction index {idx} out of bounds"))
+            }
+            other => Err(format!(
+                "phase index must be a string or number, got {}",
+                other.type_name()
+            )),
+        },
+        other => Err(format!("cannot index {}", other.type_name())),
+    }
+}
+
+fn expect_args(args: &[Value], n: usize, name: &str) -> Result<(), String> {
+    if args.len() != n {
+        Err(format!("builtin {name} expects {n} argument(s), got {}", args.len()))
+    } else {
+        Ok(())
+    }
+}
+
+fn phase_from_value(v: Value, what: &str) -> Result<PhaseValue, String> {
+    v.as_phase().map_err(|e| format!("{what}: {e}"))
+}
+
+fn complex_sum_phases(phases: Vec<PhaseValue>, weights: Vec<f64>, normals: Option<Vec<Vec<Fraction>>>) -> Result<PhaseValue, String> {
+    if phases.is_empty() {
+        return Err("combine requires at least one phase/section".to_string());
+    }
+    let mut re = 0.0f64;
+    let mut im = 0.0f64;
+    let mut out_dir: Vec<Fraction> = Vec::new();
+    let mut dir_set = false;
+    for (idx, p) in phases.iter().enumerate() {
+        let angle = p.turns.to_f64() * std::f64::consts::TAU;
+        let amp = p.amplitude.to_f64() * weights.get(idx).copied().unwrap_or(1.0);
+        re += amp * angle.cos();
+        im += amp * angle.sin();
+        if let Some(normals) = &normals {
+            let n = &normals[idx];
+            if out_dir.len() < n.len() {
+                out_dir.resize(n.len(), Fraction::zero());
+            }
+            for (slot, val) in out_dir.iter_mut().zip(n.iter()) {
+                *slot = slot.clone() + val.clone() * Fraction::from_float(weights.get(idx).copied().unwrap_or(1.0));
+            }
+        } else if !p.direction.is_empty() && !dir_set {
+            out_dir = p.direction.clone();
+            dir_set = true;
+        }
+    }
+    let turns = Fraction::from_float(im.atan2(re) / std::f64::consts::TAU);
+    let amplitude = Fraction::from_float((re * re + im * im).sqrt());
+    Ok(PhaseValue {
+        turns,
+        direction: out_dir,
+        amplitude,
+    })
+}
+
+pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
+    match name {
+        "len" => {
+            expect_args(&args, 1, name)?;
+            let n = match &args[0] {
+                Value::String(s) => s.chars().count(),
+                Value::Array(a) => a.len(),
+                Value::Struct(_, f) => f.len(),
+                Value::Tensor(t) => t.data.len(),
+                Value::Phase(p) => p.direction.len(),
+                Value::Section { normal, .. } => normal.len(),
+                Value::Number(_) => return Err("len is not defined for a scalar number".to_string()),
+            };
+            Ok(Value::Number(Fraction::from_i128(n as i128)))
+        }
+        "type" => {
+            expect_args(&args, 1, name)?;
+            Ok(Value::String(args[0].type_name().to_string()))
+        }
+        "str" | "to_string" => {
+            expect_args(&args, 1, name)?;
+            Ok(Value::String(args[0].display()))
+        }
+        "keys" => {
+            expect_args(&args, 1, name)?;
+            match &args[0] {
+                Value::Struct(_, fields) => Ok(Value::Array(
+                    fields.keys().cloned().map(Value::String).collect(),
+                )),
+                other => Err(format!("keys requires a struct, got {}", other.type_name())),
+            }
+        }
+        "get" => {
+            expect_args(&args, 2, name)?;
+            let mut it = args.into_iter();
+            let target = it.next().unwrap();
+            let index = it.next().unwrap();
+            index_value(target, index)
+        }
+        "has_field" => {
+            expect_args(&args, 2, name)?;
+            match (&args[0], &args[1]) {
+                (Value::Struct(_, fields), Value::String(key)) => {
+                    Ok(Value::bool(fields.contains_key(key)))
+                }
+                _ => Err("has_field requires (struct, string)".to_string()),
+            }
+        }
+        "append" => {
+            expect_args(&args, 2, name)?;
+            let mut it = args.into_iter();
+            let mut arr = match it.next().unwrap() {
+                Value::Array(a) => a,
+                other => return Err(format!("append requires an array, got {}", other.type_name())),
+            };
+            arr.push(it.next().unwrap());
+            Ok(Value::Array(arr))
+        }
+        "concat" => {
+            expect_args(&args, 2, name)?;
+            let mut it = args.into_iter();
+            let a = it.next().unwrap();
+            let b = it.next().unwrap();
+            match (a, b) {
+                (Value::Array(mut x), Value::Array(y)) => {
+                    x.extend(y);
+                    Ok(Value::Array(x))
+                }
+                (Value::String(x), Value::String(y)) => Ok(Value::String(format!("{x}{y}"))),
+                (x, y) => Err(format!("concat requires two arrays or two strings, got {} and {}", x.type_name(), y.type_name())),
+            }
+        }
+        "slice" => {
+            expect_args(&args, 3, name)?;
+            let mut it = args.into_iter();
+            let target = it.next().unwrap();
+            let start = into_num(it.next().unwrap(), "slice start")?.to_nonneg_integer(usize::MAX)?;
+            let end = into_num(it.next().unwrap(), "slice end")?.to_nonneg_integer(usize::MAX)?;
+            if start > end {
+                return Err(format!("slice start {start} exceeds end {end}"));
+            }
+            match target {
+                Value::Array(a) => {
+                    if end > a.len() {
+                        return Err(format!("slice end {end} out of bounds (length {})", a.len()));
+                    }
+                    Ok(Value::Array(a[start..end].to_vec()))
+                }
+                Value::String(s) => {
+                    let chars: Vec<char> = s.chars().collect();
+                    if end > chars.len() {
+                        return Err(format!("slice end {end} out of bounds (length {})", chars.len()));
+                    }
+                    Ok(Value::String(chars[start..end].iter().collect()))
+                }
+                other => Err(format!("slice requires an array or string, got {}", other.type_name())),
+            }
+        }
+        "range" => {
+            expect_args(&args, 2, name)?;
+            let start = into_num(args[0].clone(), "range start")?.to_nonneg_integer(usize::MAX)?;
+            let end = into_num(args[1].clone(), "range end")?.to_nonneg_integer(usize::MAX)?;
+            if end < start {
+                return Err(format!("range {start}..{end} runs backwards"));
+            }
+            if end - start > 1_000_000 {
+                return Err("range exceeds 1,000,000 elements".to_string());
+            }
+            Ok(array_of_numbers(
+                (start..end).map(|i| Fraction::from_i128(i as i128)).collect(),
+            ))
+        }
+        "sum" => {
+            expect_args(&args, 1, name)?;
+            let xs = numbers_from_value(args.into_iter().next().unwrap(), name)?;
+            let mut total = Fraction::zero();
+            for x in xs {
+                total = total + x;
+            }
+            Ok(Value::Number(total))
+        }
+        "mean" => {
+            expect_args(&args, 1, name)?;
+            let xs = numbers_from_value(args.into_iter().next().unwrap(), name)?;
+            if xs.is_empty() {
+                return Err("mean requires a non-empty array".to_string());
+            }
+            let mut total = Fraction::zero();
+            for x in &xs {
+                total = total + x.clone();
+            }
+            Ok(Value::Number(total / Fraction::from_i128(xs.len() as i128)))
+        }
+        "is_number" | "is_string" | "is_array" | "is_struct" | "is_tensor" | "is_phase" | "is_section" => {
+            expect_args(&args, 1, name)?;
+            let want = match name {
+                "is_number" => "number",
+                "is_string" => "string",
+                "is_array" => "array",
+                "is_struct" => "struct",
+                "is_tensor" => "tensor",
+                "is_phase" => "phase",
+                _ => "section",
+            };
+            let ok = args[0].type_name() == want;
+            Ok(Value::bool(ok))
+        }
+        "is_finite" => {
+            expect_args(&args, 1, name)?;
+            let ok = match &args[0] {
+                Value::Number(n) => n.is_finite(),
+                Value::Array(_) | Value::Tensor(_) => all_finite(&args[0]),
+                _ => true,
+            };
+            Ok(Value::bool(ok))
+        }
+        "is_nan" => {
+            expect_args(&args, 1, name)?;
+            let ok = match &args[0] {
+                Value::Number(n) => n.is_nan(),
+                Value::Array(_) | Value::Tensor(_) => has_nan(&args[0]),
+                _ => false,
+            };
+            Ok(Value::bool(ok))
+        }
+        "all_finite" => {
+            expect_args(&args, 1, name)?;
+            Ok(Value::bool(all_finite(&args[0])))
+        }
+        "close" | "assert_close" => {
+            expect_args(&args, 3, name)?;
+            let a = as_num(&args[0], name)?;
+            let b = as_num(&args[1], name)?;
+            let tol = as_num(&args[2], name)?;
+            if !tol.is_real() || tol.to_f64() < 0.0 {
+                return Err(format!("{name} requires a non-negative real tolerance"));
+            }
+            let diff = (a - b).abs();
+            let ok = diff <= tol;
+            if name == "assert_close" && !ok {
+                return Err(format!(
+                    "assert_close failed: |{} - {}| = {} > {}",
+                    args[0].display(),
+                    args[1].display(),
+                    diff.display_exact(),
+                    args[2].display()
+                ));
+            }
+            Ok(Value::bool(ok))
+        }
+        "validate_len" => {
+            expect_args(&args, 2, name)?;
+            let n = as_usize(&args[1], name)?;
+            let actual = match &args[0] {
+                Value::Array(a) => a.len(),
+                Value::String(s) => s.chars().count(),
+                Value::Tensor(t) => t.data.len(),
+                _ => return Err("validate_len requires an array, string, or tensor".to_string()),
+            };
+            Ok(Value::bool(actual == n))
+        }
+        "phase_along" => {
+            if args.len() != 2 && args.len() != 3 {
+                return Err(format!("phase_along expects 2 or 3 arguments, got {}", args.len()));
+            }
+            let turns = args[0].as_phase_turns()?;
+            let direction = numbers_from_value(args[1].clone(), "phase_along direction")?;
+            let amplitude = if args.len() == 3 {
+                as_num(&args[2], "phase_along amplitude")?
+            } else {
+                Fraction::one()
+            };
+            Ok(Value::Phase(PhaseValue {
+                turns,
+                direction,
+                amplitude,
+            }))
+        }
+        "phase_direction" => {
+            expect_args(&args, 1, name)?;
+            let p = phase_from_value(args.into_iter().next().unwrap(), name)?;
+            Ok(array_of_numbers(p.direction))
+        }
+        "phase_turns" => {
+            expect_args(&args, 1, name)?;
+            Ok(Value::Number(args[0].as_phase_turns()?))
+        }
+        "phase_amplitude" => {
+            expect_args(&args, 1, name)?;
+            let p = phase_from_value(args.into_iter().next().unwrap(), name)?;
+            Ok(Value::Number(p.amplitude))
+        }
+        "section" => {
+            expect_args(&args, 2, name)?;
+            let mut it = args.into_iter();
+            let phase = phase_from_value(it.next().unwrap(), "section")?;
+            let normal = numbers_from_value(it.next().unwrap(), "section normal")?;
+            Ok(Value::Section { phase, normal })
+        }
+        "section_phase" => {
+            expect_args(&args, 1, name)?;
+            match args.into_iter().next().unwrap() {
+                Value::Section { phase, .. } => Ok(Value::Phase(phase)),
+                other => Err(format!("section_phase requires a section, got {}", other.type_name())),
+            }
+        }
+        "section_normal" => {
+            expect_args(&args, 1, name)?;
+            match args.into_iter().next().unwrap() {
+                Value::Section { normal, .. } => Ok(array_of_numbers(normal)),
+                other => Err(format!("section_normal requires a section, got {}", other.type_name())),
+            }
+        }
+        "combine_phases" | "phase_combine" => {
+            let phases: Vec<PhaseValue> = if name == "phase_combine" {
+                expect_args(&args, 2, name)?;
+                let mut out = Vec::new();
+                for v in args {
+                    out.push(phase_from_value(v, name)?);
+                }
+                out
+            } else {
+                expect_args(&args, 1, name)?;
+                let items = match args.into_iter().next().unwrap() {
+                    Value::Array(items) => items,
+                    other => return Err(format!("combine_phases requires an array, got {}", other.type_name())),
+                };
+                let mut out = Vec::new();
+                for v in items {
+                    out.push(phase_from_value(v, name)?);
+                }
+                out
+            };
+            // Co-directional phases: combine scalar phasors and keep the common
+            // vibration direction.
+            let first_dir = phases.iter().find(|p| !p.direction.is_empty()).map(|p| p.direction.clone());
+            if let Some(dir) = &first_dir {
+                for p in &phases {
+                    if !p.direction.is_empty() && p.direction.len() != dir.len() {
+                        return Err("combine_phases requires matching direction dimensions".to_string());
+                    }
+                }
+            }
+            let weights = vec![1.0; phases.len()];
+            let mut combined = complex_sum_phases(phases, weights, None)?;
+            combined.direction = first_dir.unwrap_or_default();
+            Ok(Value::Phase(combined))
+        }
+        "combine_sections" => {
+            expect_args(&args, 1, name)?;
+            let items = match args.into_iter().next().unwrap() {
+                Value::Array(items) => items,
+                other => return Err(format!("combine_sections requires an array, got {}", other.type_name())),
+            };
+            let mut phases = Vec::new();
+            let mut weights = Vec::new();
+            let mut normals = Vec::new();
+            for item in items {
+                match item {
+                    Value::Section { phase, normal } => {
+                        let weight = if phase.direction.is_empty() || normal.is_empty() {
+                            1.0
+                        } else if phase.direction.len() != normal.len() {
+                            return Err("section direction and normal dimensions differ".to_string());
+                        } else {
+                            let mut dot = Fraction::zero();
+                            for (a, b) in phase.direction.iter().zip(normal.iter()) {
+                                dot = dot + a.clone() * b.clone();
+                            }
+                            dot.to_f64()
+                        };
+                        phases.push(phase);
+                        weights.push(weight);
+                        normals.push(normal);
+                    }
+                    other => return Err(format!("combine_sections expects sections, got {}", other.type_name())),
+                }
+            }
+            let combined = complex_sum_phases(phases, weights, Some(normals))?;
+            Ok(Value::Phase(combined))
+        }
+        "laplacian" => {
+            expect_args(&args, 1, name)?;
+            let xs = numbers_from_value(args.into_iter().next().unwrap(), name)?;
+            Ok(array_of_numbers(laplacian_numbers(&xs)?))
+        }
+        "gradient" => {
+            expect_args(&args, 1, name)?;
+            let xs = numbers_from_value(args.into_iter().next().unwrap(), name)?;
+            if xs.len() < 2 {
+                return Ok(array_of_numbers(vec![Fraction::zero(); xs.len()]));
+            }
+            let n = xs.len();
+            let mut out = Vec::with_capacity(n);
+            out.push(xs[1].clone() - xs[0].clone());
+            for i in 1..n - 1 {
+                out.push((xs[i + 1].clone() - xs[i - 1].clone()) / Fraction::from_i128(2));
+            }
+            out.push(xs[n - 1].clone() - xs[n - 2].clone());
+            Ok(array_of_numbers(out))
+        }
+        "diffuse" => {
+            expect_args(&args, 3, name)?;
+            let mut it = args.into_iter();
+            let mut xs = numbers_from_value(it.next().unwrap(), "diffuse")?;
+            let rate = into_num(it.next().unwrap(), "diffuse rate")?;
+            let steps = into_num(it.next().unwrap(), "diffuse steps")?.to_nonneg_integer(10_000)?;
+            for _ in 0..steps {
+                let lap = laplacian_numbers(&xs)?;
+                for (x, l) in xs.iter_mut().zip(lap.into_iter()) {
+                    *x = x.clone() + rate.clone() * l;
+                }
+            }
+            Ok(array_of_numbers(xs))
+        }
+        "wave_step" => {
+            expect_args(&args, 4, name)?;
+            let mut it = args.into_iter();
+            let current = numbers_from_value(it.next().unwrap(), "wave_step current")?;
+            let previous = numbers_from_value(it.next().unwrap(), "wave_step previous")?;
+            if current.len() != previous.len() {
+                return Err("wave_step arrays must have the same length".to_string());
+            }
+            let c = into_num(it.next().unwrap(), "wave_step c")?;
+            let dt = into_num(it.next().unwrap(), "wave_step dt")?;
+            let factor = (c * dt).pow_int(2);
+            let lap = laplacian_numbers(&current)?;
+            let mut out = Vec::with_capacity(current.len());
+            for i in 0..current.len() {
+                out.push(
+                    Fraction::from_i128(2) * current[i].clone() - previous[i].clone()
+                        + factor.clone() * lap[i].clone(),
+                );
+            }
+            Ok(array_of_numbers(out))
+        }
+        "tensor" => {
+            expect_args(&args, 2, name)?;
+            let mut it = args.into_iter();
+            let shape_val = match it.next().unwrap() {
+                Value::Array(a) => a,
+                other => return Err(format!("tensor shape must be an array, got {}", other.type_name())),
+            };
+            let mut shape = Vec::new();
+            for v in shape_val {
+                shape.push(into_num(v, "tensor shape")?.to_nonneg_integer(1024)?);
+            }
+            let data = numbers_from_value(it.next().unwrap(), "tensor data")?;
+            Ok(Value::Tensor(Tensor::new(shape, data)?))
+        }
+        "tensor_shape" => {
+            expect_args(&args, 1, name)?;
+            let t = expect_tensor(args.into_iter().next().unwrap(), name)?;
+            Ok(array_of_numbers(t.shape.into_iter().map(|d| Fraction::from_i128(d as i128)).collect()))
+        }
+        "tensor_rank" => {
+            expect_args(&args, 1, name)?;
+            let t = expect_tensor(args.into_iter().next().unwrap(), name)?;
+            Ok(Value::Number(Fraction::from_i128(t.rank() as i128)))
+        }
+        "tensor_data" => {
+            expect_args(&args, 1, name)?;
+            let t = expect_tensor(args.into_iter().next().unwrap(), name)?;
+            Ok(array_of_numbers(t.data))
+        }
+        "tensor_get" => {
+            expect_args(&args, 2, name)?;
+            let mut it = args.into_iter();
+            let t = expect_tensor(it.next().unwrap(), name)?;
+            let idx_val = it.next().unwrap();
+            let indices = match idx_val {
+                Value::Array(items) => items
+                    .into_iter()
+                    .map(|v| into_num(v, "tensor_get index")?.to_nonneg_integer(usize::MAX))
+                    .collect::<Result<Vec<_>, _>>()?,
+                Value::Number(n) => vec![n.to_nonneg_integer(usize::MAX)?],
+                other => return Err(format!("tensor_get indices must be an array, got {}", other.type_name())),
+            };
+            let flat = t.index(&indices)?;
+            Ok(Value::Number(t.data[flat].clone()))
+        }
+        "tensor_add" => {
+            expect_args(&args, 2, name)?;
+            let mut it = args.into_iter();
+            let a = expect_tensor(it.next().unwrap(), name)?;
+            let b = expect_tensor(it.next().unwrap(), name)?;
+            if a.shape != b.shape {
+                return Err("tensor_add requires matching shapes".to_string());
+            }
+            let data = a.data.into_iter().zip(b.data.into_iter()).map(|(x, y)| x + y).collect();
+            Ok(Value::Tensor(Tensor::new(a.shape, data)?))
+        }
+        "tensor_scale" => {
+            expect_args(&args, 2, name)?;
+            let mut it = args.into_iter();
+            let t = expect_tensor(it.next().unwrap(), name)?;
+            let s = into_num(it.next().unwrap(), "tensor_scale factor")?;
+            let data = t.data.into_iter().map(|x| x * s.clone()).collect();
+            Ok(Value::Tensor(Tensor::new(t.shape, data)?))
+        }
+        "tensor_transpose" => {
+            expect_args(&args, 1, name)?;
+            let t = expect_tensor(args.into_iter().next().unwrap(), name)?;
+            if t.rank() != 2 {
+                return Err("tensor_transpose requires a rank-2 tensor".to_string());
+            }
+            let (m, n) = (t.shape[0], t.shape[1]);
+            let mut data = vec![Fraction::zero(); m * n];
+            for i in 0..m {
+                for j in 0..n {
+                    data[j * m + i] = t.data[i * n + j].clone();
+                }
+            }
+            Ok(Value::Tensor(Tensor::new(vec![n, m], data)?))
+        }
+        "tensor_trace" => {
+            expect_args(&args, 1, name)?;
+            let t = expect_tensor(args.into_iter().next().unwrap(), name)?;
+            if t.rank() != 2 || t.shape[0] != t.shape[1] {
+                return Err("tensor_trace requires a square rank-2 tensor".to_string());
+            }
+            let n = t.shape[0];
+            let mut total = Fraction::zero();
+            for i in 0..n {
+                total = total + t.data[i * n + i].clone();
+            }
+            Ok(Value::Number(total))
+        }
+        "tensor_reshape" => {
+            expect_args(&args, 2, name)?;
+            let mut it = args.into_iter();
+            let t = expect_tensor(it.next().unwrap(), name)?;
+            let shape_val = match it.next().unwrap() {
+                Value::Array(a) => a,
+                other => return Err(format!("tensor_reshape shape must be an array, got {}", other.type_name())),
+            };
+            let mut shape = Vec::new();
+            for v in shape_val {
+                shape.push(into_num(v, "tensor_reshape shape")?.to_nonneg_integer(1024)?);
+            }
+            Ok(Value::Tensor(Tensor::new(shape, t.data)?))
+        }
+        "matmul" => {
+            expect_args(&args, 2, name)?;
+            let mut it = args.into_iter();
+            let a = expect_tensor(it.next().unwrap(), name)?;
+            let b = expect_tensor(it.next().unwrap(), name)?;
+            if a.rank() != 2 || b.rank() != 2 {
+                return Err("matmul requires rank-2 tensors".to_string());
+            }
+            let (m, k1) = (a.shape[0], a.shape[1]);
+            let (k2, n) = (b.shape[0], b.shape[1]);
+            if k1 != k2 {
+                return Err(format!("matmul inner dimensions differ: {k1} vs {k2}"));
+            }
+            let mut data = vec![Fraction::zero(); m * n];
+            for i in 0..m {
+                for j in 0..n {
+                    let mut total = Fraction::zero();
+                    for k in 0..k1 {
+                        total = total + a.data[i * k1 + k].clone() * b.data[k * n + j].clone();
+                    }
+                    data[i * n + j] = total;
+                }
+            }
+            Ok(Value::Tensor(Tensor::new(vec![m, n], data)?))
+        }
+        "outer" => {
+            expect_args(&args, 2, name)?;
+            let mut it = args.into_iter();
+            let a = numbers_from_value(it.next().unwrap(), "outer")?;
+            let b = numbers_from_value(it.next().unwrap(), "outer")?;
+            let mut data = Vec::with_capacity(a.len() * b.len());
+            for x in &a {
+                for y in &b {
+                    data.push(x.clone() * y.clone());
+                }
+            }
+            Ok(Value::Tensor(Tensor::new(vec![a.len(), b.len()], data)?))
+        }
+        "tensor_contract" => {
+            expect_args(&args, 3, name)?;
+            let mut it = args.into_iter();
+            let t = expect_tensor(it.next().unwrap(), name)?;
+            let axis_a = into_num(it.next().unwrap(), "tensor_contract axis")?.to_nonneg_integer(usize::MAX)?;
+            let axis_b = into_num(it.next().unwrap(), "tensor_contract axis")?.to_nonneg_integer(usize::MAX)?;
+            contract_tensor(t, axis_a, axis_b)
+        }
+        "gaussian_curvature" => {
+            expect_args(&args, 18, name)?;
+            let mut vals = Vec::with_capacity(18);
+            for a in args {
+                vals.push(into_num(a, name)?);
+            }
+            Ok(Value::Number(gaussian_curvature_from_values(&vals)?))
+        }
+        "scalar_curvature_2d" => {
+            expect_args(&args, 18, name)?;
+            let mut vals = Vec::with_capacity(18);
+            for a in args {
+                vals.push(into_num(a, name)?);
+            }
+            let k = gaussian_curvature_from_values(&vals)?;
+            Ok(Value::Number(k * Fraction::from_i128(2)))
+        }
+        "mean_curvature" | "gaussian_curvature_form" => {
+            expect_args(&args, 6, name)?;
+            let mut v = Vec::with_capacity(6);
+            for a in args {
+                v.push(into_num(a, name)?);
+            }
+            let em = v[0].clone();
+            let fm = v[1].clone();
+            let gm = v[2].clone();
+            let e2 = v[3].clone();
+            let f2 = v[4].clone();
+            let g2 = v[5].clone();
+            let denom = em.clone() * gm.clone() - fm.clone() * fm.clone();
+            if denom.is_zero() {
+                return Err(format!("{name} requires a non-degenerate first fundamental form (EG-F^2 != 0)"));
+            }
+            let out = if name == "mean_curvature" {
+                (e2 * gm.clone() - Fraction::from_i128(2) * f2.clone() * fm.clone() + g2 * em)
+                    / (Fraction::from_i128(2) * denom)
+            } else {
+                (e2 * g2 - f2.clone() * f2) / denom
+            };
+            Ok(Value::Number(out))
+        }
+        "phase_projection" => {
+            expect_args(&args, 2, name)?;
+            let p = phase_from_value(args[0].clone(), name)?;
+            let normal = numbers_from_value(args[1].clone(), name)?;
+            if p.direction.is_empty() {
+                return Ok(Value::Number(Fraction::zero()));
+            }
+            if p.direction.len() != normal.len() {
+                return Err(format!(
+                    "phase_projection dimension mismatch: direction has {}, normal has {}",
+                    p.direction.len(),
+                    normal.len()
+                ));
+            }
+            let mut dot = Fraction::zero();
+            for (a, b) in p.direction.iter().zip(normal.iter()) {
+                dot = dot + a.clone() * b.clone();
+            }
+            Ok(Value::Number(dot))
+        }
+        "phase_rotate" => {
+            expect_args(&args, 2, name)?;
+            let target = args[0].clone();
+            let turns = args[1].as_phase_turns()?;
+            let theta = Fraction::from_float(turns.to_f64() * std::f64::consts::TAU);
+            let factor = Fraction::cis(&theta)?;
+            mul_values(target, Value::Number(factor))
+        }
+        "assert_finite" => {
+            expect_args(&args, 1, name)?;
+            if !all_finite(&args[0]) {
+                return Err(format!("assert_finite failed: {} contains a non-finite value", args[0].display()));
+            }
+            Ok(Value::bool(true))
+        }
+        "assert_len" => {
+            expect_args(&args, 2, name)?;
+            let expected = into_num(args[1].clone(), "assert_len expected length")?.to_nonneg_integer(usize::MAX)?;
+            let actual = match &args[0] {
+                Value::Array(a) => a.len(),
+                Value::String(s) => s.chars().count(),
+                Value::Tensor(t) => t.data.len(),
+                other => return Err(format!("assert_len requires an array, string, or tensor, got {}", other.type_name())),
+            };
+            if actual != expected {
+                return Err(format!("assert_len failed: length {actual} != expected {expected}"));
+            }
+            Ok(Value::bool(true))
+        }
+        "assert_in_range" => {
+            expect_args(&args, 3, name)?;
+            let lo = as_num(&args[1], name)?;
+            let hi = as_num(&args[2], name)?;
+            let mut vals = Vec::new();
+            collect_numbers(&args[0], &mut vals, name)?;
+            for x in &vals {
+                if order_values(&Value::Number(x.clone()), &Value::Number(lo.clone()))? == Ordering::Less
+                    || order_values(&Value::Number(x.clone()), &Value::Number(hi.clone()))? == Ordering::Greater
+                {
+                    return Err(format!(
+                        "assert_in_range failed: {} not in [{}, {}]",
+                        x.display_exact(),
+                        lo.display_exact(),
+                        hi.display_exact()
+                    ));
+                }
+            }
+            Ok(Value::bool(true))
+        }
+        "assert_shape" => {
+            expect_args(&args, 2, name)?;
+            let t = expect_tensor(args[0].clone(), name)?;
+            let shape_vals = match &args[1] {
+                Value::Array(items) => items.clone(),
+                Value::Tensor(u) => u.data.iter().cloned().map(Value::Number).collect(),
+                other => return Err(format!("assert_shape expected shape array, got {}", other.type_name())),
+            };
+            let mut shape = Vec::new();
+            for v in shape_vals {
+                shape.push(into_num(v, "assert_shape dimension")?.to_nonneg_integer(1024)?);
+            }
+            if t.shape != shape {
+                return Err(format!("assert_shape failed: tensor shape {:?} != expected {:?}", t.shape, shape));
+            }
+            Ok(Value::bool(true))
+        }
+        "tensor_det" => {
+            expect_args(&args, 1, name)?;
+            let t = expect_tensor(args.into_iter().next().unwrap(), name)?;
+            if t.rank() != 2 || t.shape[0] != t.shape[1] {
+                return Err("tensor_det requires a square rank-2 tensor".to_string());
+            }
+            Ok(Value::Number(determinant_flat(&t.data, t.shape[0])?))
+        }
+        "tensor_permute" => {
+            expect_args(&args, 2, name)?;
+            let mut it = args.into_iter();
+            let t = expect_tensor(it.next().unwrap(), name)?;
+            let axes_val = it.next().unwrap();
+            let axes_items = match axes_val {
+                Value::Array(a) => a,
+                Value::Tensor(u) => u.data.into_iter().map(Value::Number).collect(),
+                other => return Err(format!("tensor_permute axes must be an array, got {}", other.type_name())),
+            };
+            let mut axes = Vec::new();
+            for v in axes_items {
+                axes.push(into_num(v, "tensor_permute axis")?.to_nonneg_integer(usize::MAX)?);
+            }
+            let rank = t.rank();
+            if axes.len() != rank {
+                return Err(format!("tensor_permute expected {rank} axes, got {}", axes.len()));
+            }
+            let mut seen = vec![false; rank];
+            for &ax in &axes {
+                if ax >= rank {
+                    return Err(format!("tensor_permute axis {ax} out of range for rank {rank}"));
+                }
+                if seen[ax] {
+                    return Err(format!("tensor_permute axis {ax} repeated"));
+                }
+                seen[ax] = true;
+            }
+            let new_shape: Vec<usize> = axes.iter().map(|&a| t.shape[a]).collect();
+            let mut data = vec![Fraction::zero(); t.data.len()];
+            for flat in 0..t.data.len() {
+                let idx = decode_index(&t.shape, flat);
+                let out_idx: Vec<usize> = axes.iter().map(|&a| idx[a]).collect();
+                let out_flat = encode_index(&new_shape, &out_idx);
+                data[out_flat] = t.data[flat].clone();
+            }
+            Ok(Value::Tensor(Tensor::new(new_shape, data)?))
+        }
+        "tensor_update" => {
+            expect_args(&args, 3, name)?;
+            let mut it = args.into_iter();
+            let mut t = expect_tensor(it.next().unwrap(), name)?;
+            let idx_val = it.next().unwrap();
+            let value = into_num(it.next().unwrap(), "tensor_update value")?;
+            let indices = match idx_val {
+                Value::Array(items) => items
+                    .into_iter()
+                    .map(|v| into_num(v, "tensor_update index")?.to_nonneg_integer(usize::MAX))
+                    .collect::<Result<Vec<_>, _>>()?,
+                Value::Number(n) => vec![n.to_nonneg_integer(usize::MAX)?],
+                other => return Err(format!("tensor_update indices must be an array, got {}", other.type_name())),
+            };
+            let flat = t.index(&indices)?;
+            t.data[flat] = value;
+            Ok(Value::Tensor(t))
+        }
+        "tensor_sum" => {
+            expect_args(&args, 1, name)?;
+            let t = expect_tensor(args.into_iter().next().unwrap(), name)?;
+            let mut total = Fraction::zero();
+            for x in t.data {
+                total = total + x;
+            }
+            Ok(Value::Number(total))
+        }
+        "tensor_norm" => {
+            expect_args(&args, 1, name)?;
+            let t = expect_tensor(args.into_iter().next().unwrap(), name)?;
+            let mut total = Fraction::zero();
+            for x in t.data {
+                total = total + x.norm_sq();
+            }
+            Ok(Value::Number(total.sqrt()?))
+        }
+        "tensor_dot" => {
+            expect_args(&args, 2, name)?;
+            let mut it = args.into_iter();
+            let a = expect_tensor(it.next().unwrap(), name)?;
+            let b = expect_tensor(it.next().unwrap(), name)?;
+            tensor_dot_general(a, b)
+        }
+        "christoffel_symbols" => {
+            expect_args(&args, 3, name)?;
+            let mut it = args.into_iter();
+            let g_vals = flatten_numbers(it.next().unwrap(), "christoffel_symbols metric")?;
+            let dg_vals = flatten_numbers(it.next().unwrap(), "christoffel_symbols metric derivative")?;
+            let dim = into_num(it.next().unwrap(), "christoffel_symbols dimension")?.to_nonneg_integer(8)?;
+            if dim == 0 {
+                return Err("christoffel_symbols requires dimension >= 1".to_string());
+            }
+            if g_vals.len() != dim * dim {
+                return Err(format!("christoffel_symbols metric has {} entries, expected {}", g_vals.len(), dim * dim));
+            }
+            if dg_vals.len() != dim * dim * dim {
+                return Err(format!(
+                    "christoffel_symbols derivative tensor has {} entries, expected {}",
+                    dg_vals.len(), dim * dim * dim
+                ));
+            }
+            let inv = invert_matrix(&g_vals, dim)?;
+            let mut out = vec![Fraction::zero(); dim * dim * dim];
+            let half = Fraction::one().checked_div(&Fraction::from_i128(2))?;
+            for l in 0..dim {
+                for i in 0..dim {
+                    for j in 0..dim {
+                        let mut acc = Fraction::zero();
+                        for m in 0..dim {
+                            let d1 = dg_vals[i * dim * dim + j * dim + m].clone();
+                            let d2 = dg_vals[j * dim * dim + i * dim + m].clone();
+                            let d3 = dg_vals[m * dim * dim + i * dim + j].clone();
+                            acc = acc + inv[l * dim + m].clone() * (d1 + d2 - d3);
+                        }
+                        out[l * dim * dim + i * dim + j] = half.clone() * acc;
+                    }
+                }
+            }
+            Ok(array_of_numbers(out))
+        }
+        "laplacian_2d" => {
+            expect_args(&args, 3, name)?;
+            let mut it = args.into_iter();
+            let vals = flatten_numbers(it.next().unwrap(), name)?;
+            let rows = into_num(it.next().unwrap(), "laplacian_2d rows")?.to_nonneg_integer(usize::MAX)?;
+            let cols = into_num(it.next().unwrap(), "laplacian_2d cols")?.to_nonneg_integer(usize::MAX)?;
+            Ok(array_of_numbers(laplacian_2d_numbers(&vals, rows, cols)?))
+        }
+        "divergence_2d" | "curl_2d" => {
+            expect_args(&args, 4, name)?;
+            let mut it = args.into_iter();
+            let vx = flatten_numbers(it.next().unwrap(), name)?;
+            let vy = flatten_numbers(it.next().unwrap(), name)?;
+            let rows = into_num(it.next().unwrap(), "grid rows")?.to_nonneg_integer(usize::MAX)?;
+            let cols = into_num(it.next().unwrap(), "grid cols")?.to_nonneg_integer(usize::MAX)?;
+            if vx.len() != rows * cols || vy.len() != rows * cols {
+                return Err(format!("{name} expects two vectors with rows*cols = {} entries", rows * cols));
+            }
+            let half = Fraction::one().checked_div(&Fraction::from_i128(2))?;
+            let mut out = vec![Fraction::zero(); rows * cols];
+            for r in 0..rows {
+                for c in 0..cols {
+                    let dx = |field: &[Fraction]| -> Fraction {
+                        if cols <= 1 {
+                            Fraction::zero()
+                        } else if c == 0 {
+                            field[r * cols + 1].clone() - field[r * cols].clone()
+                        } else if c + 1 == cols {
+                            field[r * cols + c].clone() - field[r * cols + c - 1].clone()
+                        } else {
+                            half.clone() * (field[r * cols + c + 1].clone() - field[r * cols + c - 1].clone())
+                        }
+                    };
+                    let dy = |field: &[Fraction]| -> Fraction {
+                        if rows <= 1 {
+                            Fraction::zero()
+                        } else if r == 0 {
+                            field[cols + c].clone() - field[c].clone()
+                        } else if r + 1 == rows {
+                            field[r * cols + c].clone() - field[(r - 1) * cols + c].clone()
+                        } else {
+                            half.clone() * (field[(r + 1) * cols + c].clone() - field[(r - 1) * cols + c].clone())
+                        }
+                    };
+                    out[r * cols + c] = if name == "divergence_2d" {
+                        dx(&vx) + dy(&vy)
+                    } else {
+                        dx(&vy) - dy(&vx)
+                    };
+                }
+            }
+            Ok(array_of_numbers(out))
+        }
+        "heat_step" => {
+            expect_args(&args, 2, name)?;
+            let mut it = args.into_iter();
+            let xs = numbers_from_value(it.next().unwrap(), name)?;
+            let rate = into_num(it.next().unwrap(), "heat_step rate")?;
+            let lap = laplacian_numbers(&xs)?;
+            let out: Vec<Fraction> = xs
+                .iter()
+                .zip(lap.iter())
+                .map(|(x, l)| x.clone() + rate.clone() * l.clone())
+                .collect();
+            Ok(array_of_numbers(out))
+        }
+        "pde_heat" => {
+            expect_args(&args, 3, name)?;
+            let mut it = args.into_iter();
+            let mut xs = numbers_from_value(it.next().unwrap(), name)?;
+            let rate = into_num(it.next().unwrap(), "pde_heat rate")?;
+            let steps = into_num(it.next().unwrap(), "pde_heat steps")?.to_nonneg_integer(10_000)?;
+            for _ in 0..steps {
+                let lap = laplacian_numbers(&xs)?;
+                for (x, l) in xs.iter_mut().zip(lap.into_iter()) {
+                    *x = x.clone() + rate.clone() * l;
+                }
+            }
+            Ok(array_of_numbers(xs))
+        }
+        "pde_wave" => {
+            expect_args(&args, 5, name)?;
+            let mut it = args.into_iter();
+            let mut current = numbers_from_value(it.next().unwrap(), name)?;
+            let mut previous = numbers_from_value(it.next().unwrap(), name)?;
+            let c = into_num(it.next().unwrap(), "pde_wave c")?;
+            let dt = into_num(it.next().unwrap(), "pde_wave dt")?;
+            let steps = into_num(it.next().unwrap(), "pde_wave steps")?.to_nonneg_integer(10_000)?;
+            for _ in 0..steps {
+                let next = wave_step_numbers(&current, &previous, &c, &dt)?;
+                previous = current;
+                current = next;
+            }
+            Ok(array_of_numbers(current))
+        }
+        "advect" => {
+            expect_args(&args, 3, name)?;
+            let mut it = args.into_iter();
+            let xs = numbers_from_value(it.next().unwrap(), name)?;
+            let velocity = into_num(it.next().unwrap(), "advect velocity")?;
+            let dt = into_num(it.next().unwrap(), "advect dt")?;
+            if xs.is_empty() {
+                return Ok(Value::Array(Vec::new()));
+            }
+            let coef = velocity * dt;
+            let mut out = Vec::with_capacity(xs.len());
+            out.push(xs[0].clone());
+            for i in 1..xs.len() {
+                out.push(xs[i].clone() - coef.clone() * (xs[i].clone() - xs[i - 1].clone()));
+            }
+            Ok(array_of_numbers(out))
+        }
+        other => Err(format!("unknown builtin {other:?}")),
+    }
+}
+
+fn flatten_numbers(v: Value, what: &str) -> Result<Vec<Fraction>, String> {
+    match v {
+        Value::Array(items) => {
+            let mut out = Vec::new();
+            for item in items {
+                match item {
+                    Value::Number(n) => out.push(n),
+                    Value::Array(_) | Value::Tensor(_) => out.extend(flatten_numbers(item, what)?),
+                    other => return Err(format!("{what} requires numeric data, got {}", other.type_name())),
+                }
+            }
+            Ok(out)
+        }
+        Value::Tensor(t) => Ok(t.data),
+        Value::Number(n) => Ok(vec![n]),
+        other => Err(format!("{what} requires numeric data, got {}", other.type_name())),
+    }
+}
+
+fn collect_numbers(v: &Value, out: &mut Vec<Fraction>, what: &str) -> Result<(), String> {
+    match v {
+        Value::Number(n) => out.push(n.clone()),
+        Value::Array(items) => {
+            for item in items {
+                collect_numbers(item, out, what)?;
+            }
+        }
+        Value::Tensor(t) => out.extend(t.data.iter().cloned()),
+        other => return Err(format!("{what} requires numeric data, got {}", other.type_name())),
+    }
+    Ok(())
+}
+
+fn decode_index(shape: &[usize], mut flat: usize) -> Vec<usize> {
+    let mut idx = vec![0usize; shape.len()];
+    for i in (0..shape.len()).rev() {
+        if shape[i] == 0 {
+            idx[i] = 0;
+        } else {
+            idx[i] = flat % shape[i];
+            flat /= shape[i];
+        }
+    }
+    idx
+}
+
+fn encode_index(shape: &[usize], idx: &[usize]) -> usize {
+    let mut flat = 0usize;
+    for (d, i) in shape.iter().zip(idx.iter()) {
+        flat = flat * d + i;
+    }
+    flat
+}
+
+fn invert_matrix(m: &[Fraction], n: usize) -> Result<Vec<Fraction>, String> {
+    let mut a = vec![vec![Fraction::zero(); 2 * n]; n];
+    for i in 0..n {
+        for j in 0..n {
+            a[i][j] = m[i * n + j].clone();
+        }
+        a[i][n + i] = Fraction::one();
+    }
+    for col in 0..n {
+        let pivot_row = (col..n).find(|&r| !a[r][col].is_zero())
+            .ok_or_else(|| "matrix is singular".to_string())?;
+        if pivot_row != col {
+            a.swap(col, pivot_row);
+        }
+        let pivot = a[col][col].clone();
+        for j in 0..2 * n {
+            a[col][j] = a[col][j].clone().checked_div(&pivot)?;
+        }
+        for r in 0..n {
+            if r == col {
+                continue;
+            }
+            let factor = a[r][col].clone();
+            if factor.is_zero() {
+                continue;
+            }
+            for j in 0..2 * n {
+                let sub = factor.clone() * a[col][j].clone();
+                a[r][j] = a[r][j].clone() - sub;
+            }
+        }
+    }
+    let mut inv = vec![Fraction::zero(); n * n];
+    for i in 0..n {
+        for j in 0..n {
+            inv[i * n + j] = a[i][n + j].clone();
+        }
+    }
+    Ok(inv)
+}
+
+fn determinant_flat(data: &[Fraction], n: usize) -> Result<Fraction, String> {
+    let mut a = data.to_vec();
+    let mut det = Fraction::one();
+    for col in 0..n {
+        let pivot_row = (col..n).find(|&r| !a[r * n + col].is_zero());
+        let Some(pivot_row) = pivot_row else {
+            return Ok(Fraction::zero());
+        };
+        if pivot_row != col {
+            for j in 0..n {
+                a.swap(col * n + j, pivot_row * n + j);
+            }
+            det = -det;
+        }
+        let pivot = a[col * n + col].clone();
+        det = det * pivot.clone();
+        for r in (col + 1)..n {
+            let factor = a[r * n + col].clone().checked_div(&pivot)?;
+            if factor.is_zero() {
+                continue;
+            }
+            for j in col..n {
+                let sub = factor.clone() * a[col * n + j].clone();
+                a[r * n + j] = a[r * n + j].clone() - sub;
+            }
+        }
+    }
+    Ok(det)
+}
+
+fn tensor_dot_general(a: Tensor, b: Tensor) -> Result<Value, String> {
+    if a.rank() == 0 || b.rank() == 0 {
+        return Err("tensor_dot requires non-scalar tensors".to_string());
+    }
+    let k = a.shape[a.rank() - 1];
+    if b.shape[0] != k {
+        return Err(format!(
+            "tensor_dot contracted dimensions differ: {} vs {}",
+            k, b.shape[0]
+        ));
+    }
+    let mut out_shape = a.shape[..a.rank() - 1].to_vec();
+    out_shape.extend_from_slice(&b.shape[1..]);
+    let outer_a: usize = a.shape[..a.rank() - 1].iter().product();
+    let outer_b: usize = b.shape[1..].iter().product();
+    let mut out = vec![Fraction::zero(); outer_a * outer_b];
+    for oa in 0..outer_a {
+        for ob in 0..outer_b {
+            let mut total = Fraction::zero();
+            for kk in 0..k {
+                total = total
+                    + a.data[oa * k + kk].clone() * b.data[kk * outer_b + ob].clone();
+            }
+            out[oa * outer_b + ob] = total;
+        }
+    }
+    Ok(Value::Tensor(Tensor::new(out_shape, out)?))
+}
+
+fn laplacian_2d_numbers(data: &[Fraction], rows: usize, cols: usize) -> Result<Vec<Fraction>, String> {
+    if rows == 0 || cols == 0 || data.len() != rows * cols {
+        return Err(format!(
+            "laplacian_2d expects rows*cols = {} entries, got {}",
+            rows.saturating_mul(cols),
+            data.len()
+        ));
+    }
+    let four = Fraction::from_i128(4);
+    let mut out = vec![Fraction::zero(); rows * cols];
+    for r in 0..rows {
+        for c in 0..cols {
+            let center = data[r * cols + c].clone();
+            let left = if c == 0 { center.clone() } else { data[r * cols + c - 1].clone() };
+            let right = if c + 1 == cols { center.clone() } else { data[r * cols + c + 1].clone() };
+            let up = if r == 0 { center.clone() } else { data[(r - 1) * cols + c].clone() };
+            let down = if r + 1 == rows { center.clone() } else { data[(r + 1) * cols + c].clone() };
+            out[r * cols + c] = left + right + up + down - four.clone() * center;
+        }
+    }
+    Ok(out)
+}
+
+fn wave_step_numbers(current: &[Fraction], previous: &[Fraction], c: &Fraction, dt: &Fraction) -> Result<Vec<Fraction>, String> {
+    if current.len() != previous.len() {
+        return Err("wave_step arrays must have the same length".to_string());
+    }
+    let factor = (c.clone() * dt.clone()).pow_int(2);
+    let lap = laplacian_numbers(current)?;
+    let two = Fraction::from_i128(2);
+    let mut out = Vec::with_capacity(current.len());
+    for i in 0..current.len() {
+        out.push(two.clone() * current[i].clone() - previous[i].clone() + factor.clone() * lap[i].clone());
+    }
+    Ok(out)
+}
+
+fn gaussian_curvature_from_values(vals: &[Fraction]) -> Result<Fraction, String> {
+    let e = vals[0].clone();
+    let f = vals[1].clone();
+    let g = vals[2].clone();
+    let e_u = vals[3].clone();
+    let e_v = vals[4].clone();
+    let f_u = vals[5].clone();
+    let f_v = vals[6].clone();
+    let g_u = vals[7].clone();
+    let _g_v = vals[8].clone();
+    let _e_uu = vals[9].clone();
+    let _e_uv = vals[10].clone();
+    let e_vv = vals[11].clone();
+    let _f_uu = vals[12].clone();
+    let f_uv = vals[13].clone();
+    let _f_vv = vals[14].clone();
+    let g_uu = vals[15].clone();
+    let _g_uv = vals[16].clone();
+    let _g_vv = vals[17].clone();
+    let half = Fraction::one().checked_div(&Fraction::from_i128(2))?;
+    let a = -(half.clone() * e_vv) + f_uv.clone() - half.clone() * g_uu.clone();
+    let b = half.clone() * e_u;
+    let c = f_u - half.clone() * e_v.clone();
+    let d = f_v - half.clone() * g_u.clone();
+    let m1 = [
+        a, b, c,
+        d, e.clone(), f.clone(),
+        half.clone() * g_u.clone(), f.clone(), g.clone(),
+    ];
+    let m2 = [
+        Fraction::zero(), half.clone() * e_v.clone(), half.clone() * g_u.clone(),
+        half.clone() * e_v.clone(), e.clone(), f.clone(),
+        half.clone() * g_u.clone(), f.clone(), g.clone(),
+    ];
+    let det1 = det3_values(&m1);
+    let det2 = det3_values(&m2);
+    let egf2 = e * g - f.clone() * f;
+    if egf2.is_zero() {
+        return Err("gaussian_curvature requires a non-degenerate metric (EG-F^2 != 0)".to_string());
+    }
+    Ok((det1 - det2) / (egf2.clone() * egf2))
+}
+
+fn all_finite(v: &Value) -> bool {
+    match v {
+        Value::Number(n) => n.is_finite(),
+        Value::Array(items) => items.iter().all(all_finite),
+        Value::Tensor(t) => t.data.iter().all(|n| n.is_finite()),
+        Value::Struct(_, f) => f.values().all(all_finite),
+        Value::Phase(p) => p.turns.is_finite() && p.direction.iter().all(|n| n.is_finite()),
+        Value::Section { phase, normal } => {
+            phase.turns.is_finite()
+                && phase.direction.iter().all(|n| n.is_finite())
+                && normal.iter().all(|n| n.is_finite())
+        }
+        _ => true,
+    }
+}
+
+fn has_nan(v: &Value) -> bool {
+    match v {
+        Value::Number(n) => n.is_nan(),
+        Value::Array(items) => items.iter().any(has_nan),
+        Value::Tensor(t) => t.data.iter().any(|n| n.is_nan()),
+        Value::Struct(_, f) => f.values().any(has_nan),
+        Value::Phase(p) => p.turns.is_nan() || p.direction.iter().any(|n| n.is_nan()),
+        Value::Section { phase, normal } => {
+            phase.turns.is_nan()
+                || phase.direction.iter().any(|n| n.is_nan())
+                || normal.iter().any(|n| n.is_nan())
+        }
+        _ => false,
+    }
+}
+
+fn expect_tensor(v: Value, what: &str) -> Result<Tensor, String> {
+    match v {
+        Value::Tensor(t) => Ok(t),
+        other => Err(format!("{what} requires a tensor, got {}", other.type_name())),
+    }
+}
+
+fn laplacian_numbers(xs: &[Fraction]) -> Result<Vec<Fraction>, String> {
+    if xs.is_empty() {
+        return Err("laplacian requires a non-empty array".to_string());
+    }
+    let n = xs.len();
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let left = if i == 0 { xs[0].clone() } else { xs[i - 1].clone() };
+        let right = if i + 1 == n { xs[n - 1].clone() } else { xs[i + 1].clone() };
+        out.push(left + right - Fraction::from_i128(2) * xs[i].clone());
+    }
+    Ok(out)
+}
+
+fn det3_values(m: &[Fraction; 9]) -> Fraction {
+    m[0].clone() * (m[4].clone() * m[8].clone() - m[5].clone() * m[7].clone())
+        - m[1].clone() * (m[3].clone() * m[8].clone() - m[5].clone() * m[6].clone())
+        + m[2].clone() * (m[3].clone() * m[7].clone() - m[4].clone() * m[6].clone())
+}
+
+fn contract_tensor(t: Tensor, axis_a: usize, axis_b: usize) -> Result<Value, String> {
+    let rank = t.rank();
+    if axis_a >= rank || axis_b >= rank || axis_a == axis_b {
+        return Err(format!("tensor_contract axes {axis_a},{axis_b} invalid for rank {rank}"));
+    }
+    let dim = t.shape[axis_a];
+    if t.shape[axis_b] != dim {
+        return Err(format!(
+            "tensor_contract axes have different dimensions: {} vs {}",
+            t.shape[axis_a], t.shape[axis_b]
+        ));
+    }
+    let remaining: Vec<usize> = (0..rank).filter(|&a| a != axis_a && a != axis_b).collect();
+    let out_shape: Vec<usize> = remaining.iter().map(|&a| t.shape[a]).collect();
+    let mut out_len = 1usize;
+    for &d in &out_shape {
+        out_len = out_len.checked_mul(d).ok_or_else(|| "contracted tensor shape overflows".to_string())?;
+    }
+    let mut out = vec![Fraction::zero(); out_len];
+    let mut out_idx = vec![0usize; remaining.len()];
+    for flat_out in 0..out_len {
+        // Decode out_idx for this output position.
+        if out_len > 0 {
+            let mut rem = flat_out;
+            for pos in (0..remaining.len()).rev() {
+                let d = out_shape[pos];
+                out_idx[pos] = if d == 0 { 0 } else { rem % d };
+                if d != 0 {
+                    rem /= d;
+                }
+            }
+        }
+        let mut total = Fraction::zero();
+        for k in 0..dim {
+            let mut full = vec![0usize; rank];
+            full[axis_a] = k;
+            full[axis_b] = k;
+            for (pos, &axis) in remaining.iter().enumerate() {
+                full[axis] = out_idx[pos];
+            }
+            let flat = t.index(&full)?;
+            total = total + t.data[flat].clone();
+        }
+        out[flat_out] = total;
+    }
+    Ok(Value::Tensor(Tensor::new(out_shape, out)?))
+}

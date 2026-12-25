@@ -754,3 +754,187 @@ fn formatter_roundtrip_is_semantically_preserving() {
         assert_eq!(r1.mus, r2.mus, "{}", path.display());
     }
 }
+
+#[test]
+fn directional_phase_sections_and_data_structures() {
+    let src = r#"
+        phase p = 1/4 along [1, 0, 0]
+        phase q = 1/2 along [0, 1, 0]
+        shift p by 1/4
+        assert phase_turns(p) == 1/2
+        assert phase_direction(p) == [1, 0, 0]
+        assert phase_projection(p, [2, 0, 0]) == 2
+        let s1 = section(p, [1, 0, 0])
+        let s2 = section(q, [0, 1, 0])
+        assert is_section(s1) == 1
+        assert section_normal(s1) == [1, 0, 0]
+        let c = combine_sections([s1, s2])
+        assert is_phase(c) == 1
+
+        let xs = [1, 2, 3]
+        assert len(xs) == 3
+        assert xs[1] == 2
+        assert sum(append(xs, 4)) == 10
+        assert slice(xs, 1, 3) == [2, 3]
+        assert type("hi") == "string"
+        assert len("hello") == 5
+        assert slice("hello", 1, 4) == "ell"
+        assert concat("ab", "cd") == "abcd"
+
+        let pt = Point { x: 3, y: 4 }
+        assert pt.x == 3
+        assert pt["y"] == 4
+        assert get(pt, "x") == 3
+        assert has_field(pt, "z") == 0
+        assert keys(pt) == ["x", "y"]
+        assert is_struct(pt) == 1
+        assert is_finite(pt) == 1
+        assert all_finite([1, 2, pt.x]) == 1
+        print xs[0] + pt.y
+    "#;
+    let res = run(src);
+    let (analysis, optimized) = check_source(src).unwrap();
+    let orig = run_program(&optimized, &analysis).unwrap();
+    let asm = compile_source(src, "asm").unwrap();
+    let via_asm = run_asm_source(&asm).unwrap();
+    assert_eq!(orig.outputs, via_asm.outputs);
+    assert_eq!(res.outputs, via_asm.outputs);
+}
+
+#[test]
+fn arbitrary_rank_tensor_algebra() {
+    let src = r#"
+        let m = tensor([2, 2], [1, 2, 3, 4])
+        assert tensor_rank(m) == 2
+        assert tensor_shape(m) == [2, 2]
+        assert tensor_get(m, [1, 0]) == 3
+        assert tensor_get(m, [1, 0]) == 3
+        assert tensor_det(m) == -2
+        assert tensor_trace(m) == 5
+        assert tensor_sum(m) == 10
+        assert tensor_norm(tensor([2], [3, 4])) == 5
+        let t = tensor_transpose(m)
+        assert tensor_get(t, [0, 1]) == 3
+        let p = tensor_permute(tensor([2, 2, 2], [1, 2, 3, 4, 5, 6, 7, 8]), [2, 0, 1])
+        assert tensor_shape(p) == [2, 2, 2]
+        assert tensor_get(p, [0, 0, 1]) == 3
+        let u = tensor_update(m, [0, 0], 9)
+        assert tensor_get(u, [0, 0]) == 9
+        assert tensor_get(m, [0, 0]) == 1
+        let prod = tensor_dot(m, t)
+        assert tensor_get(prod, [0, 0]) == 5
+        assert tensor_get(prod, [1, 1]) == 25
+        let tr = tensor_contract(m, 0, 1)
+        assert tensor_get(tr, []) == 5
+        assert tensor_reshape(m, [4]) == tensor([4], [1, 2, 3, 4])
+        assert tensor_add(m, m) == tensor_scale(m, 2)
+        assert matmul(m, m) == tensor([2, 2], [7, 10, 15, 22])
+        assert outer([1, 2], [3, 4]) == tensor([2, 2], [3, 4, 6, 8])
+        assert is_tensor(m) == 1
+        assert assert_shape(m, [2, 2]) == 1
+        print tensor_get(prod, [0, 1])
+    "#;
+    let res = run(src);
+    let asm = compile_source(src, "asm").unwrap();
+    let via_asm = run_asm_source(&asm).unwrap();
+    assert_eq!(res.outputs, via_asm.outputs);
+}
+
+#[test]
+fn field_pde_curvature_and_validation() {
+    let src = r#"
+        field flow = [0, 1, 0, 0]
+        let u = pde_heat(field flow, 1/4, 2)
+        set field flow = u
+        assert close(field flow[1], 3/8, 1/1000000) == 1
+        assert heat_step([0, 1, 0], 1/4) == [1/4, 1/2, 1/4]
+        assert pde_heat([0, 1, 0], 1/4, 1) == [1/4, 1/2, 1/4]
+        assert pde_wave([0, 1, 0], [0, 1, 0], 1, 0, 1) == [0, 1, 0]
+        assert advect([0, 1, 2], 1, 1/2) == [0, 1/2, 3/2]
+        assert laplacian_2d([3, 3, 3, 3], 2, 2) == [0, 0, 0, 0]
+        assert divergence_2d([0, 1, 0, 1], [0, 0, 1, 1], 2, 2) == [2, 2, 2, 2]
+        assert curl_2d([0, 1, 0, 1], [0, 0, 1, 1], 2, 2) == [0, 0, 0, 0]
+        assert laplacian([1, 2, 3]) == [1, 0, -1]
+
+        let g = [1, 0, 0, 4]
+        let dg = [0, 0, 0, 4, 0, 0, 0, 0]
+        let ch = christoffel_symbols(g, dg, 2)
+        assert ch[3] == -2
+        assert ch[5] == 1/2
+        assert ch[6] == 1/2
+        let flat = christoffel_symbols([1, 0, 0, 1], [0, 0, 0, 0, 0, 0, 0, 0], 2)
+        assert flat == [0, 0, 0, 0, 0, 0, 0, 0]
+        assert gaussian_curvature(1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) == 0
+        assert scalar_curvature_2d(1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) == 0
+        assert mean_curvature(1, 0, 1, 1, 0, 1) == 1
+        assert gaussian_curvature_form(1, 0, 1, 1, 0, 1) == 1
+
+        assert assert_finite([1, 2, 3]) == 1
+        assert assert_len([1, 2], 2) == 1
+        assert assert_in_range(2, 1, 3) == 1
+        assert assert_shape(tensor([2], [1, 2]), [2]) == 1
+        assert validate_len("abc", 3) == 1
+        assert close(12/10, 1, 1/5) == 1
+        let checked = assert_close(1/3, 33/100, 1/100)
+        assert checked == 1
+        print field flow
+    "#;
+    let res = run(src);
+    assert_eq!(res.fields["flow"], vec![f(5, 16), f(3, 8), f(1, 4), f(1, 16)]);
+    let asm = compile_source(src, "asm").unwrap();
+    let via_asm = run_asm_source(&asm).unwrap();
+    assert_eq!(res.outputs, via_asm.outputs);
+    assert_eq!(res.fields, via_asm.fields);
+}
+
+#[test]
+fn modules_imports_and_formatter_roundtrip() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/modules");
+    let main = dir.join("main.luckin");
+    let result = run_file(main.to_str().unwrap()).unwrap();
+    assert!(result.outputs.iter().any(|s| s.contains("25")));
+
+    let asm = compile_file(main.to_str().unwrap(), "asm").unwrap();
+    let via_asm = run_asm_source(&asm).unwrap();
+    assert_eq!(result.outputs, via_asm.outputs);
+
+    // Inline module syntax round-trips through the formatter and preserves
+    // semantics.
+    let inline = "module util {\n  let base = 2\n  fn twice(x) {\n    return x * 2\n  }\n  fn quad(x) {\n    return twice(twice(x)) + base\n  }\n}\nassert util.quad(3) == 14\nassert util.base == 2\nprint util.quad(2)\n";
+    let program = parse_source(inline).unwrap();
+    let formatted = luckin::ast::render_program(&program);
+    let reparsed = parse_source(&formatted).unwrap();
+    assert_eq!(luckin::ast::render_program(&reparsed), formatted);
+    assert_eq!(run(inline).outputs, run(&formatted).outputs);
+}
+
+#[test]
+fn module_import_cycle_and_feature_errors() {
+    let tmp = std::env::temp_dir().join(format!("luckin_test_{}", std::process::id()));
+    let _ = fs::create_dir_all(&tmp);
+    let a = tmp.join("a.luckin");
+    let b = tmp.join("b.luckin");
+    fs::write(&a, "import \"b.luckin\"\n").unwrap();
+    fs::write(&b, "import \"a.luckin\"\n").unwrap();
+    let err = parse_file(a.to_str().unwrap()).unwrap_err();
+    assert!(err.message.contains("cyclic import"), "{err}");
+    let _ = fs::remove_dir_all(&tmp);
+
+    assert!(run_source("assert tensor([2, 2], [1, 2, 3]) == 0\n").is_err());
+    assert!(run_source("let t = tensor([2], [1, 2])\nassert tensor_get(t, [2]) == 0\n").is_err());
+    assert!(run_source("assert christoffel_symbols([1, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0], 2) == 0\n").is_err());
+    assert!(run_source("assert laplacian_2d([1, 2, 3], 2, 2) == 0\n").is_err());
+    assert!(run_source("assert assert_finite(1 / 0) == 1\n").is_err());
+    assert!(run_source("assert assert_len([1, 2], 3) == 1\n").is_err());
+    assert!(run_source("assert assert_in_range(4, 1, 3) == 1\n").is_err());
+}
+
+#[test]
+fn benchmark_api_measures_optimized_kernel() {
+    let src = "let x = 1\nlet d = tensor_det(tensor([2, 2], [1, 2, 3, 4]))\nprint x + d\n";
+    let bench = benchmark_source(src, 4).unwrap();
+    assert_eq!(bench.iterations, 4);
+    assert_eq!(bench.outputs, 1);
+    assert!(bench.run_total_ns >= bench.run_min_ns);
+    assert!(bench.run_min_ns > 0);
+}

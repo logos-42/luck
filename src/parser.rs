@@ -6,7 +6,9 @@ use crate::LangError;
 enum TokKind {
     Ident(String),
     Number(String),
+    String(String),
     Newline,
+    Dot,
     DotDot,
     DotDotEq,
     Op(String),
@@ -41,6 +43,47 @@ fn lex(source: &str) -> Result<Vec<Token>, LangError> {
             tokens.push(Token { kind: TokKind::Newline, line });
             line += 1;
             i += 1;
+            continue;
+        }
+        if c == '"' {
+            let start_line = line;
+            i += 1;
+            let mut out = String::new();
+            let mut closed = false;
+            while i < chars.len() {
+                let ch = chars[i];
+                if ch == '\\' && i + 1 < chars.len() {
+                    let next = chars[i + 1];
+                    match next {
+                        'n' => out.push('\n'),
+                        'r' => out.push('\r'),
+                        't' => out.push('\t'),
+                        '"' => out.push('"'),
+                        '\\' => out.push('\\'),
+                        '0' => out.push('\0'),
+                        _ => {
+                            out.push('\\');
+                            out.push(next);
+                        }
+                    }
+                    i += 2;
+                    continue;
+                }
+                if ch == '"' {
+                    closed = true;
+                    i += 1;
+                    break;
+                }
+                if ch == '\n' {
+                    line += 1;
+                }
+                out.push(ch);
+                i += 1;
+            }
+            if !closed {
+                return Err(LangError::at(start_line, "unterminated string literal"));
+            }
+            tokens.push(Token { kind: TokKind::String(out), line: start_line });
             continue;
         }
         if c.is_ascii_alphabetic() || c == '_' {
@@ -115,9 +158,11 @@ fn lex(source: &str) -> Result<Vec<Token>, LangError> {
                 i += 2;
                 continue;
             }
-            return Err(LangError::at(line, "unexpected character '.'"));
+            tokens.push(Token { kind: TokKind::Dot, line });
+            i += 1;
+            continue;
         }
-        if "[ ] { } ( ) ,".contains(c) {
+        if "[ ] { } ( ) , :".contains(c) {
             tokens.push(Token { kind: TokKind::Punct(c), line });
             i += 1;
             continue;
@@ -178,6 +223,10 @@ impl Parser {
 
     fn is_ident(&self, word: &str) -> bool {
         matches!(&self.cur().kind, TokKind::Ident(x) if x == word)
+    }
+
+    fn is_dot(&self) -> bool {
+        matches!(self.cur().kind, TokKind::Dot)
     }
 
     fn expect_punct(&mut self, c: char) -> Result<Token, LangError> {
@@ -313,6 +362,8 @@ impl Parser {
             "continue" => self.parse_continue(),
             "return" => self.parse_return(),
             "fn" => self.parse_fn().map(Stmt::FnDef),
+            "module" => self.parse_module(),
+            "import" => self.parse_import(),
             _ => Err(LangError::at(line, format!("unknown statement {kw:?}"))),
         }
     }
@@ -410,8 +461,14 @@ impl Parser {
         let name = self.expect_ident()?;
         self.expect_op("=")?;
         let expr = self.parse_expr()?;
+        let direction = if self.is_ident("along") {
+            self.advance();
+            Some(self.parse_expr()?)
+        } else {
+            None
+        };
         self.expect_stmt_end()?;
-        Ok(Stmt::PhaseDecl { name, expr, line })
+        Ok(Stmt::PhaseDecl { name, expr, direction, line })
     }
 
     fn parse_shift_phase(&mut self) -> Result<Stmt, LangError> {
@@ -434,6 +491,14 @@ impl Parser {
 
     fn parse_set(&mut self) -> Result<Stmt, LangError> {
         let line = self.expect_keyword("set")?.line;
+        if self.is_ident("field") {
+            self.advance();
+            let name = self.expect_ident()?;
+            self.expect_op("=")?;
+            let expr = self.parse_expr()?;
+            self.expect_stmt_end()?;
+            return Ok(Stmt::SetField { name, expr, line });
+        }
         let name = self.expect_ident()?;
         self.expect_op("=")?;
         let expr = self.parse_expr()?;
@@ -603,6 +668,31 @@ impl Parser {
         Ok(Stmt::Return { expr, line })
     }
 
+    fn parse_module(&mut self) -> Result<Stmt, LangError> {
+        let line = self.expect_keyword("module")?.line;
+        let name = self.expect_ident()?;
+        while matches!(self.cur().kind, TokKind::Newline) {
+            self.advance();
+        }
+        self.expect_punct('{')?;
+        let body = self.parse_block()?;
+        self.expect_stmt_end()?;
+        Ok(Stmt::Module { name, body, line })
+    }
+
+    fn parse_import(&mut self) -> Result<Stmt, LangError> {
+        let line = self.expect_keyword("import")?.line;
+        let path = match self.cur().kind.clone() {
+            TokKind::String(s) => {
+                self.advance();
+                s
+            }
+            _ => return Err(LangError::at(self.cur().line, "import expects a string path")),
+        };
+        self.expect_stmt_end()?;
+        Ok(Stmt::Import { path, line })
+    }
+
     fn parse_fn(&mut self) -> Result<Function, LangError> {
         let line = self.expect_keyword("fn")?.line;
         let name = self.expect_ident()?;
@@ -683,7 +773,7 @@ impl Parser {
     }
 
     fn parse_power(&mut self) -> Result<Expr, LangError> {
-        let left = self.parse_primary()?;
+        let left = self.parse_postfix()?;
         if self.is_op("**") {
             let line = self.cur().line;
             self.advance();
@@ -691,6 +781,58 @@ impl Parser {
             return Ok(Expr::Binary { op: BinOp::Pow, left: Box::new(left), right: Box::new(right), line });
         }
         Ok(left)
+    }
+
+    fn looks_like_struct_literal(&self) -> bool {
+        let mut pos = self.pos;
+        // current token is '{'
+        let toks = &self.tokens;
+        let skip_newlines = |p: &mut usize| {
+            while *p < toks.len() && matches!(toks[*p].kind, TokKind::Newline) {
+                *p += 1;
+            }
+        };
+        skip_newlines(&mut pos);
+        if pos >= toks.len() || !matches!(toks[pos].kind, TokKind::Punct('{')) {
+            return false;
+        }
+        pos += 1;
+        skip_newlines(&mut pos);
+        if pos >= toks.len() || !matches!(&toks[pos].kind, TokKind::Ident(_)) {
+            return false;
+        }
+        pos += 1;
+        skip_newlines(&mut pos);
+        pos < toks.len() && matches!(toks[pos].kind, TokKind::Punct(':'))
+    }
+
+    fn parse_postfix(&mut self) -> Result<Expr, LangError> {
+        let mut expr = self.parse_primary()?;
+        loop {
+            if self.is_punct('[') {
+                let line = self.cur().line;
+                self.advance();
+                let index = self.parse_expr()?;
+                self.expect_punct(']')?;
+                expr = Expr::Index {
+                    target: Box::new(expr),
+                    index: Box::new(index),
+                    line,
+                };
+            } else if self.is_dot() {
+                let line = self.cur().line;
+                self.advance();
+                let field = self.expect_ident()?;
+                expr = Expr::FieldAccess {
+                    target: Box::new(expr),
+                    field,
+                    line,
+                };
+            } else {
+                break;
+            }
+        }
+        Ok(expr)
     }
 
     fn parse_primary(&mut self) -> Result<Expr, LangError> {
@@ -701,11 +843,34 @@ impl Parser {
                 let v = Fraction::parse(&s).map_err(|e| LangError::at(tok.line, e))?;
                 Ok(Expr::Number(v, tok.line))
             }
+            TokKind::String(s) => {
+                self.advance();
+                Ok(Expr::String(s, tok.line))
+            }
             TokKind::Punct('(') => {
                 self.advance();
                 let expr = self.parse_expr()?;
                 self.expect_punct(')')?;
                 Ok(expr)
+            }
+            TokKind::Punct('[') => {
+                self.advance();
+                let mut items = Vec::new();
+                if !self.is_punct(']') {
+                    loop {
+                        items.push(self.parse_expr()?);
+                        if self.is_punct(',') {
+                            self.advance();
+                            if self.is_punct(']') {
+                                break;
+                            }
+                            continue;
+                        }
+                        break;
+                    }
+                }
+                self.expect_punct(']')?;
+                Ok(Expr::Array(items, tok.line))
             }
             TokKind::Ident(word) => {
                 self.advance();
@@ -770,6 +935,56 @@ impl Parser {
                             }
                             self.expect_punct(')')?;
                             Ok(Expr::Call { name: word, args, line: tok.line })
+                        } else if self.is_dot() {
+                            self.advance();
+                            let member = self.expect_ident()?;
+                            if self.is_punct('(') {
+                                self.advance();
+                                let mut args = Vec::new();
+                                if !self.is_punct(')') {
+                                    loop {
+                                        args.push(self.parse_expr()?);
+                                        if self.is_punct(',') {
+                                            self.advance();
+                                            continue;
+                                        }
+                                        break;
+                                    }
+                                }
+                                self.expect_punct(')')?;
+                                Ok(Expr::Call {
+                                    name: format!("{word}.{member}"),
+                                    args,
+                                    line: tok.line,
+                                })
+                            } else {
+                                Ok(Expr::FieldAccess {
+                                    target: Box::new(Expr::Var(word, tok.line)),
+                                    field: member,
+                                    line: tok.line,
+                                })
+                            }
+                        } else if self.is_punct('{') && self.looks_like_struct_literal() {
+                            self.advance();
+                            let mut fields = Vec::new();
+                            if !self.is_punct('}') {
+                                loop {
+                                    let key = self.expect_ident()?;
+                                    self.expect_punct(':')?;
+                                    let value = self.parse_expr()?;
+                                    fields.push((key, value));
+                                    if self.is_punct(',') {
+                                        self.advance();
+                                        if self.is_punct('}') {
+                                            break;
+                                        }
+                                        continue;
+                                    }
+                                    break;
+                                }
+                            }
+                            self.expect_punct('}')?;
+                            Ok(Expr::Struct { name: word, fields, line: tok.line })
                         } else {
                             Ok(Expr::Var(word, tok.line))
                         }
