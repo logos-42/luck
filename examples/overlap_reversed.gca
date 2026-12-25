@@ -1,0 +1,15 @@
+# overlap_reversed.gca — same two controls in the opposite order
+field flow = [1, 0, 0]
+region A = {0, 1}
+region B = {1, 2}
+snapshot ref = flow
+mu m = 0
+
+flatten B
+flatten A
+assert field flow == [1/2, 1/2, 0]
+update m using A from ref
+assert mu m == 1
+print field flow
+print mu m
+print cost

@@ -1,0 +1,13 @@
+# repeat.gca — repeat is idempotent for a single region; second pass costs 0
+field flow = [1, 0, 0]
+region A = {0, 1}
+
+repeat 2 {
+  flatten A
+}
+
+assert energy A == 0
+assert field flow == [1/2, 1/2, 0]
+print field flow
+print cost
+print steps

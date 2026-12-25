@@ -1,0 +1,20 @@
+# overlap.gca — partially overlapping controls: order is semantic (GCA6c)
+field flow = [1, 0, 0]
+region A = {0, 1}
+region B = {1, 2}
+snapshot ref = flow
+mu m = 0
+
+flatten A
+flatten B
+assert field flow == [1/2, 1/4, 1/4]
+
+# η is partial here because flatten B changed Q_A after the snapshot
+update m using A from ref
+assert mu m == 15/16
+assert massfactor m == 1/16
+print field flow
+print energy A
+print progress A from ref
+print mu m
+print cost

@@ -1,0 +1,19 @@
+# flat.gca — one flatten control: Q_A -> 0, η = 1, μ = 1, massfactor = 0
+field flow = [1, 0, 0]
+region A = {0, 1}
+snapshot ref = flow
+mu m = 0
+
+flatten A
+
+assert energy A == 0
+assert field flow == [1/2, 1/2, 0]
+update m using A from ref
+assert progress A from ref == 1
+assert mu m == 1
+assert massfactor m == 0
+print field flow
+print energy A
+print mu m
+print massfactor m
+print cost
