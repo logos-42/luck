@@ -1,6 +1,6 @@
 [package]
 name = "gca-lang"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "GCA-Lang: a programming language and stack-assembly compiler for gravity-field control algebra"
 

@@ -24,6 +24,25 @@ EQ
 ASSERT_TRUE
 ASSERT_FIELD flow EQ 1/2 1/2 0
 
+# exact built-in stack ops: abs, min, max
+PUSH -3/2
+ABS
+PUSH 3/2
+EQ
+ASSERT_TRUE
+PUSH 4
+PUSH 2
+MIN
+PUSH 2
+EQ
+ASSERT_TRUE
+PUSH -1
+PUSH 2
+MAX
+PUSH 2
+EQ
+ASSERT_TRUE
+
 # function double(x) = x * 2
 PUSH 5
 CALL double 1

@@ -95,13 +95,17 @@ assert massfactor m == 0
 | variables | `let x = expr` (lexically scoped), `set x = expr` |
 | booleans | comparisons `== != < <= > >=`, `and`/`&&`, `or`/`||`, `not`/`!`, `true`/`false` |
 | conditionals | `if cond { ... } else if ... { ... } else { ... }` |
-| loops | `while cond { ... }`, plus fixed `repeat N { ... }` |
+| loops | `while cond { ... }`, fixed `repeat N { ... }`, `for i in a..b { ... }` (half-open), `for i in a..=b { ... }` (inclusive) |
+| loop control | `break`, `continue` (inside `while`, `repeat`, or `for`) |
 | functions | `fn name(a, b) { ... return expr }`, recursion and nested calls |
+| built-in scalar math | `abs(x)`, `min(a, b)`, `max(a, b)` (exact rationals) |
 | built-in scalar queries | `energy R [on F]`, `mu M`, `massfactor M`, `progress R from S [on F]`, `cost`, `steps`, `kappa` |
 
-Variables in nested blocks are block-scoped. Functions see top-level globals;
-parameters and locals shadow globals. Arithmetic is exact rational arithmetic
-(no floating point).
+Variables in nested blocks are block-scoped; a `for` loop variable lives only in
+its loop body and shadows an outer variable of the same name inside the loop.
+Range endpoints are evaluated once, left to right, in the enclosing scope.
+Functions see top-level globals; parameters and locals shadow globals. Arithmetic
+is exact rational arithmetic (no floating point).
 
 ### Semantics
 
@@ -153,8 +157,8 @@ The ISA includes:
 - declarations: `FIELD`, `REGION`, `SNAPSHOT`, `MU`, `KAPPA`
 - gravity-control ops: `FLATTEN`, `UPDATE`, `PUSH_ENERGY`, `PUSH_PROGRESS`,
   `PUSH_MU`, `PUSH_MASSFACTOR`, `PUSH_COST`, `PUSH_STEPS`, `PUSH_KAPPA`
-- exact scalar/stack ops: `PUSH`, `ADD`, `SUB`, `MUL`, `DIV`, `NEG`, `EQ`,
-  `NE`, `LT`, `LE`, `GT`, `GE`, `NOT`, `AND`, `OR`
+- exact scalar/stack ops: `PUSH`, `ADD`, `SUB`, `MUL`, `DIV`, `NEG`, `ABS`,
+  `MIN`, `MAX`, `EQ`, `NE`, `LT`, `LE`, `GT`, `GE`, `NOT`, `AND`, `OR`
 - variables: `LOAD_GLOBAL`, `STORE_GLOBAL`, `LOAD_LOCAL`, `STORE_LOCAL`
 - control flow: `LABEL`, `JMP`, `JZ`, `JNZ`, `FUNC`, `CALL name argc`, `RET`,
   `HALT`
@@ -188,7 +192,8 @@ HALT
 | `examples/laminar.gca` | disjoint + nested controls commute; absorbs to one big flatten |
 | `examples/repeat.gca` | `repeat 2 { flatten A }` — second pass costs 0 |
 | `examples/program.gca` | functions, recursion, loops, conditionals, exact math, and gravity controls |
-| `examples/assembly_demo.asm` | hand-written GCA-ASM with loop, function call, assertions, and output |
+| `examples/control_flow.gca` | `for` ranges, `break`/`continue`, nested loops, built-ins, and gravity controls |
+| `examples/assembly_demo.asm` | hand-written GCA-ASM with loop, function call, stack math ops, assertions, and output |
 
 ## Honest boundary
 

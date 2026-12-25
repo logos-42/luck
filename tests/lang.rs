@@ -411,5 +411,138 @@ fn variable_scopes_and_globals() {
     assert_eq!(res.steps, 0);
 }
 
+#[test]
+fn for_ranges_break_continue_and_scoping() {
+    let res = run(
+        r#"
+        let total = 0
+        for i in 0..10 {
+            if i == 2 {
+                continue
+            }
+            if i == 6 {
+                break
+            }
+            set total = total + i
+        }
+        assert total == 13
+
+        let acc = 0
+        for j in 1..=3 {
+            set acc = acc + j
+        }
+        assert acc == 6
+
+        let outer = 7
+        let pairs = 0
+        for outer in 0..3 {
+            for k in 0..2 {
+                set pairs = pairs + 1
+            }
+        }
+        assert pairs == 6
+        assert outer == 7
+
+        # While/repeat also support break and continue.
+        let w = 0
+        while w < 10 {
+            set w = w + 1
+            if w == 2 {
+                continue
+            }
+            if w == 4 {
+                break
+            }
+        }
+        assert w == 4
+
+        let r = 0
+        repeat 5 {
+            set r = r + 1
+            if r == 2 {
+                break
+            }
+        }
+        assert r == 2
+
+        # Zero-iteration ranges are well-defined.
+        let z = 5
+        for q in 5..5 {
+            set z = 99
+        }
+        assert z == 5
+        "#,
+    );
+    assert_eq!(res.steps, 0);
+}
+
+#[test]
+fn for_loop_in_function_and_assembly() {
+    let src = r#"
+        fn sum_squares(n) {
+            let s = 0
+            for i in 1..=n {
+                if i == 3 {
+                    continue
+                }
+                set s = s + i * i
+            }
+            return s
+        }
+        assert sum_squares(4) == 1 + 4 + 16
+        print sum_squares(4)
+    "#;
+    let res = run(src);
+    assert_eq!(res.outputs, vec!["sum_squares(4) = 21".to_string()]);
+    let asm = compile_source(src, "asm").unwrap();
+    let via_asm = run_asm_source(&asm).unwrap();
+    assert_eq!(via_asm.outputs, res.outputs);
+}
+
+#[test]
+fn builtin_math_functions_and_assembly_ops() {
+    let src = r#"
+        assert abs(-3/2) == 3/2
+        assert abs(4) == 4
+        assert min(4, 2) == 2
+        assert max(-1, 2) == 2
+        assert min(1/3, 1/2) == 1/3
+        assert max(1/3, 1/2) == 1/2
+        print min(7, 5)
+    "#;
+    let res = run(src);
+    assert_eq!(res.outputs, vec!["min(7, 5) = 5".to_string()]);
+    let asm = compile_source(src, "asm").unwrap();
+    let via_asm = run_asm_source(&asm).unwrap();
+    assert_eq!(via_asm.outputs, res.outputs);
+}
+
+#[test]
+fn loop_control_validation() {
+    let (a, _) = check_source("break\n").unwrap();
+    assert!(a.errors.iter().any(|e| e.contains("break")));
+    let (a2, _) = check_source("continue\n").unwrap();
+    assert!(a2.errors.iter().any(|e| e.contains("continue")));
+    let (a3, _) = check_source("for i in 0..3 {\n break\n}\n").unwrap();
+    assert!(a3.errors.is_empty(), "{:?}", a3.errors);
+    let (a4, _) = check_source("for i in 0..3 {\n}\nassert i == 0\n").unwrap();
+    assert!(a4.errors.iter().any(|e| e.contains("unknown variable")));
+    let (a5, _) = check_source("assert abs(1, 2) == 1\n").unwrap();
+    assert!(a5.errors.iter().any(|e| e.contains("abs")));
+}
+
+#[test]
+fn region_range_inclusive_compat() {
+    let res = run(
+        r#"
+        field flow = [1, 0, 2, 0]
+        region A = {0..=1}
+        flatten A
+        assert field flow == [1/2, 1/2, 2, 0]
+        "#,
+    );
+    assert_eq!(res.fields["flow"], vec![f(1, 2), f(1, 2), f(2, 1), f(0, 1)]);
+}
+
 #[allow(dead_code)]
 fn _unused_btreemap(_: BTreeMap<String, Fraction>) {}

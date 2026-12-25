@@ -15,7 +15,9 @@ fn collect_regions(stmts: &[Stmt], regions: &mut BTreeMap<String, Vec<usize>>) {
             Stmt::RegionDecl { name, indices, .. } => {
                 regions.insert(name.clone(), indices.clone());
             }
-            Stmt::Repeat { body, .. } | Stmt::While { body, .. } => collect_regions(body, regions),
+            Stmt::Repeat { body, .. }
+            | Stmt::While { body, .. }
+            | Stmt::For { body, .. } => collect_regions(body, regions),
             Stmt::If { then_body, else_body, .. } => {
                 collect_regions(then_body, regions);
                 collect_regions(else_body, regions);
@@ -43,6 +45,14 @@ fn optimize_block(stmts: &[Stmt], regions: &BTreeMap<String, Vec<usize>>) -> Vec
             },
             Stmt::While { cond, body, line } => Stmt::While {
                 cond: cond.clone(),
+                body: optimize_block(body, regions),
+                line: *line,
+            },
+            Stmt::For { var, start, end, inclusive, body, line } => Stmt::For {
+                var: var.clone(),
+                start: start.clone(),
+                end: end.clone(),
+                inclusive: *inclusive,
                 body: optimize_block(body, regions),
                 line: *line,
             },

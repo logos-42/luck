@@ -161,6 +161,7 @@ pub fn analyze(program: &[Stmt]) -> Analysis {
     let mut scopes: Vec<BTreeSet<String>> = vec![global_scope.clone()];
     let mut in_function = false;
     let mut fn_return_seen = false;
+    let mut loop_depth = 0usize;
 
     for st in program {
         match st {
@@ -173,19 +174,22 @@ pub fn analyze(program: &[Stmt]) -> Analysis {
                 fn_scopes.push(base);
                 let saved_in_function = in_function;
                 let saved_scopes = std::mem::replace(&mut scopes, fn_scopes);
+                let saved_loop_depth = loop_depth;
                 in_function = true;
                 fn_return_seen = false;
+                loop_depth = 0;
                 for child in &f.body {
-                    walk_stmt(child, &mut a, &mut scopes, &mut in_function, &mut fn_return_seen, &mut top_let_names, true);
+                    walk_stmt(child, &mut a, &mut scopes, &mut in_function, &mut fn_return_seen, &mut loop_depth, &mut top_let_names, true);
                 }
                 scopes = saved_scopes;
                 in_function = saved_in_function;
+                loop_depth = saved_loop_depth;
                 if !fn_return_seen {
                     // Not a hard error: compiler emits implicit 0 return.
                 }
             }
             _ => {
-                walk_stmt(st, &mut a, &mut scopes, &mut in_function, &mut fn_return_seen, &mut top_let_names, false);
+                walk_stmt(st, &mut a, &mut scopes, &mut in_function, &mut fn_return_seen, &mut loop_depth, &mut top_let_names, false);
             }
         }
     }
@@ -300,6 +304,7 @@ fn walk_stmt(
     scopes: &mut Vec<BTreeSet<String>>,
     in_function: &mut bool,
     fn_return_seen: &mut bool,
+    loop_depth: &mut usize,
     top_let_names: &mut BTreeSet<String>,
     in_fn_body: bool,
 ) {
@@ -361,32 +366,58 @@ fn walk_stmt(
             if *count > 1000 {
                 a.errors.push(format!("line {line}: repeat count {count} exceeds limit 1000"));
             }
+            *loop_depth += 1;
             scopes.push(BTreeSet::new());
             for child in body {
-                walk_stmt(child, a, scopes, in_function, fn_return_seen, top_let_names, in_fn_body);
+                walk_stmt(child, a, scopes, in_function, fn_return_seen, loop_depth, top_let_names, in_fn_body);
             }
+            scopes.pop();
+            *loop_depth -= 1;
+        }
+        Stmt::For { var, start, end, body, line, .. } => {
+            check_expr(a, start, scopes, top_let_names, false);
+            check_expr(a, end, scopes, top_let_names, false);
+            scopes.push(BTreeSet::new());
+            declare_var(a, scopes, var.clone(), *line, false);
+            *loop_depth += 1;
+            for child in body {
+                walk_stmt(child, a, scopes, in_function, fn_return_seen, loop_depth, top_let_names, in_fn_body);
+            }
+            *loop_depth -= 1;
             scopes.pop();
         }
         Stmt::If { cond, then_body, else_body, .. } => {
             check_bool(a, cond, scopes, top_let_names);
             scopes.push(BTreeSet::new());
             for child in then_body {
-                walk_stmt(child, a, scopes, in_function, fn_return_seen, top_let_names, in_fn_body);
+                walk_stmt(child, a, scopes, in_function, fn_return_seen, loop_depth, top_let_names, in_fn_body);
             }
             scopes.pop();
             scopes.push(BTreeSet::new());
             for child in else_body {
-                walk_stmt(child, a, scopes, in_function, fn_return_seen, top_let_names, in_fn_body);
+                walk_stmt(child, a, scopes, in_function, fn_return_seen, loop_depth, top_let_names, in_fn_body);
             }
             scopes.pop();
         }
         Stmt::While { cond, body, .. } => {
             check_bool(a, cond, scopes, top_let_names);
+            *loop_depth += 1;
             scopes.push(BTreeSet::new());
             for child in body {
-                walk_stmt(child, a, scopes, in_function, fn_return_seen, top_let_names, in_fn_body);
+                walk_stmt(child, a, scopes, in_function, fn_return_seen, loop_depth, top_let_names, in_fn_body);
             }
             scopes.pop();
+            *loop_depth -= 1;
+        }
+        Stmt::Break { line } => {
+            if *loop_depth == 0 {
+                a.errors.push(format!("line {line}: break is only allowed inside a loop"));
+            }
+        }
+        Stmt::Continue { line } => {
+            if *loop_depth == 0 {
+                a.errors.push(format!("line {line}: continue is only allowed inside a loop"));
+            }
         }
         Stmt::Return { expr, line } => {
             if !*in_function && !in_fn_body {
@@ -446,15 +477,29 @@ fn check_expr(
             check_expr(a, right, scopes, top_let_names, false);
         }
         Expr::Call { name, args, line } => {
-            match a.functions.get(name) {
-                None => a.errors.push(format!("line {line}: unknown function {name:?}")),
-                Some(params) => {
-                    if args.len() != params.len() {
-                        a.errors.push(format!(
-                            "line {line}: function {name:?} expects {} argument(s), got {}",
-                            params.len(),
-                            args.len()
-                        ));
+            let builtin_arity = match name.as_str() {
+                "abs" => Some(1usize),
+                "min" | "max" => Some(2usize),
+                _ => None,
+            };
+            if let Some(expected) = builtin_arity {
+                if args.len() != expected {
+                    a.errors.push(format!(
+                        "line {line}: built-in function {name:?} expects {expected} argument(s), got {}",
+                        args.len()
+                    ));
+                }
+            } else {
+                match a.functions.get(name) {
+                    None => a.errors.push(format!("line {line}: unknown function {name:?}")),
+                    Some(params) => {
+                        if args.len() != params.len() {
+                            a.errors.push(format!(
+                                "line {line}: function {name:?} expects {} argument(s), got {}",
+                                params.len(),
+                                args.len()
+                            ));
+                        }
                     }
                 }
             }

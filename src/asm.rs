@@ -24,6 +24,9 @@ pub enum AsmInstr {
     Mul,
     Div,
     Neg,
+    Abs,
+    Min,
+    Max,
     Eq,
     Ne,
     Lt,
@@ -85,6 +88,9 @@ impl AsmInstr {
             AsmInstr::Mul => "MUL".to_string(),
             AsmInstr::Div => "DIV".to_string(),
             AsmInstr::Neg => "NEG".to_string(),
+            AsmInstr::Abs => "ABS".to_string(),
+            AsmInstr::Min => "MIN".to_string(),
+            AsmInstr::Max => "MAX".to_string(),
             AsmInstr::Eq => "EQ".to_string(),
             AsmInstr::Ne => "NE".to_string(),
             AsmInstr::Lt => "LT".to_string(),
@@ -163,6 +169,12 @@ enum Slot {
     Local(String),
 }
 
+#[derive(Clone, Debug)]
+struct LoopCtx {
+    break_label: String,
+    continue_label: String,
+}
+
 struct Compiler<'a> {
     _analysis: &'a Analysis,
     instrs: Vec<AsmInstr>,
@@ -171,6 +183,7 @@ struct Compiler<'a> {
     var_id: usize,
     in_function: bool,
     scopes: Vec<BTreeMap<String, Slot>>,
+    loops: Vec<LoopCtx>,
 }
 
 impl<'a> Compiler<'a> {
@@ -183,6 +196,7 @@ impl<'a> Compiler<'a> {
             var_id: 0,
             in_function: false,
             scopes: Vec::new(),
+            loops: Vec::new(),
         }
     }
 
@@ -304,14 +318,23 @@ impl<'a> Compiler<'a> {
                 self.emit(AsmInstr::Push(Fraction::from_i128(*count as i128)));
                 self.emit_store(&tmp);
                 let start = self.new_label("rep");
+                let step = self.new_label("rep_step");
+                let end = self.new_label("rep_end");
+                self.loops.push(LoopCtx {
+                    break_label: end.clone(),
+                    continue_label: step.clone(),
+                });
                 self.emit(AsmInstr::Label(start.clone()));
                 self.compile_block(body, true)?;
+                self.emit(AsmInstr::Label(step));
                 self.emit_load(&tmp);
                 self.emit(AsmInstr::Push(Fraction::one()));
                 self.emit(AsmInstr::Sub);
                 self.emit_store(&tmp);
                 self.emit_load(&tmp);
                 self.emit(AsmInstr::Jnz(start));
+                self.emit(AsmInstr::Label(end));
+                self.loops.pop();
             }
             Stmt::If { cond, then_body, else_body, .. } => {
                 let else_lbl = self.new_label("else");
@@ -327,12 +350,72 @@ impl<'a> Compiler<'a> {
             Stmt::While { cond, body, .. } => {
                 let start = self.new_label("while");
                 let end = self.new_label("endwhile");
+                self.loops.push(LoopCtx {
+                    break_label: end.clone(),
+                    continue_label: start.clone(),
+                });
                 self.emit(AsmInstr::Label(start.clone()));
                 self.compile_bool(cond)?;
                 self.emit(AsmInstr::Jz(end.clone()));
                 self.compile_block(body, true)?;
                 self.emit(AsmInstr::Jmp(start));
                 self.emit(AsmInstr::Label(end));
+                self.loops.pop();
+            }
+            Stmt::For { var, start, end, inclusive, body, .. } => {
+                let start_tmp = format!("__for_start_{}", self.temp_id);
+                let end_tmp = format!("__for_end_{}", self.temp_id);
+                self.temp_id += 1;
+                // Range endpoints are evaluated once, left to right, in the
+                // enclosing scope (so `for i in i..n` can read an outer i).
+                self.compile_expr(start)?;
+                self.emit_store(&start_tmp);
+                self.compile_expr(end)?;
+                self.emit_store(&end_tmp);
+
+                self.scopes.push(BTreeMap::new());
+                let var_slot = self.declare(var);
+                self.emit_load(&start_tmp);
+                self.emit_store_slot(&var_slot);
+
+                let loop_lbl = self.new_label("for");
+                let step_lbl = self.new_label("for_step");
+                let end_lbl = self.new_label("for_end");
+                self.loops.push(LoopCtx {
+                    break_label: end_lbl.clone(),
+                    continue_label: step_lbl.clone(),
+                });
+                self.emit(AsmInstr::Label(loop_lbl.clone()));
+                self.emit_load_slot(&var_slot);
+                self.emit_load(&end_tmp);
+                self.emit(if *inclusive { AsmInstr::Le } else { AsmInstr::Lt });
+                self.emit(AsmInstr::Jz(end_lbl.clone()));
+                self.compile_block(body, false)?;
+                self.emit(AsmInstr::Label(step_lbl));
+                self.emit_load_slot(&var_slot);
+                self.emit(AsmInstr::Push(Fraction::one()));
+                self.emit(AsmInstr::Add);
+                self.emit_store_slot(&var_slot);
+                self.emit(AsmInstr::Jmp(loop_lbl));
+                self.emit(AsmInstr::Label(end_lbl));
+                self.loops.pop();
+                self.scopes.pop();
+            }
+            Stmt::Break { line } => {
+                let target = self
+                    .loops
+                    .last()
+                    .map(|ctx| ctx.break_label.clone())
+                    .ok_or_else(|| LangError::at(*line, "break is only allowed inside a loop"))?;
+                self.emit(AsmInstr::Jmp(target));
+            }
+            Stmt::Continue { line } => {
+                let target = self
+                    .loops
+                    .last()
+                    .map(|ctx| ctx.continue_label.clone())
+                    .ok_or_else(|| LangError::at(*line, "continue is only allowed inside a loop"))?;
+                self.emit(AsmInstr::Jmp(target));
             }
             Stmt::Return { expr, .. } => {
                 self.compile_expr(expr)?;
@@ -443,12 +526,29 @@ impl<'a> Compiler<'a> {
                     BinOp::Div => AsmInstr::Div,
                 });
             }
-            Expr::Call { name, args, .. } => {
-                for arg in args {
-                    self.compile_expr(arg)?;
+            Expr::Call { name, args, line } => match name.as_str() {
+                "abs" => {
+                    if args.len() != 1 {
+                        return Err(LangError::at(*line, "abs expects 1 argument"));
+                    }
+                    self.compile_expr(&args[0])?;
+                    self.emit(AsmInstr::Abs);
                 }
-                self.emit(AsmInstr::Call(name.clone(), args.len()));
-            }
+                "min" | "max" => {
+                    if args.len() != 2 {
+                        return Err(LangError::at(*line, format!("{name} expects 2 arguments")));
+                    }
+                    self.compile_expr(&args[0])?;
+                    self.compile_expr(&args[1])?;
+                    self.emit(if name == "min" { AsmInstr::Min } else { AsmInstr::Max });
+                }
+                _ => {
+                    for arg in args {
+                        self.compile_expr(arg)?;
+                    }
+                    self.emit(AsmInstr::Call(name.clone(), args.len()));
+                }
+            },
         }
         Ok(())
     }
@@ -465,6 +565,7 @@ impl<'a> Compiler<'a> {
         // blocks are block-scoped and do not leak into the root scope.
         self.in_function = false;
         self.scopes.clear();
+        self.loops.clear();
         self.scopes.push(BTreeMap::new());
         for st in program {
             if !matches!(st, Stmt::FnDef(_)) {
@@ -479,6 +580,7 @@ impl<'a> Compiler<'a> {
             let fn_label = format!("fn_{}", f.name);
             self.emit(AsmInstr::Label(fn_label));
             self.in_function = true;
+            self.loops.clear();
             self.scopes.clear();
             // Globals are visible inside functions, but function locals/params shadow them.
             self.scopes.push(global_scope.clone());
@@ -655,6 +757,9 @@ pub fn parse_asm(source: &str) -> Result<Vec<AsmInstr>, LangError> {
             "MUL" => AsmInstr::Mul,
             "DIV" => AsmInstr::Div,
             "NEG" => AsmInstr::Neg,
+            "ABS" => AsmInstr::Abs,
+            "MIN" => AsmInstr::Min,
+            "MAX" => AsmInstr::Max,
             "EQ" => AsmInstr::Eq,
             "NE" => AsmInstr::Ne,
             "LT" => AsmInstr::Lt,
@@ -979,6 +1084,20 @@ pub fn run_asm(instrs: &[AsmInstr]) -> Result<VmResult, LangError> {
             AsmInstr::Neg => {
                 let a = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
                 stack.push(-a);
+            }
+            AsmInstr::Abs => {
+                let a = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
+                stack.push(a.abs());
+            }
+            AsmInstr::Min | AsmInstr::Max => {
+                let b = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
+                let a = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
+                let out = match ins {
+                    AsmInstr::Min => if a <= b { a } else { b },
+                    AsmInstr::Max => if a >= b { a } else { b },
+                    _ => unreachable!(),
+                };
+                stack.push(out);
             }
             AsmInstr::Not => {
                 let a = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;

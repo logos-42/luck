@@ -8,6 +8,7 @@ enum TokKind {
     Number(String),
     Newline,
     DotDot,
+    DotDotEq,
     Op(String),
     Punct(char),
     Eof,
@@ -80,6 +81,11 @@ fn lex(source: &str) -> Result<Vec<Token>, LangError> {
             continue;
         }
         if c == '.' {
+            if i + 2 < chars.len() && chars[i + 1] == '.' && chars[i + 2] == '=' {
+                tokens.push(Token { kind: TokKind::DotDotEq, line });
+                i += 3;
+                continue;
+            }
             if i + 1 < chars.len() && chars[i + 1] == '.' {
                 tokens.push(Token { kind: TokKind::DotDot, line });
                 i += 2;
@@ -274,8 +280,11 @@ impl Parser {
             "print" => self.parse_print(),
             "assert" => self.parse_assert(),
             "repeat" => self.parse_repeat(),
+            "for" => self.parse_for(),
             "if" => self.parse_if(),
             "while" => self.parse_while(),
+            "break" => self.parse_break(),
+            "continue" => self.parse_continue(),
             "return" => self.parse_return(),
             "fn" => self.parse_fn().map(Stmt::FnDef),
             _ => Err(LangError::at(line, format!("unknown statement {kw:?}"))),
@@ -313,12 +322,16 @@ impl Parser {
         if !self.is_punct('}') {
             loop {
                 let (start, _) = self.expect_int()?;
-                if matches!(self.cur().kind, TokKind::DotDot) {
+                if matches!(self.cur().kind, TokKind::DotDot | TokKind::DotDotEq) {
+                    let inclusive = matches!(self.cur().kind, TokKind::DotDotEq);
                     self.advance();
                     let (end, end_line) = self.expect_int()?;
                     if end < start {
-                        return Err(LangError::at(end_line, format!("region range {start}..{end} runs backwards")));
+                        let op = if inclusive { "..=" } else { ".." };
+                        return Err(LangError::at(end_line, format!("region range {start}{op}{end} runs backwards")));
                     }
+                    // Region ranges are inclusive (both `..` and `..=`), matching the
+                    // original prototype syntax; `for` loops use half-open `..`.
                     for i in start..=end {
                         indices.push(i);
                     }
@@ -497,6 +510,46 @@ impl Parser {
         let body = self.parse_block()?;
         self.expect_stmt_end()?;
         Ok(Stmt::While { cond, body, line })
+    }
+
+    fn parse_for(&mut self) -> Result<Stmt, LangError> {
+        let line = self.expect_keyword("for")?.line;
+        let var = self.expect_ident()?;
+        self.expect_keyword("in")?;
+        let start = self.parse_expr()?;
+        let inclusive = match self.cur().kind {
+            TokKind::DotDot => {
+                self.advance();
+                false
+            }
+            TokKind::DotDotEq => {
+                self.advance();
+                true
+            }
+            _ => {
+                return Err(LangError::at(
+                    self.cur().line,
+                    "expected '..' or '..=' in for range",
+                ));
+            }
+        };
+        let end = self.parse_expr()?;
+        self.expect_punct('{')?;
+        let body = self.parse_block()?;
+        self.expect_stmt_end()?;
+        Ok(Stmt::For { var, start, end, inclusive, body, line })
+    }
+
+    fn parse_break(&mut self) -> Result<Stmt, LangError> {
+        let line = self.expect_keyword("break")?.line;
+        self.expect_stmt_end()?;
+        Ok(Stmt::Break { line })
+    }
+
+    fn parse_continue(&mut self) -> Result<Stmt, LangError> {
+        let line = self.expect_keyword("continue")?.line;
+        self.expect_stmt_end()?;
+        Ok(Stmt::Continue { line })
     }
 
     fn parse_return(&mut self) -> Result<Stmt, LangError> {

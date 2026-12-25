@@ -23,8 +23,11 @@ pub enum Stmt {
     Assert { cond: BoolExpr, line: usize },
     AssertField { name: String, op: String, values: Vec<Fraction>, line: usize },
     Repeat { count: usize, body: Vec<Stmt>, line: usize },
+    For { var: String, start: Expr, end: Expr, inclusive: bool, body: Vec<Stmt>, line: usize },
     If { cond: BoolExpr, then_body: Vec<Stmt>, else_body: Vec<Stmt>, line: usize },
     While { cond: BoolExpr, body: Vec<Stmt>, line: usize },
+    Break { line: usize },
+    Continue { line: usize },
     Return { expr: Expr, line: usize },
     FnDef(Function),
 }
@@ -45,8 +48,11 @@ impl Stmt {
             | Stmt::Assert { line, .. }
             | Stmt::AssertField { line, .. }
             | Stmt::Repeat { line, .. }
+            | Stmt::For { line, .. }
             | Stmt::If { line, .. }
             | Stmt::While { line, .. }
+            | Stmt::Break { line }
+            | Stmt::Continue { line }
             | Stmt::Return { line, .. } => *line,
             Stmt::FnDef(f) => f.line,
         }
@@ -239,6 +245,19 @@ pub fn render_stmt(st: &Stmt, indent: usize) -> String {
             lines.push(format!("{pad}}}"));
             lines.join("\n")
         }
+        Stmt::For { var, start, end, inclusive, body, .. } => {
+            let range_op = if *inclusive { "..=" } else { ".." };
+            let mut lines = vec![format!(
+                "{pad}for {var} in {}{range_op}{} {{",
+                render_expr(start),
+                render_expr(end)
+            )];
+            for child in body {
+                lines.push(render_stmt(child, indent + 2));
+            }
+            lines.push(format!("{pad}}}"));
+            lines.join("\n")
+        }
         Stmt::If { cond, then_body, else_body, .. } => {
             let mut lines = vec![format!("{pad}if {} {{", render_bool(cond))];
             for child in then_body {
@@ -263,6 +282,8 @@ pub fn render_stmt(st: &Stmt, indent: usize) -> String {
             lines.push(format!("{pad}}}"));
             lines.join("\n")
         }
+        Stmt::Break { .. } => format!("{pad}break"),
+        Stmt::Continue { .. } => format!("{pad}continue"),
         Stmt::Return { expr, .. } => format!("{pad}return {}", render_expr(expr)),
         Stmt::FnDef(f) => {
             let params = f.params.join(", ");
