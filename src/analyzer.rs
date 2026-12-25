@@ -1,0 +1,494 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::ast::*;
+use crate::fraction::Fraction;
+use crate::LangError;
+
+#[derive(Clone, Debug, Default)]
+pub struct Analysis {
+    pub fields: BTreeMap<String, Vec<Fraction>>,
+    pub regions: BTreeMap<String, Vec<usize>>,
+    pub snapshots: BTreeMap<String, String>,
+    pub mus: BTreeMap<String, Fraction>,
+    pub params: BTreeMap<String, Fraction>,
+    pub functions: BTreeMap<String, Vec<String>>,
+    pub flatten_ops: Vec<(String, Option<String>)>,
+    pub update_ops: Vec<(String, String, String, Option<String>)>,
+    pub relations: Vec<(String, String, String)>,
+    pub warnings: Vec<String>,
+    pub infos: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+impl Analysis {
+    pub fn laminar(&self) -> bool {
+        self.relations
+            .iter()
+            .all(|(_, _, rel)| matches!(rel.as_str(), "disjoint" | "subset" | "superset" | "equal"))
+    }
+
+    pub fn field_len(&self) -> Option<usize> {
+        self.fields.values().next().map(|v| v.len())
+    }
+}
+
+pub fn relation(a: &[usize], b: &[usize]) -> String {
+    let sa: BTreeSet<usize> = a.iter().copied().collect();
+    let sb: BTreeSet<usize> = b.iter().copied().collect();
+    if sa == sb {
+        "equal".to_string()
+    } else if sa.is_disjoint(&sb) {
+        "disjoint".to_string()
+    } else if sa.is_subset(&sb) {
+        "subset".to_string()
+    } else if sb.is_subset(&sa) {
+        "superset".to_string()
+    } else {
+        "partial-overlap".to_string()
+    }
+}
+
+fn dedup_keep_order(items: Vec<String>) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for item in items {
+        if seen.insert(item.clone()) {
+            out.push(item);
+        }
+    }
+    out
+}
+
+pub fn analyze(program: &[Stmt]) -> Analysis {
+    let mut a = Analysis::default();
+
+    // Pass 1: top-level declarations and functions.
+    let mut top_let_names: BTreeSet<String> = BTreeSet::new();
+    collect_top_lets(program, &mut top_let_names);
+
+    for st in program {
+        match st {
+            Stmt::FnDef(f) => {
+                if a.functions.contains_key(&f.name) {
+                    a.errors.push(format!("line {}: duplicate function {:?}", f.line, f.name));
+                } else {
+                    let mut seen_params = BTreeSet::new();
+                    for p in &f.params {
+                        if !seen_params.insert(p.clone()) {
+                            a.errors.push(format!("line {}: duplicate parameter {:?} in function {:?}", f.line, p, f.name));
+                        }
+                    }
+                    a.functions.insert(f.name.clone(), f.params.clone());
+                }
+            }
+            Stmt::FieldDecl { name, values, line } => {
+                if a.fields.contains_key(name) {
+                    a.errors.push(format!("line {line}: duplicate field {name:?}"));
+                } else if values.is_empty() {
+                    a.errors.push(format!("line {line}: field {name:?} must be non-empty"));
+                } else {
+                    if let Some(n0) = a.field_len() {
+                        if values.len() != n0 {
+                            a.errors.push(format!(
+                                "line {line}: field {name:?} has length {}, expected {n0} (all fields share one cell grid)",
+                                values.len()
+                            ));
+                        }
+                    }
+                    a.fields.insert(name.clone(), values.clone());
+                }
+            }
+            Stmt::RegionDecl { name, indices, line } => {
+                if a.regions.contains_key(name) {
+                    a.errors.push(format!("line {line}: duplicate region {name:?}"));
+                } else {
+                    a.regions.insert(name.clone(), indices.clone());
+                }
+            }
+            Stmt::SnapshotDecl { name, source, line } => {
+                if a.snapshots.contains_key(name) {
+                    a.errors.push(format!("line {line}: duplicate snapshot {name:?}"));
+                } else if !a.fields.contains_key(source) {
+                    a.errors.push(format!("line {line}: snapshot source field {source:?} is unknown"));
+                } else {
+                    a.snapshots.insert(name.clone(), source.clone());
+                }
+            }
+            Stmt::MuDecl { name, value, line } => {
+                if a.mus.contains_key(name) {
+                    a.errors.push(format!("line {line}: duplicate mu state {name:?}"));
+                } else {
+                    a.mus.insert(name.clone(), *value);
+                    if *value < Fraction::zero() || *value > Fraction::one() {
+                        a.warnings.push(format!(
+                            "line {line}: mu {name:?} initial value {} is outside the usual [0, 1] window",
+                            value.display_exact()
+                        ));
+                    }
+                }
+            }
+            Stmt::ParamDecl { name, value, line } => {
+                if name != "kappa" {
+                    a.errors.push(format!("line {line}: unknown parameter {name:?} (only 'kappa' is defined)"));
+                } else if *value <= Fraction::zero() {
+                    a.errors.push(format!("line {line}: kappa must be > 0"));
+                } else {
+                    a.params.insert(name.clone(), *value);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Validate regions now that all fields are known.
+    if let Some(n) = a.field_len() {
+        for (name, indices) in &a.regions {
+            if indices.is_empty() {
+                a.errors.push(format!("region {name:?} is empty"));
+            }
+            let bad: Vec<usize> = indices.iter().copied().filter(|i| *i >= n).collect();
+            if !bad.is_empty() {
+                a.errors.push(format!(
+                    "region {name:?} has indices outside 0..{}: {:?}",
+                    n - 1,
+                    bad
+                ));
+            }
+        }
+    }
+
+    let global_scope: BTreeSet<String> = BTreeSet::new();
+    let mut scopes: Vec<BTreeSet<String>> = vec![global_scope.clone()];
+    let mut in_function = false;
+    let mut fn_return_seen = false;
+
+    for st in program {
+        match st {
+            Stmt::FnDef(f) => {
+                let mut fn_scopes: Vec<BTreeSet<String>> = Vec::new();
+                let mut base = BTreeSet::new();
+                for p in &f.params {
+                    base.insert(p.clone());
+                }
+                fn_scopes.push(base);
+                let saved_in_function = in_function;
+                let saved_scopes = std::mem::replace(&mut scopes, fn_scopes);
+                in_function = true;
+                fn_return_seen = false;
+                for child in &f.body {
+                    walk_stmt(child, &mut a, &mut scopes, &mut in_function, &mut fn_return_seen, &mut top_let_names, true);
+                }
+                scopes = saved_scopes;
+                in_function = saved_in_function;
+                if !fn_return_seen {
+                    // Not a hard error: compiler emits implicit 0 return.
+                }
+            }
+            _ => {
+                walk_stmt(st, &mut a, &mut scopes, &mut in_function, &mut fn_return_seen, &mut top_let_names, false);
+            }
+        }
+    }
+
+    // Region relations among regions actually used by flatten.
+    let mut used: Vec<String> = Vec::new();
+    for (region, _) in &a.flatten_ops {
+        if a.regions.contains_key(region) && !used.contains(region) {
+            used.push(region.clone());
+        }
+    }
+    used.sort();
+    for i in 0..used.len() {
+        for j in (i + 1)..used.len() {
+            let ra = &used[i];
+            let rb = &used[j];
+            let rel = relation(&a.regions[ra], &a.regions[rb]);
+            a.relations.push((ra.clone(), rb.clone(), rel.clone()));
+            if rel == "partial-overlap" {
+                a.warnings.push(format!(
+                    "GCA6c: regions {ra} and {rb} partially overlap; flatten {ra} and flatten {rb} do NOT commute — execution order changes the field"
+                ));
+            } else if rel == "subset" || rel == "superset" {
+                let (small, big) = if rel == "subset" { (ra, rb) } else { (rb, ra) };
+                a.infos.push(format!(
+                    "GCA6b: {small} ⊆ {big}; the two controls commute and flatten {big} absorbs flatten {small} in the final field (for adjacent controls the total cost is also preserved by variance decomposition)"
+                ));
+            }
+        }
+    }
+    if used.len() >= 2 && a.laminar() {
+        a.infos.push(
+            "GCA6a/b: flatten region family is laminar (pairwise disjoint or nested); all flatten operators commute as field maps".to_string(),
+        );
+    }
+
+    // Feedback-order check (TD17): update μ reads Q on its region.
+    for (up_mu, up_region, _, _) in &a.update_ops {
+        if !a.regions.contains_key(up_region) {
+            continue;
+        }
+        for (fl_region, _) in &a.flatten_ops {
+            if !a.regions.contains_key(fl_region) {
+                continue;
+            }
+            let inter = a.regions[up_region].iter().any(|i| a.regions[fl_region].contains(i));
+            if inter {
+                a.warnings.push(format!(
+                    "TD17: update {up_mu} reads field on {up_region} while flatten {fl_region} changes it (regions intersect) — moving the update across the flatten changes η and μ"
+                ));
+            }
+        }
+    }
+    a.warnings = dedup_keep_order(a.warnings);
+    a
+}
+
+fn collect_top_lets(stmts: &[Stmt], out: &mut BTreeSet<String>) {
+    // Only declarations in the root lexical scope are global.  Lets inside
+    // control-flow blocks are block-scoped and are checked by walk_stmt.
+    for st in stmts {
+        if let Stmt::Let { name, .. } = st {
+            out.insert(name.clone());
+        }
+    }
+}
+
+fn var_defined(scopes: &[BTreeSet<String>], name: &str) -> bool {
+    scopes.iter().any(|s| s.contains(name))
+}
+
+fn declare_var(a: &mut Analysis, scopes: &mut [BTreeSet<String>], name: String, line: usize, allow_duplicate_shadow: bool) {
+    let current = scopes.last_mut().unwrap();
+    if current.contains(&name) && !allow_duplicate_shadow {
+        a.errors.push(format!("line {line}: variable {name:?} already declared in this scope"));
+        return;
+    }
+    current.insert(name);
+}
+
+fn check_region(a: &mut Analysis, region: &str, line: usize) {
+    match a.regions.get(region) {
+        None => a.errors.push(format!("line {line}: unknown region {region:?}")),
+        Some(indices) => {
+            if indices.is_empty() {
+                a.errors.push(format!("line {line}: region {region:?} is empty"));
+            }
+            if let Some(n) = a.field_len() {
+                let bad: Vec<usize> = indices.iter().copied().filter(|i| *i >= n).collect();
+                if !bad.is_empty() {
+                    a.errors.push(format!(
+                        "line {line}: region {region:?} has indices outside 0..{}: {:?}",
+                        n - 1,
+                        bad
+                    ));
+                }
+            }
+        }
+    }
+}
+
+fn check_field(a: &mut Analysis, name: Option<&str>, line: usize, default_field: &str) {
+    let fname = name.unwrap_or(default_field);
+    if !a.fields.contains_key(fname) {
+        a.errors.push(format!("line {line}: unknown field {fname:?}"));
+    }
+}
+
+fn walk_stmt(
+    st: &Stmt,
+    a: &mut Analysis,
+    scopes: &mut Vec<BTreeSet<String>>,
+    in_function: &mut bool,
+    fn_return_seen: &mut bool,
+    top_let_names: &mut BTreeSet<String>,
+    in_fn_body: bool,
+) {
+    let default_field = "flow";
+    match st {
+        Stmt::FieldDecl { line, .. }
+        | Stmt::RegionDecl { line, .. }
+        | Stmt::SnapshotDecl { line, .. }
+        | Stmt::MuDecl { line, .. }
+        | Stmt::ParamDecl { line, .. } => {
+            if scopes.len() > 1 || *in_function {
+                a.errors.push(format!("line {line}: declarations are only allowed at top level"));
+            }
+        }
+        Stmt::FnDef(f) => {
+            a.errors.push(format!("line {}: function {:?} cannot be nested", f.line, f.name));
+        }
+        Stmt::Flatten { region, field_name, line } => {
+            check_field(a, field_name.as_deref(), *line, default_field);
+            check_region(a, region, *line);
+            a.flatten_ops.push((region.clone(), field_name.clone()));
+        }
+        Stmt::UpdateMu { mu, region, snapshot, field_name, line } => {
+            if !a.mus.contains_key(mu) {
+                a.errors.push(format!("line {line}: unknown mu state {mu:?}"));
+            }
+            if !a.snapshots.contains_key(snapshot) {
+                a.errors.push(format!("line {line}: unknown snapshot {snapshot:?}"));
+            }
+            check_field(a, field_name.as_deref(), *line, default_field);
+            check_region(a, region, *line);
+            a.update_ops.push((mu.clone(), region.clone(), snapshot.clone(), field_name.clone()));
+        }
+        Stmt::Let { name, expr, line } => {
+            check_expr(a, expr, scopes, top_let_names, false);
+            declare_var(a, scopes, name.clone(), *line, false);
+        }
+        Stmt::Set { name, expr, line } => {
+            check_expr(a, expr, scopes, top_let_names, false);
+            if !var_defined(scopes, name) {
+                a.errors.push(format!("line {line}: assignment to undeclared variable {name:?}"));
+            }
+        }
+        Stmt::Print { expr, .. } => {
+            check_expr(a, expr, scopes, top_let_names, true);
+        }
+        Stmt::Assert { cond, .. } => {
+            check_bool(a, cond, scopes, top_let_names);
+        }
+        Stmt::AssertField { name, line, .. } => {
+            if !a.fields.contains_key(name) {
+                a.errors.push(format!("line {line}: unknown field {name:?}"));
+            }
+        }
+        Stmt::Repeat { count, body, line } => {
+            if *count == 0 {
+                a.errors.push(format!("line {line}: repeat count must be >= 1"));
+            }
+            if *count > 1000 {
+                a.errors.push(format!("line {line}: repeat count {count} exceeds limit 1000"));
+            }
+            scopes.push(BTreeSet::new());
+            for child in body {
+                walk_stmt(child, a, scopes, in_function, fn_return_seen, top_let_names, in_fn_body);
+            }
+            scopes.pop();
+        }
+        Stmt::If { cond, then_body, else_body, .. } => {
+            check_bool(a, cond, scopes, top_let_names);
+            scopes.push(BTreeSet::new());
+            for child in then_body {
+                walk_stmt(child, a, scopes, in_function, fn_return_seen, top_let_names, in_fn_body);
+            }
+            scopes.pop();
+            scopes.push(BTreeSet::new());
+            for child in else_body {
+                walk_stmt(child, a, scopes, in_function, fn_return_seen, top_let_names, in_fn_body);
+            }
+            scopes.pop();
+        }
+        Stmt::While { cond, body, .. } => {
+            check_bool(a, cond, scopes, top_let_names);
+            scopes.push(BTreeSet::new());
+            for child in body {
+                walk_stmt(child, a, scopes, in_function, fn_return_seen, top_let_names, in_fn_body);
+            }
+            scopes.pop();
+        }
+        Stmt::Return { expr, line } => {
+            if !*in_function && !in_fn_body {
+                a.errors.push(format!("line {line}: return is only allowed inside a function"));
+            }
+            *fn_return_seen = true;
+            check_expr(a, expr, scopes, top_let_names, false);
+        }
+    }
+}
+
+fn check_expr(
+    a: &mut Analysis,
+    expr: &Expr,
+    scopes: &[BTreeSet<String>],
+    top_let_names: &BTreeSet<String>,
+    allow_field: bool,
+) {
+    match expr {
+        Expr::Number(_, _) | Expr::Kappa(_) | Expr::Cost(_) | Expr::Steps(_) => {}
+        Expr::Var(name, line) => {
+            if !var_defined(scopes, name) && !top_let_names.contains(name) {
+                a.errors.push(format!("line {line}: unknown variable {name:?}"));
+            }
+        }
+        Expr::Field(name, line) => {
+            if !a.fields.contains_key(name) {
+                a.errors.push(format!("line {line}: unknown field {name:?}"));
+            } else if !allow_field {
+                a.errors.push(format!("line {line}: field {name:?} is not a scalar expression"));
+            }
+        }
+        Expr::Mu(name, line) => {
+            if !a.mus.contains_key(name) {
+                a.errors.push(format!("line {line}: unknown mu state {name:?}"));
+            }
+        }
+        Expr::MassFactor(name, line) => {
+            if !a.mus.contains_key(name) {
+                a.errors.push(format!("line {line}: unknown mu state {name:?}"));
+            }
+        }
+        Expr::Energy { region, field_name, line } => {
+            check_field(a, field_name.as_deref(), *line, "flow");
+            check_region(a, region, *line);
+        }
+        Expr::Progress { region, source, field_name, line } => {
+            check_field(a, field_name.as_deref(), *line, "flow");
+            check_region(a, region, *line);
+            if !a.snapshots.contains_key(source) {
+                a.errors.push(format!("line {line}: unknown snapshot {source:?}"));
+            }
+        }
+        Expr::Neg(inner, _) => check_expr(a, inner, scopes, top_let_names, false),
+        Expr::Binary { left, right, .. } => {
+            check_expr(a, left, scopes, top_let_names, false);
+            check_expr(a, right, scopes, top_let_names, false);
+        }
+        Expr::Call { name, args, line } => {
+            match a.functions.get(name) {
+                None => a.errors.push(format!("line {line}: unknown function {name:?}")),
+                Some(params) => {
+                    if args.len() != params.len() {
+                        a.errors.push(format!(
+                            "line {line}: function {name:?} expects {} argument(s), got {}",
+                            params.len(),
+                            args.len()
+                        ));
+                    }
+                }
+            }
+            for arg in args {
+                check_expr(a, arg, scopes, top_let_names, false);
+            }
+        }
+    }
+}
+
+fn check_bool(
+    a: &mut Analysis,
+    expr: &BoolExpr,
+    scopes: &[BTreeSet<String>],
+    top_let_names: &BTreeSet<String>,
+) {
+    match expr {
+        BoolExpr::Compare { left, right, .. } => {
+            check_expr(a, left, scopes, top_let_names, false);
+            check_expr(a, right, scopes, top_let_names, false);
+        }
+        BoolExpr::Truthy { expr, .. } => check_expr(a, expr, scopes, top_let_names, false),
+        BoolExpr::Not(inner, _) => check_bool(a, inner, scopes, top_let_names),
+        BoolExpr::And(x, y, _) | BoolExpr::Or(x, y, _) => {
+            check_bool(a, x, scopes, top_let_names);
+            check_bool(a, y, scopes, top_let_names);
+        }
+    }
+}
+
+pub fn analyze_or_error(program: &[Stmt]) -> Result<Analysis, LangError> {
+    let a = analyze(program);
+    if !a.errors.is_empty() {
+        return Err(LangError::new(a.errors.join("; ")));
+    }
+    Ok(a)
+}

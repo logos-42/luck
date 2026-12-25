@@ -1,0 +1,13 @@
+[package]
+name = "gca-lang"
+version = "0.2.0"
+edition = "2021"
+description = "GCA-Lang: a programming language and stack-assembly compiler for gravity-field control algebra"
+
+[lib]
+name = "gca_lang"
+path = "src/lib.rs"
+
+[[bin]]
+name = "gca-lang"
+path = "src/main.rs"

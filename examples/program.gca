@@ -1,0 +1,55 @@
+# program.gca — mathematical programming + gravity control
+field flow = [2, 0, 0, 0]
+region A = {0, 1}
+region B = {2, 3}
+snapshot ref = flow
+mu m = 0
+
+fn triangular(n) {
+  let sum = 0
+  let i = 1
+  while i <= n {
+    set sum = sum + i
+    set i = i + 1
+  }
+  return sum
+}
+
+fn classify(x) {
+  if x < 0 {
+    return -1
+  } else if x == 0 {
+    return 0
+  } else {
+    return 1
+  }
+}
+
+let t = triangular(6)
+assert t == 21
+assert classify(-2) == -1
+assert classify(0) == 0
+assert classify(3) == 1
+
+let k = 0
+while k < 2 {
+  if k == 0 {
+    flatten A
+  } else {
+    flatten B
+  }
+  set k = k + 1
+}
+
+assert energy A == 0
+assert energy B == 0
+update m using A from ref
+assert progress A from ref == 1
+assert mu m == 1
+assert massfactor m == 0
+assert 2 * (3 + 4) - 5 == 9
+
+print t
+print field flow
+print mu m
+print cost

@@ -1,0 +1,415 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+use gca_lang::analyzer::analyze;
+use gca_lang::asm::{parse_asm, run_asm};
+use gca_lang::fraction::Fraction;
+use gca_lang::*;
+
+fn f(n: i128, d: i128) -> Fraction {
+    Fraction::new(n, d).unwrap()
+}
+
+fn run(src: &str) -> RunResult {
+    run_source(src).unwrap_or_else(|e| panic!("run failed: {e}\n---\n{src}"))
+}
+
+#[test]
+fn flat_single_region() {
+    let res = run(
+        r#"
+        field flow = [1, 0, 0]
+        region A = {0, 1}
+        snapshot ref = flow
+        mu m = 0
+        flatten A
+        assert energy A == 0
+        assert field flow == [1/2, 1/2, 0]
+        update m using A from ref
+        assert progress A from ref == 1
+        assert mu m == 1
+        assert massfactor m == 0
+        "#,
+    );
+    assert_eq!(res.fields["flow"], vec![f(1, 2), f(1, 2), f(0, 1)]);
+    assert_eq!(res.mus["m"], f(1, 1));
+    assert_eq!(res.cost, f(1, 4));
+    assert_eq!(res.steps, 2);
+}
+
+#[test]
+fn overlap_order_matters() {
+    let base = r#"
+        field flow = [1, 0, 0]
+        region A = {0, 1}
+        region B = {1, 2}
+        snapshot ref = flow
+        mu m = 0
+        BODY
+    "#;
+    let ab = run(&base.replace("BODY", "flatten A\nflatten B\nupdate m using A from ref"));
+    let ba = run(&base.replace("BODY", "flatten B\nflatten A\nupdate m using A from ref"));
+    assert_eq!(ab.fields["flow"], vec![f(1, 2), f(1, 4), f(1, 4)]);
+    assert_eq!(ba.fields["flow"], vec![f(1, 2), f(1, 2), f(0, 1)]);
+    assert_ne!(ab.fields["flow"], ba.fields["flow"]);
+    assert_eq!(ab.mus["m"], f(15, 16));
+    assert_eq!(ba.mus["m"], f(1, 1));
+}
+
+#[test]
+fn td17_update_order() {
+    let src = r#"
+        field flow = [1, 0]
+        region A = {0, 1}
+        snapshot ref = flow
+        mu m = 0
+        BODY
+    "#;
+    let before = run(&src.replace("BODY", "update m using A from ref\nflatten A"));
+    let after = run(&src.replace("BODY", "flatten A\nupdate m using A from ref"));
+    assert_eq!(before.mus["m"], f(0, 1));
+    assert_eq!(after.mus["m"], f(1, 1));
+}
+
+#[test]
+fn region_syntax_ranges_and_duplicates() {
+    let res = run(
+        r#"
+        field flow = [1, 0, 2, 0]
+        region A = {0..1, 1}
+        region B = {2, 3}
+        flatten A
+        assert field flow == [1/2, 1/2, 2, 0]
+        flatten B
+        assert field flow == [1/2, 1/2, 1, 1]
+        "#,
+    );
+    assert_eq!(res.fields["flow"], vec![f(1, 2), f(1, 2), f(1, 1), f(1, 1)]);
+}
+
+#[test]
+fn repeat_and_cost() {
+    let res = run(
+        r#"
+        field flow = [1, 0, 0]
+        region A = {0, 1}
+        repeat 2 {
+            flatten A
+        }
+        assert energy A == 0
+        "#,
+    );
+    assert_eq!(res.steps, 2);
+    assert_eq!(res.cost, f(1, 4));
+    assert_eq!(res.ledger[1]["cost"], "0");
+}
+
+#[test]
+fn analyzer_laminar_vs_overlap() {
+    let laminar = r#"
+        field flow = [1, 0, 2, -1]
+        region L = {0, 1}
+        region R = {2, 3}
+        region All = {0, 1, 2, 3}
+        flatten L
+        flatten R
+        flatten All
+    "#;
+    let (a, opt) = check_source(laminar).unwrap();
+    assert!(a.laminar());
+    assert!(!a.warnings.iter().any(|w| w.contains("GCA6c")));
+    assert!(a.infos.iter().any(|w| w.contains("GCA6a/b")));
+    let plan = gca_lang::ast::render_program(&opt);
+    let flats: Vec<&str> = plan.lines().filter(|l| l.starts_with("flatten")).collect();
+    assert_eq!(flats, vec!["flatten All"]);
+
+    let overlap = r#"
+        field flow = [1, 0, 0]
+        region A = {0, 1}
+        region B = {1, 2}
+        flatten A
+        flatten B
+    "#;
+    let (a2, opt2) = check_source(overlap).unwrap();
+    assert!(!a2.laminar());
+    assert!(a2.warnings.iter().any(|w| w.contains("GCA6c")));
+    let plan2 = gca_lang::ast::render_program(&opt2);
+    let flats2: Vec<&str> = plan2.lines().filter(|l| l.starts_with("flatten")).collect();
+    assert_eq!(flats2, vec!["flatten A", "flatten B"]);
+}
+
+#[test]
+fn td17_warning() {
+    let (a, _) = check_source(
+        r#"
+        field flow = [1, 0, 0]
+        region A = {0, 1}
+        region B = {1, 2}
+        snapshot ref = flow
+        mu m = 0
+        flatten A
+        update m using B from ref
+        "#,
+    )
+    .unwrap();
+    assert!(a.warnings.iter().any(|w| w.contains("TD17")));
+}
+
+struct Lcg(u64);
+impl Lcg {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.0
+    }
+    fn range(&mut self, n: u64) -> u64 {
+        (self.next() >> 33) % n
+    }
+}
+
+#[test]
+fn optimizer_preserves_field_and_cost_on_laminar_programs() {
+    let mut rng = Lcg(20261225);
+    let regions: Vec<(&str, Vec<usize>)> = vec![
+        ("A", vec![0, 1]),
+        ("B", vec![2, 3]),
+        ("C", vec![0, 1, 2, 3]),
+        ("D", vec![4, 5]),
+        ("E", vec![0, 1, 2, 3, 4, 5]),
+    ];
+    for _ in 0..40 {
+        let vals: Vec<i64> = (0..6).map(|_| rng.range(7) as i64 - 3).collect();
+        let seq_len = 1 + rng.range(7) as usize;
+        let seq: Vec<&str> = (0..seq_len)
+            .map(|_| regions[rng.range(regions.len() as u64) as usize].0)
+            .collect();
+        let decls = regions
+            .iter()
+            .map(|(name, idx)| {
+                let nums: Vec<String> = idx.iter().map(|i| i.to_string()).collect();
+                format!("region {name} = {{{}}}", nums.join(", "))
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let body = seq.iter().map(|n| format!("flatten {n}")).collect::<Vec<_>>().join("\n");
+        let val_str = vals.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(", ");
+        let src = format!("field flow = [{val_str}]\n{decls}\n{body}\n");
+        let program = parse_source(&src).unwrap();
+        let analysis = analyze(&program);
+        assert!(analysis.errors.is_empty(), "{:?}", analysis.errors);
+        assert!(analysis.laminar());
+        let orig = run(&src);
+        let optimized = optimizer::optimize_program(&program);
+        let opt_res = run_program(&optimized, &analysis).unwrap();
+        assert_eq!(orig.fields["flow"], opt_res.fields["flow"], "vals={vals:?} seq={seq:?}");
+        assert_eq!(orig.cost, opt_res.cost, "vals={vals:?} seq={seq:?}");
+    }
+}
+
+#[test]
+fn zero_baseline_progress_errors() {
+    let res = run_source(
+        r#"
+        field flow = [1, 0]
+        region A = {0, 1}
+        flatten A
+        snapshot flat = flow
+        mu m = 0
+        update m using A from flat
+        "#,
+    );
+    assert!(res.is_err());
+}
+
+#[test]
+fn assert_failure() {
+    let res = run_source(
+        r#"
+        field flow = [1, 0]
+        region A = {0, 1}
+        flatten A
+        assert field flow == [1, 0]
+        "#,
+    );
+    assert!(res.is_err());
+}
+
+#[test]
+fn parse_error() {
+    assert!(parse_source("flatten A B\n").is_err());
+}
+
+#[test]
+fn kappa_param() {
+    let res = run(
+        r#"
+        param kappa = 2
+        field flow = [1, 0, 0]
+        region A = {0, 1}
+        flatten A
+        "#,
+    );
+    assert_eq!(res.cost, f(1, 2));
+}
+
+#[test]
+fn programming_features() {
+    let res = run(
+        r#"
+        field flow = [1, 0, 0]
+        region A = {0, 1}
+        snapshot ref = flow
+        mu m = 0
+
+        fn fact(n) {
+            if n <= 1 {
+                return 1
+            } else {
+                return n * fact(n - 1)
+            }
+        }
+        fn classify(x) {
+            if x < 0 {
+                return -1
+            } else if x == 0 {
+                return 0
+            } else {
+                return 1
+            }
+        }
+
+        assert fact(5) == 120
+        assert classify(-2) == -1
+        assert classify(0) == 0
+        assert classify(2) == 1
+        assert 2 * (3 + 4) - 5 == 9
+
+        let k = 0
+        let total = 0
+        while k < 3 {
+            set total = total + k
+            set k = k + 1
+        }
+        assert total == 3
+        assert k == 3
+
+        if total == 3 and not (k < 0) {
+            flatten A
+        } else {
+            assert false
+        }
+        update m using A from ref
+        assert mu m == 1
+        assert progress A from ref == 1
+        assert 1 / 2 + 1 / 3 == 5 / 6
+        "#,
+    );
+    assert_eq!(res.fields["flow"], vec![f(1, 2), f(1, 2), f(0, 1)]);
+    assert_eq!(res.mus["m"], f(1, 1));
+    assert_eq!(res.cost, f(1, 4));
+}
+
+#[test]
+fn assembly_compiles_and_runs_equivalently() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+    for entry in fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|s| s.to_str()) != Some("gca") {
+            continue;
+        }
+        let src = fs::read_to_string(&path).unwrap();
+        let (analysis, optimized) = check_source(&src).unwrap();
+        let orig = run_program(&optimized, &analysis).unwrap();
+        let asm = compile_source(&src, "asm").unwrap();
+        let via_asm = run_asm_source(&asm).unwrap();
+        assert_eq!(orig.fields, via_asm.fields, "{}", path.display());
+        assert_eq!(orig.snapshots, via_asm.snapshots, "{}", path.display());
+        assert_eq!(orig.mus, via_asm.mus, "{}", path.display());
+        assert_eq!(orig.cost, via_asm.cost, "{}", path.display());
+        assert_eq!(orig.steps, via_asm.steps, "{}", path.display());
+        assert_eq!(orig.outputs, via_asm.outputs, "{}", path.display());
+    }
+}
+
+#[test]
+fn handwritten_assembly_runs() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/assembly_demo.asm");
+    let src = fs::read_to_string(path).unwrap();
+    let instrs = parse_asm(&src).unwrap();
+    let res = run_asm(&instrs).unwrap();
+    assert_eq!(res.fields["flow"], vec![f(1, 2), f(1, 2), f(0, 1)]);
+    assert_eq!(res.cost, f(1, 4));
+    assert_eq!(res.steps, 2);
+    assert!(res.outputs.iter().any(|s| s == "double(5) = 10"));
+}
+
+#[test]
+fn examples_run_and_optimize() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+    for entry in fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|s| s.to_str()) != Some("gca") {
+            continue;
+        }
+        let src = fs::read_to_string(&path).unwrap();
+        let orig = run(&src);
+        let (analysis, optimized) = check_source(&src).unwrap();
+        assert!(analysis.errors.is_empty(), "{}: {:?}", path.display(), analysis.errors);
+        let opt_res = run_program(&optimized, &analysis).unwrap();
+        assert_eq!(orig.fields, opt_res.fields, "{}", path.display());
+        assert_eq!(orig.mus, opt_res.mus, "{}", path.display());
+        assert_eq!(orig.cost, opt_res.cost, "{}", path.display());
+        assert_eq!(orig.outputs, opt_res.outputs, "{}", path.display());
+    }
+}
+
+#[test]
+fn json_output_is_valid_shape() {
+    let res = run(
+        r#"
+        field flow = [1, 0]
+        region A = {0, 1}
+        flatten A
+        print energy A
+        "#,
+    );
+    let json = result_to_json(&res);
+    assert!(json.contains("\"flow\""));
+    assert!(json.contains("\"laminar\": true"));
+    assert!(json.contains("\"energy A = 0\""));
+    // Basic balanced-brace sanity check.
+    let opens = json.chars().filter(|c| *c == '{').count();
+    let closes = json.chars().filter(|c| *c == '}').count();
+    assert_eq!(opens, closes);
+}
+
+#[test]
+fn fraction_exact_display() {
+    assert_eq!(f(1, 2).display_exact(), "0.5");
+    assert_eq!(f(1, 3).display_exact(), "1/3");
+    assert_eq!(f(-3, 4).display_exact(), "-0.75");
+    assert_eq!(f(2, 1).display_exact(), "2");
+    assert_eq!(Fraction::parse("-1/2").unwrap(), f(-1, 2));
+}
+
+#[test]
+fn variable_scopes_and_globals() {
+    let res = run(
+        r#"
+        let g = 10
+        fn add_g(x) {
+            return x + g
+        }
+        assert add_g(5) == 15
+        if true {
+            let g = 99
+            assert g == 99
+        }
+        assert g == 10
+        "#,
+    );
+    assert_eq!(res.steps, 0);
+}
+
+#[allow(dead_code)]
+fn _unused_btreemap(_: BTreeMap<String, Fraction>) {}

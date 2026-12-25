@@ -1,0 +1,45 @@
+# assembly_demo.asm — hand-written GCA stack assembly
+# Demonstrates: field/region declarations, a loop, a function, flatten, print.
+FIELD flow 1 0 0
+REGION A 0 1
+MU m 0
+KAPPA 1
+
+# loop counter: repeat flatten A twice (second pass costs 0)
+PUSH 2
+STORE_GLOBAL counter
+LABEL loop
+FLATTEN A
+LOAD_GLOBAL counter
+PUSH 1
+SUB
+STORE_GLOBAL counter
+LOAD_GLOBAL counter
+JNZ loop
+
+# assertions: Q_A == 0 and field == [1/2, 1/2, 0]
+PUSH_ENERGY A
+PUSH 0
+EQ
+ASSERT_TRUE
+ASSERT_FIELD flow EQ 1/2 1/2 0
+
+# function double(x) = x * 2
+PUSH 5
+CALL double 1
+PRINT_NAMED "double(5)"
+
+PRINT_FIELD flow
+PUSH_COST
+PRINT_NAMED "cost"
+PUSH_STEPS
+PRINT_NAMED "steps"
+HALT
+
+# function definitions live after HALT
+FUNC double x
+LABEL fn_double
+LOAD_LOCAL x
+PUSH 2
+MUL
+RET
