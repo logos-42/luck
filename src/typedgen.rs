@@ -1,0 +1,1442 @@
+//! Typed native backend (experimental): static type inference + unboxed Rust
+//! emission for the same subset as `rustgen`. Falls back to `rustgen` on any
+//! unresolved type or unsupported construct.
+//!
+//! Types: Int -> i128, Str -> Rc<Sd> (`LS`), Arr(T) -> Rc<Vec<T>>, Tuple for
+//! multi-return builtins (next_token/tokenize_all), Nil -> ().
+
+use std::collections::BTreeMap;
+
+use crate::ast::*;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ty {
+    Int,
+    Str,
+    Arr(Box<Ty>),
+    Tuple(Vec<Ty>),
+    Nil,
+}
+
+fn ty_str(t: &Ty) -> String {
+    match t {
+        Ty::Int => "i128".to_string(),
+        Ty::Str => "LS".to_string(),
+        Ty::Arr(e) => format!("Rc<Vec<{}>>", ty_str(e)),
+        Ty::Tuple(ts) => format!(
+            "({})",
+            ts.iter().map(ty_str).collect::<Vec<_>>().join(", ")
+        ),
+        Ty::Nil => "()".to_string(),
+    }
+}
+
+fn ty_default(t: &Ty) -> String {
+    match t {
+        Ty::Int => "0i128".to_string(),
+        Ty::Str => "ls_new()".to_string(),
+        Ty::Arr(_) => "Rc::new(Vec::new())".to_string(),
+        Ty::Tuple(ts) => format!(
+            "({})",
+            ts.iter().map(ty_default).collect::<Vec<_>>().join(", ")
+        ),
+        Ty::Nil => "()".to_string(),
+    }
+}
+
+#[derive(Clone, Debug)]
+struct FuncTy {
+    params: Vec<Ty>,
+    ret: Ty,
+}
+
+#[derive(Clone, Debug)]
+struct InferOut {
+    globals: BTreeMap<String, Ty>,
+    funcs: BTreeMap<String, FuncTy>,
+    locals: BTreeMap<String, BTreeMap<String, Ty>>,
+    node_ty: std::collections::HashMap<usize, Ty>,
+}
+
+#[derive(Clone, Debug)]
+enum ITy {
+    Var(usize),
+    Int,
+    Str,
+    Arr(Box<ITy>),
+    Tuple(Vec<ITy>),
+    Nil,
+}
+
+struct Infer {
+    bind: Vec<Option<ITy>>,
+    node_ty: std::collections::HashMap<usize, ITy>,
+    globals: BTreeMap<String, ITy>,
+    func_params: BTreeMap<String, Vec<ITy>>,
+    func_ret: BTreeMap<String, ITy>,
+    func_has_ret: BTreeMap<String, bool>,
+    locals: BTreeMap<String, BTreeMap<String, ITy>>,
+    deferred_len: Vec<ITy>,
+    deferred_index_of: Vec<(ITy, ITy)>,
+    deferred_index: Vec<(ITy, ITy, Option<i128>, ITy)>,
+}
+
+impl Infer {
+    fn new() -> Self {
+        Infer {
+            bind: Vec::new(),
+            node_ty: std::collections::HashMap::new(),
+            globals: BTreeMap::new(),
+            func_params: BTreeMap::new(),
+            func_ret: BTreeMap::new(),
+            func_has_ret: BTreeMap::new(),
+            locals: BTreeMap::new(),
+            deferred_len: Vec::new(),
+            deferred_index_of: Vec::new(),
+            deferred_index: Vec::new(),
+        }
+    }
+    fn fresh(&mut self) -> ITy {
+        self.bind.push(None);
+        ITy::Var(self.bind.len() - 1)
+    }
+    fn walk(&self, t: &ITy) -> ITy {
+        let mut cur = t.clone();
+        loop {
+            match cur {
+                ITy::Var(i) => {
+                    if let Some(Some(x)) = self.bind.get(i) {
+                        cur = x.clone();
+                    } else {
+                        return ITy::Var(i);
+                    }
+                }
+                _ => return cur,
+            }
+        }
+    }
+    fn deep(&self, t: &ITy) -> ITy {
+        match self.walk(t) {
+            ITy::Arr(e) => ITy::Arr(Box::new(self.deep(&e))),
+            ITy::Tuple(ts) => ITy::Tuple(ts.iter().map(|x| self.deep(x)).collect()),
+            other => other,
+        }
+    }
+    fn occurs(&self, v: usize, t: &ITy) -> bool {
+        match self.walk(t) {
+            ITy::Var(i) => i == v,
+            ITy::Arr(e) => self.occurs(v, &e),
+            ITy::Tuple(ts) => ts.iter().any(|x| self.occurs(v, x)),
+            _ => false,
+        }
+    }
+    fn unify(&mut self, a: ITy, b: ITy) -> Result<(), String> {
+        let a = self.walk(&a);
+        let b = self.walk(&b);
+        match (a, b) {
+            (ITy::Var(i), ITy::Var(j)) if i == j => Ok(()),
+            (ITy::Var(i), t) | (t, ITy::Var(i)) => {
+                if self.occurs(i, &t) {
+                    return Err("recursive type".to_string());
+                }
+                self.bind[i] = Some(t);
+                Ok(())
+            }
+            (ITy::Int, ITy::Int) | (ITy::Str, ITy::Str) | (ITy::Nil, ITy::Nil) => Ok(()),
+            (ITy::Arr(x), ITy::Arr(y)) => self.unify(*x, *y),
+            (ITy::Tuple(xs), ITy::Tuple(ys)) => {
+                if xs.len() != ys.len() {
+                    return Err("tuple arity mismatch".to_string());
+                }
+                for (x, y) in xs.into_iter().zip(ys.into_iter()) {
+                    self.unify(x, y)?;
+                }
+                Ok(())
+            }
+            (x, y) => Err(format!("type mismatch {:?} vs {:?}", x, y)),
+        }
+    }
+    fn elem(&mut self) -> ITy {
+        self.fresh()
+    }
+    fn arr(&mut self) -> (ITy, ITy) {
+        let e = self.fresh();
+        (ITy::Arr(Box::new(e.clone())), e)
+    }
+    fn mark(&mut self, e: &Expr, t: ITy) {
+        self.node_ty.insert(e as *const Expr as usize, t);
+    }
+    fn lookup(&self, fn_name: &str, name: &str) -> Option<ITy> {
+        if let Some(m) = self.locals.get(fn_name) {
+            if let Some(t) = m.get(name) {
+                return Some(t.clone());
+            }
+        }
+        self.globals.get(name).cloned()
+    }
+    fn walk_bool(&mut self, fn_name: &str, b: &BoolExpr) -> Result<(), String> {
+        match b {
+            BoolExpr::Compare { left, op: _, right, .. } => {
+                let l = self.walk_expr(fn_name, left)?;
+                let r = self.walk_expr(fn_name, right)?;
+                self.unify(l, r)
+            }
+            BoolExpr::Truthy { expr, .. } => {
+                let _ = self.walk_expr(fn_name, expr)?;
+                Ok(())
+            }
+            BoolExpr::Not(inner, _) => self.walk_bool(fn_name, inner),
+            BoolExpr::And(a, b, _) | BoolExpr::Or(a, b, _) => {
+                self.walk_bool(fn_name, a)?;
+                self.walk_bool(fn_name, b)
+            }
+        }
+    }
+    fn walk_stmts(&mut self, fn_name: &str, body: &[Stmt]) -> Result<(), String> {
+        for st in body {
+            match st {
+                Stmt::Let { name, expr, .. } => {
+                    let t = self.walk_expr(fn_name, expr)?;
+                    if fn_name == "" {
+                        if let Some(gt) = self.globals.get(name).cloned() {
+                            self.unify(gt, t)?;
+                        }
+                    } else {
+                        let v = self.fresh();
+                        self.unify(v.clone(), t)?;
+                        self.locals
+                            .entry(fn_name.to_string())
+                            .or_default()
+                            .insert(name.clone(), v);
+                    }
+                }
+                Stmt::Set { name, expr, .. } => {
+                    let t = self.walk_expr(fn_name, expr)?;
+                    let vt = self
+                        .lookup(fn_name, name)
+                        .ok_or_else(|| format!("unknown variable {name}"))?;
+                    self.unify(vt, t)?;
+                }
+                Stmt::Print { expr, .. } => {
+                    let _ = self.walk_expr(fn_name, expr)?;
+                }
+                Stmt::Assert { cond, .. } => self.walk_bool(fn_name, cond)?,
+                Stmt::If { cond, then_body, else_body, .. } => {
+                    self.walk_bool(fn_name, cond)?;
+                    self.walk_stmts(fn_name, then_body)?;
+                    self.walk_stmts(fn_name, else_body)?;
+                }
+                Stmt::While { cond, body, .. } => {
+                    self.walk_bool(fn_name, cond)?;
+                    self.walk_stmts(fn_name, body)?;
+                }
+                Stmt::Return { expr, .. } => {
+                    let t = self.walk_expr(fn_name, expr)?;
+                    if fn_name != "" {
+                        let rt = self.func_ret.get(fn_name).cloned().ok_or("bad fn")?;
+                        self.unify(rt, t)?;
+                        self.func_has_ret.insert(fn_name.to_string(), true);
+                    }
+                }
+                Stmt::Break { .. } | Stmt::Continue { .. } => {}
+                Stmt::FnDef(_) => {}
+                _ => return Err("unsupported statement".to_string()),
+            }
+        }
+        Ok(())
+    }
+    fn walk_expr(&mut self, fn_name: &str, e: &Expr) -> Result<ITy, String> {
+        let t = match e {
+            Expr::Number(_, _) => ITy::Int,
+            Expr::String(_, _) => ITy::Str,
+            Expr::Array(items, _) => {
+                let (arr, elem) = self.arr();
+                for it in items {
+                    let it_t = self.walk_expr(fn_name, it)?;
+                    self.unify(elem.clone(), it_t)?;
+                }
+                arr
+            }
+            Expr::Var(name, _) => self
+                .lookup(fn_name, name)
+                .ok_or_else(|| format!("unknown variable {name}"))?,
+            Expr::Neg(inner, _) => {
+                let it = self.walk_expr(fn_name, inner)?;
+                self.unify(it, ITy::Int)?;
+                ITy::Int
+            }
+            Expr::Binary { op, left, right, .. } => {
+                let l = self.walk_expr(fn_name, left)?;
+                let r = self.walk_expr(fn_name, right)?;
+                match op {
+                    BinOp::Add => {
+                        self.unify(l.clone(), r)?;
+                        l
+                    }
+                    _ => {
+                        self.unify(l, ITy::Int)?;
+                        self.unify(r, ITy::Int)?;
+                        ITy::Int
+                    }
+                }
+            }
+            Expr::Index { target, index, .. } => {
+                let tt = self.walk_expr(fn_name, target)?;
+                let it = self.walk_expr(fn_name, index)?;
+                let res = self.fresh();
+                let k = match index.as_ref() {
+                    Expr::Number(f, _) => {
+                        if let Some(n) = f.display_exact().parse::<i128>().ok() {
+                            Some(n)
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                self.deferred_index.push((tt, res.clone(), k, it));
+                res
+            }
+            Expr::Call { name, args, .. } => {
+                let arg_tys: Vec<ITy> = args
+                    .iter()
+                    .map(|a| self.walk_expr(fn_name, a))
+                    .collect::<Result<_, _>>()?;
+                self.walk_call(name, arg_tys)?
+            }
+            _ => return Err("unsupported expression".to_string()),
+        };
+        self.mark(e, t.clone());
+        Ok(t)
+    }
+    fn walk_call(&mut self, name: &str, args: Vec<ITy>) -> Result<ITy, String> {
+        if let Some(ps) = self.func_params.get(name).cloned() {
+            if ps.len() != args.len() {
+                return Err(format!("arity mismatch calling {name}"));
+            }
+            for (p, a) in ps.into_iter().zip(args.into_iter()) {
+                self.unify(p, a)?;
+            }
+            return Ok(self.func_ret.get(name).cloned().unwrap());
+        }
+        let need = |name: &str, args: &Vec<ITy>, n: usize| -> Result<(), String> {
+            if args.len() != n {
+                Err(format!("builtin {name} expects {n} args"))
+            } else {
+                Ok(())
+            }
+        };
+        match name {
+            "len" => {
+                need(name, &args, 1)?;
+                self.deferred_len.push(args[0].clone());
+                Ok(ITy::Int)
+            }
+            "append" => {
+                need(name, &args, 2)?;
+                let (arr, elem) = self.arr();
+                self.unify(args[0].clone(), arr.clone())?;
+                self.unify(elem, args[1].clone())?;
+                Ok(arr)
+            }
+            "slice" => {
+                need(name, &args, 3)?;
+                self.deferred_len.push(args[0].clone());
+                self.unify(args[1].clone(), ITy::Int)?;
+                self.unify(args[2].clone(), ITy::Int)?;
+                Ok(args[0].clone())
+            }
+            "index_of" => {
+                need(name, &args, 2)?;
+                self.deferred_index_of
+                    .push((args[0].clone(), args[1].clone()));
+                Ok(ITy::Int)
+            }
+            "in_list" => {
+                need(name, &args, 2)?;
+                let (arr, elem) = self.arr();
+                self.unify(args[0].clone(), arr)?;
+                self.unify(elem, args[1].clone())?;
+                Ok(ITy::Int)
+            }
+            "ord" => {
+                need(name, &args, 1)?;
+                self.unify(args[0].clone(), ITy::Str)?;
+                Ok(ITy::Int)
+            }
+            "chr" => {
+                need(name, &args, 1)?;
+                self.unify(args[0].clone(), ITy::Int)?;
+                Ok(ITy::Str)
+            }
+            "str" | "to_string" => {
+                need(name, &args, 1)?;
+                Ok(ITy::Str)
+            }
+            "scan_span" | "scan_until" => {
+                need(name, &args, 3)?;
+                self.unify(args[0].clone(), ITy::Str)?;
+                self.unify(args[1].clone(), ITy::Int)?;
+                self.unify(args[2].clone(), ITy::Str)?;
+                Ok(ITy::Int)
+            }
+            "char_class" => {
+                need(name, &args, 1)?;
+                self.unify(args[0].clone(), ITy::Str)?;
+                Ok(ITy::Int)
+            }
+            "char_class_at" => {
+                need(name, &args, 2)?;
+                self.unify(args[0].clone(), ITy::Str)?;
+                self.unify(args[1].clone(), ITy::Int)?;
+                Ok(ITy::Int)
+            }
+            "env" | "read_file" | "hash_str" | "cache_get" => {
+                need(name, &args, 1)?;
+                self.unify(args[0].clone(), ITy::Str)?;
+                Ok(ITy::Str)
+            }
+            "write_file" | "cache_put" | "split_str" => {
+                need(name, &args, 2)?;
+                self.unify(args[0].clone(), ITy::Str)?;
+                self.unify(args[1].clone(), ITy::Str)?;
+                if name == "split_str" {
+                    Ok(ITy::Arr(Box::new(ITy::Str)))
+                } else {
+                    Ok(ITy::Int)
+                }
+            }
+            "file_exists" => {
+                need(name, &args, 1)?;
+                self.unify(args[0].clone(), ITy::Str)?;
+                Ok(ITy::Int)
+            }
+            "join_str" => {
+                need(name, &args, 2)?;
+                self.unify(args[0].clone(), ITy::Arr(Box::new(ITy::Str)))?;
+                self.unify(args[1].clone(), ITy::Str)?;
+                Ok(ITy::Str)
+            }
+            "tokenize_all" => {
+                need(name, &args, 1)?;
+                self.unify(args[0].clone(), ITy::Str)?;
+                Ok(ITy::Tuple(vec![
+                    ITy::Arr(Box::new(ITy::Str)),
+                    ITy::Arr(Box::new(ITy::Int)),
+                    ITy::Arr(Box::new(ITy::Int)),
+                ]))
+            }
+            "next_token" => {
+                need(name, &args, 2)?;
+                self.unify(args[0].clone(), ITy::Str)?;
+                self.unify(args[1].clone(), ITy::Int)?;
+                Ok(ITy::Tuple(vec![ITy::Int, ITy::Str, ITy::Int]))
+            }
+            "brace_pairs" => {
+                need(name, &args, 1)?;
+                self.unify(args[0].clone(), ITy::Arr(Box::new(ITy::Str)))?;
+                Ok(ITy::Arr(Box::new(ITy::Int)))
+            }
+            "fn_span_key" => {
+                need(name, &args, 4)?;
+                self.unify(args[0].clone(), ITy::Arr(Box::new(ITy::Str)))?;
+                self.unify(args[1].clone(), ITy::Int)?;
+                self.unify(args[2].clone(), ITy::Int)?;
+                self.unify(args[3].clone(), ITy::Str)?;
+                Ok(ITy::Str)
+            }
+            "cache_get_many" => {
+                need(name, &args, 1)?;
+                self.unify(args[0].clone(), ITy::Arr(Box::new(ITy::Str)))?;
+                Ok(ITy::Arr(Box::new(ITy::Str)))
+            }
+            "fn_cache_blocks" => {
+                need(name, &args, 5)?;
+                for i in [0usize, 1] {
+                    self.unify(args[i].clone(), ITy::Arr(Box::new(ITy::Str)))?;
+                }
+                self.unify(
+                    args[2].clone(),
+                    ITy::Arr(Box::new(ITy::Arr(Box::new(ITy::Str)))),
+                )?;
+                self.unify(args[3].clone(), ITy::Arr(Box::new(ITy::Int)))?;
+                self.unify(args[4].clone(), ITy::Arr(Box::new(ITy::Int)))?;
+                Ok(ITy::Arr(Box::new(ITy::Str)))
+            }
+            "fn_cache_save" => {
+                need(name, &args, 6)?;
+                self.unify(args[0].clone(), ITy::Arr(Box::new(ITy::Str)))?;
+                self.unify(args[1].clone(), ITy::Str)?;
+                self.unify(args[2].clone(), ITy::Arr(Box::new(ITy::Str)))?;
+                self.unify(args[3].clone(), ITy::Int)?;
+                self.unify(args[4].clone(), ITy::Int)?;
+                self.unify(args[5].clone(), ITy::Str)?;
+                Ok(ITy::Int)
+            }
+            other => Err(format!("unsupported builtin {other}")),
+        }
+    }
+    fn conv(&self, t: &ITy) -> Result<Ty, String> {
+        let t = self.deep(t);
+        match t {
+            ITy::Int => Ok(Ty::Int),
+            ITy::Str => Ok(Ty::Str),
+            ITy::Arr(e) => Ok(Ty::Arr(Box::new(self.conv(&e)?))),
+            ITy::Tuple(ts) => Ok(Ty::Tuple(
+                ts.iter().map(|x| self.conv(x)).collect::<Result<_, _>>()?,
+            )),
+            ITy::Nil => Ok(Ty::Nil),
+            ITy::Var(i) => Err(format!("unresolved type var {i}")),
+        }
+    }
+}
+
+fn infer(program: &[Stmt]) -> Result<InferOut, String> {
+    let mut inf = Infer::new();
+    // collect top-level globals and function signatures
+    for st in program {
+        match st {
+            Stmt::Let { name, .. } => {
+                let t = inf.fresh();
+                inf.globals.insert(name.clone(), t);
+            }
+            Stmt::FnDef(f) => {
+                let ps: Vec<ITy> = f.params.iter().map(|_| inf.fresh()).collect();
+                let rt = inf.fresh();
+                inf.func_params.insert(f.name.clone(), ps);
+                inf.func_ret.insert(f.name.clone(), rt);
+                inf.func_has_ret.insert(f.name.clone(), false);
+                inf.locals.entry(f.name.clone()).or_default();
+            }
+            _ => {}
+        }
+    }
+    // walk top-level statements (fn defs skipped)
+    for st in program {
+        if matches!(st, Stmt::FnDef(_)) {
+            continue;
+        }
+        inf.walk_stmts("", std::slice::from_ref(st))?;
+    }
+    // walk function bodies
+    for st in program {
+        if let Stmt::FnDef(f) = st {
+            let params = f.params.clone();
+            for p in params {
+                let pt = inf
+                    .func_params
+                    .get(&f.name)
+                    .and_then(|v| v.get(f.params.iter().position(|x| x == &p).unwrap()))
+                    .cloned()
+                    .unwrap();
+                inf.locals
+                    .entry(f.name.clone())
+                    .or_default()
+                    .insert(p, pt);
+            }
+            inf.walk_stmts(&f.name, &f.body)?;
+        }
+    }
+    // deferred constraints
+    for t in std::mem::take(&mut inf.deferred_len) {
+        let d = inf.deep(&t);
+        match d {
+            ITy::Str | ITy::Arr(_) => {}
+            other => return Err(format!("len/slice arg not str/arr: {:?}", other)),
+        }
+    }
+    for (a, b) in std::mem::take(&mut inf.deferred_index_of) {
+        let d = inf.deep(&a);
+        match d {
+            ITy::Str => inf.unify(b, ITy::Str)?,
+            ITy::Arr(e) => inf.unify(b, *e)?,
+            other => return Err(format!("index_of arg not str/arr: {:?}", other)),
+        }
+    }
+    for (target, res, const_i, idx_ty) in std::mem::take(&mut inf.deferred_index) {
+        let d = inf.deep(&target);
+        match d {
+            ITy::Tuple(ts) => {
+                let k = const_i.ok_or("tuple index must be constant")?;
+                if k < 0 || k as usize >= ts.len() {
+                    return Err("tuple index out of range".to_string());
+                }
+                inf.unify(res, ts[k as usize].clone())?;
+                inf.unify(idx_ty, ITy::Int)?;
+            }
+            ITy::Arr(e) => {
+                inf.unify(res, *e)?;
+                inf.unify(idx_ty, ITy::Int)?;
+            }
+            ITy::Str => {
+                inf.unify(res, ITy::Str)?;
+                inf.unify(idx_ty, ITy::Int)?;
+            }
+            ITy::Var(_) => {
+                let (arr, e) = inf.arr();
+                inf.unify(d, arr)?;
+                inf.unify(res, e)?;
+                inf.unify(idx_ty, ITy::Int)?;
+            }
+            other => return Err(format!("index target type {:?}", other)),
+        }
+    }
+    // Resolve function returns: no return => Nil
+    let names: Vec<String> = inf.func_ret.keys().cloned().collect();
+    for n in names {
+        let has = *inf.func_has_ret.get(&n).unwrap_or(&false);
+        if !has {
+            let rt = inf.func_ret.get(&n).cloned().unwrap();
+            inf.unify(rt, ITy::Nil)?;
+        }
+    }
+    // deep resolve all stored types
+    let mut out = InferOut {
+        globals: BTreeMap::new(),
+        funcs: BTreeMap::new(),
+        locals: BTreeMap::new(),
+        node_ty: std::collections::HashMap::new(),
+    };
+    for (k, v) in inf.globals.clone() {
+        out.globals.insert(k, inf.conv(&v)?);
+    }
+    for (fname, ps) in inf.func_params.clone() {
+        let ret = inf.func_ret.get(&fname).cloned().unwrap();
+        let mut pout = Vec::new();
+        for p in ps {
+            pout.push(inf.conv(&p)?);
+        }
+        out.funcs.insert(fname, FuncTy { params: pout, ret: inf.conv(&ret)? });
+    }
+    for (fname, m) in inf.locals.clone() {
+        let mut mout = BTreeMap::new();
+        for (n, t) in m {
+            mout.insert(n, inf.conv(&t)?);
+        }
+        out.locals.insert(fname, mout);
+    }
+    for (addr, t) in inf.node_ty.clone() {
+        out.node_ty.insert(addr, inf.conv(&t)?);
+    }
+    Ok(out)
+}
+
+pub fn emit_rust_typed(program: &[Stmt]) -> Result<String, String> {
+    let out = infer(program)?;
+    let mut g = Gen { out: out.clone(), globals: out.globals.clone(), funcs: out.funcs.clone(), locals: out.locals.clone(), node_ty: out.node_ty.clone(), lits: Vec::new(), lit_ids: BTreeMap::new(), in_fn: false, cur_fn: String::new(), indent: 0, temp_id: 0 };
+    let mut s = String::new();
+    s.push_str(PRELUDE);
+    s.push('\n');
+    s.push_str("struct State {\n");
+    for (name, ty) in &g.globals {
+        s.push_str(&format!("    g_{}: {},\n", mangle(name), ty_str(ty)));
+    }
+    s.push_str("}\nimpl State {\n    fn new() -> Self {\n        State {\n");
+    for (name, ty) in &g.globals {
+        s.push_str(&format!("            g_{}: {},\n", mangle(name), ty_default(ty)));
+    }
+    s.push_str("        }\n    }\n");
+    // function bodies
+    for st in program {
+        if let Stmt::FnDef(f) = st {
+            s.push_str(&g.emit_function(f)?);
+        }
+    }
+    // top-level run
+    s.push_str("    fn run(&mut self) -> Result<(), String> {\n");
+    g.indent = 2;
+    g.in_fn = false;
+    for st in program {
+        if matches!(st, Stmt::FnDef(_)) {
+            continue;
+        }
+        s.push_str(&g.stmt(st)?);
+    }
+    s.push_str("        Ok(())\n    }\n}\n");
+    s.push_str("fn lits_init() {\n");
+    for l in &g.lits {
+        s.push_str(&format!("    lits_push({});\n", rust_str_escape(l)));
+    }
+    s.push_str("}\n");
+    s.push_str("fn main() {\n    lits_init();\n    let mut st = State::new();\n    if let Err(e) = st.run() {\n        eprintln!(\"error: {e}\");\n        std::process::exit(1);\n    }\n}\n");
+    Ok(s)
+}
+
+fn mangle(name: &str) -> String {
+    let mut out = String::new();
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    out
+}
+
+struct Gen {
+    out: InferOut,
+    globals: BTreeMap<String, Ty>,
+    funcs: BTreeMap<String, FuncTy>,
+    locals: BTreeMap<String, BTreeMap<String, Ty>>,
+    node_ty: std::collections::HashMap<usize, Ty>,
+    lits: Vec<String>,
+    lit_ids: BTreeMap<String, usize>,
+    in_fn: bool,
+    cur_fn: String,
+    indent: usize,
+    temp_id: usize,
+}
+
+impl Gen {
+    fn pad(&self) -> String {
+        "    ".repeat(self.indent)
+    }
+    fn lit(&mut self, s: &str) -> String {
+        if let Some(id) = self.lit_ids.get(s) {
+            return format!("vlit({id})");
+        }
+        let id = self.lits.len();
+        self.lits.push(s.to_string());
+        self.lit_ids.insert(s.to_string(), id);
+        format!("vlit({id})")
+    }
+    fn var_ty(&self, name: &str) -> Result<Ty, String> {
+        if self.in_fn {
+            if let Some(m) = self.locals.get(&self.cur_fn) {
+                if let Some(t) = m.get(name) {
+                    return Ok(t.clone());
+                }
+            }
+        }
+        self.globals
+            .get(name)
+            .cloned()
+            .ok_or_else(|| format!("unknown var {name}"))
+    }
+    fn var_ref(&self, name: &str) -> Result<String, String> {
+        if self.in_fn {
+            if let Some(m) = self.locals.get(&self.cur_fn) {
+                if m.contains_key(name) {
+                    return Ok(format!("l_{}", mangle(name)));
+                }
+            }
+        }
+        if self.globals.contains_key(name) {
+            Ok(format!("self.g_{}", mangle(name)))
+        } else {
+            Err(format!("unknown var {name}"))
+        }
+    }
+    fn emit_function(&mut self, f: &Function) -> Result<String, String> {
+        let ft = self.funcs.get(&f.name).cloned().ok_or("no functy")?;
+        let mut out = String::new();
+        out.push_str(&format!(
+            "    fn f_{}(&mut self",
+            mangle(&f.name)
+        ));
+        for (p, t) in f.params.iter().zip(ft.params.iter()) {
+            out.push_str(&format!(", mut l_{}: {}", mangle(p), ty_str(t)));
+        }
+        out.push_str(&format!(") -> {} {{\n", ty_str(&ft.ret)));
+        // declare all locals (except params)
+        let locals = self.locals.get(&f.name).cloned().unwrap_or_default();
+        for (name, ty) in &locals {
+            if f.params.contains(name) {
+                continue;
+            }
+            out.push_str(&format!(
+                "        let mut l_{}: {} = {};\n",
+                mangle(name),
+                ty_str(ty),
+                ty_default(ty)
+            ));
+        }
+        self.in_fn = true;
+        self.cur_fn = f.name.clone();
+        self.indent = 2;
+        for st in &f.body {
+            out.push_str(&self.stmt(st)?);
+        }
+        out.push_str(&format!("        return {};\n    }}\n", ty_default(&ft.ret)));
+        self.in_fn = false;
+        Ok(out)
+    }
+    fn stmt(&mut self, st: &Stmt) -> Result<String, String> {
+        let pad = self.pad();
+        let mut out = String::new();
+        match st {
+            Stmt::Let { name, expr, .. } => {
+                let e = self.expr(expr)?;
+                if self.in_fn {
+                    out.push_str(&format!("{}l_{} = {};\n", pad, mangle(name), e));
+                } else {
+                    out.push_str(&format!("{}self.g_{} = {};\n", pad, mangle(name), e));
+                }
+            }
+            Stmt::Set { name, expr, .. } => {
+                let target = self.var_ref(name)?;
+                if let Some(elem) = append_self_arg(name, expr) {
+                    let tmp = self.next_temp();
+                    out.push_str(&format!("{}let {} = {};\n", pad, tmp, self.expr(elem)?));
+                    out.push_str(&format!("{}l_append_self(&mut {}, {});\n", pad, target, tmp));
+                    return Ok(out);
+                }
+                if let Some(terms) = add_chain_terms(name, expr) {
+                    let mut tmps = Vec::new();
+                    for term in terms {
+                        let tmp = self.next_temp();
+                        out.push_str(&format!("{}let {} = {};\n", pad, tmp, self.expr(term)?));
+                        tmps.push(tmp);
+                    }
+                    for t in tmps {
+                        out.push_str(&format!("{}l_add_self(&mut {}, {});\n", pad, target, t));
+                    }
+                    return Ok(out);
+                }
+                out.push_str(&format!("{}{} = {};\n", pad, target, self.expr(expr)?));
+            }
+            Stmt::Print { expr, .. } => {
+                let label = render_expr(expr);
+                out.push_str(&format!(
+                    "{}println!(\"{{}} = {{}}\", {}, l_disp_string(&{}));\n",
+                    pad,
+                    rust_str_escape(&label),
+                    self.expr(expr)?
+                ));
+            }
+            Stmt::Assert { cond, .. } => {
+                out.push_str(&format!(
+                    "{}if !({}) {{ return Err(\"assertion failed\".to_string()); }}\n",
+                    pad,
+                    self.bool_expr(cond)?
+                ));
+            }
+            Stmt::If { cond, then_body, else_body, .. } => {
+                out.push_str(&format!("{}if {} {{\n", pad, self.bool_expr(cond)?));
+                self.indent += 1;
+                for s in then_body {
+                    out.push_str(&self.stmt(s)?);
+                }
+                self.indent -= 1;
+                if !else_body.is_empty() {
+                    out.push_str(&format!("{}}} else {{\n", pad));
+                    self.indent += 1;
+                    for s in else_body {
+                        out.push_str(&self.stmt(s)?);
+                    }
+                    self.indent -= 1;
+                }
+                out.push_str(&format!("{}}}\n", pad));
+            }
+            Stmt::While { cond, body, .. } => {
+                out.push_str(&format!("{}while {} {{\n", pad, self.bool_expr(cond)?));
+                self.indent += 1;
+                for s in body {
+                    out.push_str(&self.stmt(s)?);
+                }
+                self.indent -= 1;
+                out.push_str(&format!("{}}}\n", pad));
+            }
+            Stmt::Break { .. } => out.push_str(&format!("{}break;\n", pad)),
+            Stmt::Continue { .. } => out.push_str(&format!("{}continue;\n", pad)),
+            Stmt::Return { expr, .. } => {
+                out.push_str(&format!("{}return {};\n", pad, self.expr(expr)?));
+            }
+            _ => return Err("unsupported stmt".to_string()),
+        }
+        Ok(out)
+    }
+    fn next_temp(&mut self) -> String {
+        self.temp_id += 1;
+        format!("__t{}", self.temp_id)
+    }
+    fn expr(&mut self, e: &Expr) -> Result<String, String> {
+        match e {
+            Expr::Number(f, line) => {
+                if !f.is_integer() {
+                    return Err(format!("native backend: non-integer at line {line}"));
+                }
+                let n: i128 = f
+                    .display_exact()
+                    .parse()
+                    .map_err(|_| format!("native backend: integer out of range at line {line}"))?;
+                Ok(format!("{n}i128"))
+            }
+            Expr::String(s, _) => Ok(self.lit(s)),
+            Expr::Array(items, _) => {
+                if items.is_empty() {
+                    let ty = self
+                        .node_ty
+                        .get(&(e as *const Expr as usize))
+                        .cloned()
+                        .ok_or("no node ty")?;
+                    if let Ty::Arr(el) = ty {
+                        return Ok(format!("arr_new::<{}>()", ty_str(&el)));
+                    }
+                    return Err("empty array type".to_string());
+                }
+                let mut parts = Vec::new();
+                for it in items {
+                    parts.push(self.expr(it)?);
+                }
+                Ok(format!("Rc::new(vec![{}])", parts.join(", ")))
+            }
+            Expr::Var(name, _) => {
+                let r = self.var_ref(name)?;
+                Ok(format!("{}.clone()", r))
+            }
+            Expr::Neg(inner, _) => Ok(format!("l_neg({})", self.expr(inner)?)),
+            Expr::Binary { op, left, right, .. } => {
+                let l = self.expr(left)?;
+                let r = self.expr(right)?;
+                let f = match op {
+                    BinOp::Add => "l_add",
+                    BinOp::Sub => "l_sub",
+                    BinOp::Mul => "l_mul",
+                    BinOp::Div => "l_div",
+                    BinOp::Mod => "l_mod",
+                    BinOp::Pow => "l_pow",
+                };
+                Ok(format!("{f}({l}, {r})"))
+            }
+            Expr::Index { target, index, .. } => {
+                let target_ty = self
+                    .node_ty
+                    .get(&(target.as_ref() as *const Expr as usize))
+                    .cloned()
+                    .unwrap_or(Ty::Nil);
+                if let Ty::Tuple(_) = target_ty {
+                    if let Expr::Number(f, _) = index.as_ref() {
+                        let k = f.display_exact().parse::<usize>().map_err(|_| "tuple index")?;
+                        return Ok(format!("({}).{}.clone()", self.expr(target)?, k));
+                    }
+                    return Err("tuple index nonconst".to_string());
+                }
+                Ok(format!(
+                    "l_index(&({}), {})",
+                    self.expr(target)?,
+                    self.expr(index)?
+                ))
+            }
+            Expr::Call { name, args, line } => {
+                if self.funcs.contains_key(name) {
+                    let mut block = String::from("{ ");
+                    let mut names = Vec::new();
+                    for (i, a) in args.iter().enumerate() {
+                        let tmp = format!("__a{i}");
+                        block.push_str(&format!("let {tmp} = {}; ", self.expr(a)?));
+                        names.push(tmp);
+                    }
+                    block.push_str(&format!("self.f_{}({}) }}", mangle(name), names.join(", ")));
+                    return Ok(block);
+                }
+                let mut parts = Vec::new();
+                for a in args {
+                    parts.push(self.expr(a)?);
+                }
+                let call = match name.as_str() {
+                    "len" => format!("l_len(&{})", parts[0]),
+                    "append" => format!("l_append(&{}, {})", parts[0], parts[1]),
+                    "slice" => format!("l_slice(&{}, {}, {})", parts[0], parts[1], parts[2]),
+                    "index_of" => format!("l_index_of(&{}, &{})", parts[0], parts[1]),
+                    "in_list" => format!("l_in_list(&{}, &{})", parts[0], parts[1]),
+                    "str" | "to_string" => format!("l_str(&{})", parts[0]),
+                    "ord" => format!("l_ord(&{})", parts[0]),
+                    "chr" => format!("l_chr({})", parts[0]),
+                    "scan_span" => format!("l_scan_span(&{}, {}, &{})", parts[0], parts[1], parts[2]),
+                    "scan_until" => format!("l_scan_until(&{}, {}, &{})", parts[0], parts[1], parts[2]),
+                    "char_class" => format!("l_char_class(&{})", parts[0]),
+                    "char_class_at" => format!("l_char_class_at(&{}, {})", parts[0], parts[1]),
+                    "env" => format!("l_env(&{})", parts[0]),
+                    "read_file" => format!("l_read_file(&{})", parts[0]),
+                    "write_file" => format!("l_write_file(&{}, &{})", parts[0], parts[1]),
+                    "file_exists" => format!("l_file_exists(&{})", parts[0]),
+                    "join_str" => format!("l_join_str(&{}, &{})", parts[0], parts[1]),
+                    "split_str" => format!("l_split_str(&{}, &{})", parts[0], parts[1]),
+                    "hash_str" => format!("l_hash_str(&{})", parts[0]),
+                    "cache_get" => format!("l_cache_get(&{})", parts[0]),
+                    "cache_put" => format!("l_cache_put(&{}, &{})", parts[0], parts[1]),
+                    "tokenize_all" => format!("l_tokenize_all(&{})", parts[0]),
+                    "next_token" => format!("l_next_token(&{}, {})", parts[0], parts[1]),
+                    "brace_pairs" => format!("l_brace_pairs(&{})", parts[0]),
+                    "fn_span_key" => format!("l_fn_span_key(&{}, {}, {}, &{})", parts[0], parts[1], parts[2], parts[3]),
+                    "cache_get_many" => format!("l_cache_get_many(&{})", parts[0]),
+                    "fn_cache_blocks" => format!("l_fn_cache_blocks(&{}, &{}, &{}, &{}, &{})", parts[0], parts[1], parts[2], parts[3], parts[4]),
+                    "fn_cache_save" => format!("l_fn_cache_save(&{}, &{}, &{}, {}, {}, &{})", parts[0], parts[1], parts[2], parts[3], parts[4], parts[5]),
+                    other => return Err(format!("native backend: unsupported builtin {other} at line {line}")),
+                };
+                Ok(call)
+            }
+            other => Err(format!("typedgen unsupported expr: {:?}", std::mem::discriminant(other))),
+        }
+    }
+    fn bool_expr(&mut self, b: &BoolExpr) -> Result<String, String> {
+        match b {
+            BoolExpr::Compare { left, op, right, .. } => {
+                let l = self.expr(left)?;
+                let r = self.expr(right)?;
+                let f = match op {
+                    CmpOp::Eq => "l_eq",
+                    CmpOp::Ne => "l_ne",
+                    CmpOp::Lt => "l_lt",
+                    CmpOp::Le => "l_le",
+                    CmpOp::Gt => "l_gt",
+                    CmpOp::Ge => "l_ge",
+                };
+                Ok(format!("{f}(&({l}), &({r}))"))
+            }
+            BoolExpr::Truthy { expr, .. } => Ok(format!("l_truthy(&({}))", self.expr(expr)?)),
+            BoolExpr::Not(inner, _) => Ok(format!("!({})", self.bool_expr(inner)?)),
+            BoolExpr::And(a, b, _) => Ok(format!("if {} {{ {} }} else {{ false }}", self.bool_expr(a)?, self.bool_expr(b)?)),
+            BoolExpr::Or(a, b, _) => Ok(format!("if {} {{ true }} else {{ {} }}", self.bool_expr(a)?, self.bool_expr(b)?)),
+        }
+    }
+}
+
+fn append_self_arg<'a>(name: &str, expr: &'a Expr) -> Option<&'a Expr> {
+    if let Expr::Call { name: cname, args, .. } = expr {
+        if cname == "append" && args.len() == 2 {
+            if let Expr::Var(v, _) = &args[0] {
+                if v == name {
+                    return Some(&args[1]);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn add_chain_terms<'a>(name: &str, expr: &'a Expr) -> Option<Vec<&'a Expr>> {
+    let mut terms: Vec<&Expr> = Vec::new();
+    let mut cur = expr;
+    loop {
+        match cur {
+            Expr::Binary { op: BinOp::Add, left, right, .. } => {
+                terms.push(right.as_ref());
+                cur = left.as_ref();
+            }
+            Expr::Var(v, _) if v == name => {
+                if terms.is_empty() || terms.iter().any(|t| mentions_var(t, name)) {
+                    return None;
+                }
+                terms.reverse();
+                return Some(terms);
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn mentions_var(e: &Expr, name: &str) -> bool {
+    match e {
+        Expr::Var(v, _) => v == name,
+        Expr::Binary { left, right, .. } => mentions_var(left, name) || mentions_var(right, name),
+        Expr::Neg(inner, _) => mentions_var(inner, name),
+        Expr::Index { target, index, .. } => mentions_var(target, name) || mentions_var(index, name),
+        Expr::Call { args, .. } => args.iter().any(|a| mentions_var(a, name)),
+        Expr::Array(items, _) => items.iter().any(|a| mentions_var(a, name)),
+        _ => false,
+    }
+}
+
+fn rust_str_escape(s: &str) -> String {
+    let mut out = String::from("\"");
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+const PRELUDE: &str = r#"#![allow(unused, non_snake_case, non_fmt_panics)]
+use std::rc::Rc;
+use std::cell::RefCell;
+use std::cmp::Ordering;
+
+#[derive(Clone)]
+pub struct Sd {
+    text: String,
+    ascii: bool,
+    offs: RefCell<Option<Vec<u32>>>,
+}
+type LS = Rc<Sd>;
+
+thread_local! {
+    static LITS: RefCell<Vec<LS>> = RefCell::new(Vec::new());
+}
+fn lits_push(t: &str) {
+    LITS.with(|l| l.borrow_mut().push(Rc::new(Sd::new(t.to_string()))));
+}
+fn vlit(i: usize) -> LS {
+    LITS.with(|l| l.borrow()[i].clone())
+}
+
+fn ls_new() -> LS { Rc::new(Sd::new(String::new())) }
+fn ls_of(t: String) -> LS { Rc::new(Sd::new(t)) }
+fn l_str_of(s: &str) -> LS { Rc::new(Sd::new(s.to_string())) }
+
+impl Sd {
+    fn new(t: String) -> Self {
+        let a = t.is_ascii();
+        Sd { text: t, ascii: a, offs: RefCell::new(None) }
+    }
+    fn clen(&self) -> usize {
+        if self.ascii { self.text.len() } else { self.ensure_offs(); self.offs.borrow().as_ref().unwrap().len() - 1 }
+    }
+    fn ensure_offs(&self) {
+        if self.offs.borrow().is_none() {
+            let mut v: Vec<u32> = self.text.char_indices().map(|(b, _)| b as u32).collect();
+            v.push(self.text.len() as u32);
+            *self.offs.borrow_mut() = Some(v);
+        }
+    }
+    fn char_at(&self, idx: usize) -> Option<char> {
+        if self.ascii { self.text.as_bytes().get(idx).map(|b| *b as char) }
+        else { self.ensure_offs(); let offs = self.offs.borrow(); let offs = offs.as_ref().unwrap(); let tot = offs.len() - 1; if idx >= tot { None } else { self.text[offs[idx] as usize..offs[idx+1] as usize].chars().next() } }
+    }
+    fn slice_chars(&self, start: usize, end: usize) -> String {
+        if self.ascii { self.text[start..end].to_string() }
+        else { self.ensure_offs(); let offs = self.offs.borrow(); let offs = offs.as_ref().unwrap(); let tot = offs.len() - 1; let s = start.min(tot); let e = end.min(tot); self.text[offs[s] as usize..offs[e] as usize].to_string() }
+    }
+    fn scan_str(&self, start: usize, set: &str, want_in: bool) -> usize {
+        if self.ascii && set.is_ascii() {
+            let bytes = self.text.as_bytes();
+            let mut mask = [false; 256];
+            for b in set.bytes() { mask[b as usize] = true; }
+            let mut j = start.min(bytes.len());
+            while j < bytes.len() && mask[bytes[j] as usize] == want_in { j += 1; }
+            return j;
+        }
+        self.ensure_offs();
+        let offs = self.offs.borrow();
+        let offs = offs.as_ref().unwrap();
+        let total = offs.len() - 1;
+        let ascii_set = set.is_ascii();
+        let mut mask = [false; 256];
+        if ascii_set { for b in set.bytes() { mask[b as usize] = true; } }
+        let setc: Vec<char> = if ascii_set { Vec::new() } else { set.chars().collect() };
+        let mut j = start.min(total);
+        while j < total {
+            let ch = self.text[offs[j] as usize..offs[j + 1] as usize].chars().next().unwrap();
+            let in_set = if ascii_set { let o = ch as u32; o < 256 && mask[o as usize] } else { setc.contains(&ch) };
+            if in_set == want_in { j += 1; } else { break; }
+        }
+        j
+    }
+}
+
+fn cc_of(c: char) -> i128 {
+    let o = c as u32;
+    if o == 32 || o == 9 || o == 10 || o == 13 || o == 59 { 0 }
+    else if (97..=122).contains(&o) || (65..=90).contains(&o) || o == 95 { 1 }
+    else if (48..=57).contains(&o) { 2 }
+    else if o == 34 { 3 }
+    else if o == 47 { 4 }
+    else if o == 35 { 5 }
+    else { 6 }
+}
+
+trait LAdd: Sized { fn l_add(self, r: Self) -> Self; }
+impl LAdd for i128 { fn l_add(self, r: i128) -> i128 { self + r } }
+impl LAdd for LS {
+    fn l_add(self, r: LS) -> LS {
+        let mut t = String::with_capacity(self.text.len() + r.text.len());
+        t.push_str(&self.text); t.push_str(&r.text);
+        ls_of(t)
+    }
+}
+impl<T: Clone> LAdd for Rc<Vec<T>> {
+    fn l_add(self, r: Rc<Vec<T>>) -> Rc<Vec<T>> {
+        let mut v = (*self).clone();
+        v.extend(r.iter().cloned());
+        Rc::new(v)
+    }
+}
+fn l_add<T: LAdd>(a: T, b: T) -> T { a.l_add(b) }
+trait LAddSelf { fn l_add_self(&mut self, r: Self); }
+impl LAddSelf for i128 { fn l_add_self(&mut self, r: i128) { *self += r; } }
+impl LAddSelf for LS {
+    fn l_add_self(&mut self, r: LS) { Rc::make_mut(self).text.push_str(&r.text); }
+}
+impl<T: Clone> LAddSelf for Rc<Vec<T>> {
+    fn l_add_self(&mut self, r: Rc<Vec<T>>) { Rc::make_mut(self).extend(r.iter().cloned()); }
+}
+fn l_add_self<T: LAddSelf>(a: &mut T, b: T) { a.l_add_self(b); }
+
+fn l_sub(a: i128, b: i128) -> i128 { a - b }
+fn l_mul(a: i128, b: i128) -> i128 { a * b }
+fn l_div(a: i128, b: i128) -> i128 { a / b }
+fn l_mod(a: i128, b: i128) -> i128 { a % b }
+fn l_pow(a: i128, b: i128) -> i128 { a.pow(b as u32) }
+fn l_neg(a: i128) -> i128 { -a }
+
+trait LLen { fn l_len(&self) -> i128; }
+impl LLen for LS { fn l_len(&self) -> i128 { self.clen() as i128 } }
+impl<T> LLen for Rc<Vec<T>> { fn l_len(&self) -> i128 { self.len() as i128 } }
+fn l_len<T: LLen>(a: &T) -> i128 { a.l_len() }
+
+trait LIndex { type Out; fn l_idx(&self, i: i128) -> Self::Out; }
+impl LIndex for LS {
+    type Out = LS;
+    fn l_idx(&self, i: i128) -> LS {
+        let i = i as usize;
+        if self.ascii {
+            let b = *self.text.as_bytes().get(i).unwrap_or_else(|| panic!("string index out of bounds"));
+            l_str_of(&(b as char).to_string())
+        } else { l_str_of(&self.char_at(i).unwrap_or_else(|| panic!("string index out of bounds")).to_string()) }
+    }
+}
+impl<T: Clone> LIndex for Rc<Vec<T>> {
+    type Out = T;
+    fn l_idx(&self, i: i128) -> T { self[i as usize].clone() }
+}
+fn l_index<T: LIndex>(a: &T, i: i128) -> T::Out { a.l_idx(i) }
+
+trait LSlice { fn l_slice(&self, s: i128, e: i128) -> Self; }
+impl LSlice for LS {
+    fn l_slice(&self, s: i128, e: i128) -> LS {
+        let s = s as usize; let e = e as usize;
+        if e > self.clen() { panic!("slice out of bounds"); }
+        if self.ascii && e <= self.text.len() { l_str_of(&self.text[s..e]) }
+        else { l_str_of(&self.slice_chars(s, e)) }
+    }
+}
+impl<T: Clone> LSlice for Rc<Vec<T>> {
+    fn l_slice(&self, s: i128, e: i128) -> Rc<Vec<T>> { Rc::new(self[s as usize..e as usize].to_vec()) }
+}
+fn l_slice<T: LSlice>(a: &T, s: i128, e: i128) -> T { a.l_slice(s, e) }
+
+trait LAppend<E> { fn l_append(&self, e: E) -> Self; }
+impl<T: Clone> LAppend<T> for Rc<Vec<T>> {
+    fn l_append(&self, e: T) -> Rc<Vec<T>> { let mut v = (**self).clone(); v.push(e); Rc::new(v) }
+}
+fn l_append<T: LAppend<E>, E>(a: &T, e: E) -> T { a.l_append(e) }
+fn l_append_self<T: Clone>(a: &mut Rc<Vec<T>>, e: T) { Rc::make_mut(a).push(e); }
+
+trait LEq { fn l_eq(&self, o: &Self) -> bool; }
+impl LEq for i128 { fn l_eq(&self, o: &i128) -> bool { self == o } }
+impl LEq for LS { fn l_eq(&self, o: &LS) -> bool { self.text == o.text } }
+impl<T: LEq> LEq for Rc<Vec<T>> {
+    fn l_eq(&self, o: &Rc<Vec<T>>) -> bool { self.len() == o.len() && self.iter().zip(o.iter()).all(|(a, b)| a.l_eq(b)) }
+}
+fn l_eq<T: LEq>(a: &T, b: &T) -> bool { a.l_eq(b) }
+fn l_ne<T: LEq>(a: &T, b: &T) -> bool { !a.l_eq(b) }
+
+trait LOrd { fn l_cmp(&self, o: &Self) -> Ordering; }
+impl LOrd for i128 { fn l_cmp(&self, o: &i128) -> Ordering { self.cmp(o) } }
+impl LOrd for LS { fn l_cmp(&self, o: &LS) -> Ordering { self.text.cmp(&o.text) } }
+fn l_lt<T: LOrd>(a: &T, b: &T) -> bool { a.l_cmp(b) == Ordering::Less }
+fn l_le<T: LOrd>(a: &T, b: &T) -> bool { a.l_cmp(b) != Ordering::Greater }
+fn l_gt<T: LOrd>(a: &T, b: &T) -> bool { a.l_cmp(b) == Ordering::Greater }
+fn l_ge<T: LOrd>(a: &T, b: &T) -> bool { a.l_cmp(b) != Ordering::Less }
+
+trait LTruthy { fn l_truthy(&self) -> bool; }
+impl LTruthy for i128 { fn l_truthy(&self) -> bool { *self != 0 } }
+impl LTruthy for LS { fn l_truthy(&self) -> bool { !self.text.is_empty() } }
+impl<T> LTruthy for Rc<Vec<T>> { fn l_truthy(&self) -> bool { !self.is_empty() } }
+fn l_truthy<T: LTruthy>(a: &T) -> bool { a.l_truthy() }
+
+trait LDisp { fn l_disp(&self) -> String; }
+impl LDisp for i128 { fn l_disp(&self) -> String { self.to_string() } }
+impl LDisp for LS { fn l_disp(&self) -> String { self.text.clone() } }
+impl<T> LDisp for Rc<Vec<T>> { fn l_disp(&self) -> String { "[array]".to_string() } }
+fn l_str<T: LDisp>(a: &T) -> LS { ls_of(a.l_disp()) }
+fn l_disp_string<T: LDisp>(a: &T) -> String { a.l_disp() }
+
+trait LIndexOf<X> { fn l_index_of(&self, x: &X) -> i128; }
+impl LIndexOf<LS> for LS { fn l_index_of(&self, x: &LS) -> i128 { self.text.find(&x.text).map(|b| self.text[..b].chars().count() as i128).unwrap_or(-1) } }
+impl<T: LEq> LIndexOf<T> for Rc<Vec<T>> {
+    fn l_index_of(&self, x: &T) -> i128 { self.iter().position(|v| v.l_eq(x)).map(|i| i as i128).unwrap_or(-1) }
+}
+fn l_index_of<T: LIndexOf<X>, X>(a: &T, x: &X) -> i128 { a.l_index_of(x) }
+
+trait LInList<X> { fn l_in_list(&self, x: &X) -> i128; }
+impl<T: LEq> LInList<T> for Rc<Vec<T>> {
+    fn l_in_list(&self, x: &T) -> i128 { if self.iter().any(|v| v.l_eq(x)) { 1 } else { 0 } }
+}
+fn l_in_list<T: LInList<X>, X>(a: &T, x: &X) -> i128 { a.l_in_list(x) }
+
+fn arr_new<T>() -> Rc<Vec<T>> { Rc::new(Vec::new()) }
+
+fn l_ord(s: &LS) -> i128 { s.text.chars().next().map(|c| c as i128).unwrap_or(0) }
+fn l_chr(n: i128) -> LS { ls_of(char::from_u32(n as u32).unwrap_or('?').to_string()) }
+fn l_char_class(s: &LS) -> i128 { s.text.chars().next().map(cc_of).unwrap_or(0) }
+fn l_char_class_at(s: &LS, i: i128) -> i128 { s.char_at(i as usize).map(cc_of).unwrap_or(0) }
+fn l_scan_span(s: &LS, start: i128, set: &LS) -> i128 { s.scan_str(start as usize, &set.text, true) as i128 }
+fn l_scan_until(s: &LS, start: i128, set: &LS) -> i128 { s.scan_str(start as usize, &set.text, false) as i128 }
+fn l_env(name: &LS) -> LS { l_str_of(&std::env::var(&name.text).unwrap_or_default()) }
+fn l_read_file(p: &LS) -> LS { l_str_of(&std::fs::read_to_string(&p.text).unwrap_or_default()) }
+fn l_file_exists(p: &LS) -> i128 { if std::path::Path::new(&p.text).exists() { 1 } else { 0 } }
+fn l_write_file(p: &LS, c: &LS) -> i128 { if std::fs::write(&p.text, &c.text).is_ok() { c.text.len() as i128 } else { -1 } }
+fn l_join_str(arr: &Rc<Vec<LS>>, sep: &LS) -> LS {
+    let mut out = String::new();
+    for (i, v) in arr.iter().enumerate() {
+        if i > 0 { out.push_str(&sep.text); }
+        out.push_str(&v.text);
+    }
+    ls_of(out)
+}
+fn l_split_str(s: &LS, sep: &LS) -> Rc<Vec<LS>> {
+    if sep.text.is_empty() { return Rc::new(vec![ls_of(s.text.clone())]); }
+    Rc::new(s.text.split(&sep.text).map(|p| ls_of(p.to_string())).collect())
+}
+fn fnv_hex_str(text: &str) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in text.as_bytes() { h ^= *b as u64; h = h.wrapping_mul(0x100000001b3); }
+    let mut h2: u64 = 0x84222325cbf29ce4;
+    for b in text.as_bytes().iter().rev() { h2 ^= *b as u64; h2 = h2.wrapping_mul(0x100000001b3); }
+    format!("{h:016x}{h2:016x}")
+}
+fn l_hash_str(s: &LS) -> LS { l_str_of(&fnv_hex_str(&s.text)) }
+fn l_cache_get(s: &LS) -> LS {
+    if std::env::var("LUCK_CACHE").unwrap_or_default() != "1" { return ls_new(); }
+    let path = format!("lucky/hull_v1_{}.lasm", fnv_hex_str(&s.text));
+    l_str_of(&std::fs::read_to_string(&path).unwrap_or_default())
+}
+fn l_cache_put(k: &LS, body: &LS) -> i128 {
+    if std::env::var("LUCK_CACHE").unwrap_or_default() != "1" { return 0; }
+    let _ = std::fs::create_dir_all("lucky");
+    let path = format!("lucky/hull_v1_{}.lasm", fnv_hex_str(&k.text));
+    if std::fs::write(&path, &body.text).is_ok() { 1 } else { 0 }
+}
+fn lex_next_typed(sv: &Sd, start: usize) -> (usize, String, i128) {
+    let n = sv.clen();
+    let mut i = start.min(n);
+    loop {
+        if i >= n { return (n, String::new(), 23); }
+        let cl = sv.char_at(i).map(cc_of).unwrap_or(0);
+        if cl == 0 { i = sv.scan_str(i, " \t\n\r;", true); }
+        else if cl == 5 { i = sv.scan_str(i, "\n", false); }
+        else if cl == 4 {
+            if i + 1 < n && sv.char_at(i + 1).map(cc_of) == Some(4) { i = sv.scan_str(i, "\n", false); }
+            else { return (i + 1, "/".to_string(), 12); }
+        } else { break; }
+    }
+    let cl = sv.char_at(i).map(cc_of).unwrap_or(6);
+    if cl == 1 {
+        let j = sv.scan_str(i, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_", true);
+        return (j, sv.slice_chars(i, j), 0);
+    }
+    if cl == 2 {
+        let j = sv.scan_str(i, "0123456789", true);
+        return (j, sv.slice_chars(i, j), 1);
+    }
+    if cl == 3 {
+        let mut t = String::from("\"");
+        let mut j = i + 1;
+        while j < n {
+            let k = sv.scan_str(j, "\"\\", false);
+            t.push_str(&sv.slice_chars(j, k));
+            if k >= n { j = k; break; }
+            if sv.char_at(k) == Some('\\') && k + 1 < n { t.push_str(&sv.slice_chars(k, k + 2)); j = k + 2; }
+            else { j = k; break; }
+        }
+        t.push('"');
+        return (j + 1, t, 2);
+    }
+    let c1 = sv.char_at(i).map(|c| c.to_string()).unwrap_or_default();
+    if i + 1 < n {
+        let c2 = sv.char_at(i + 1).map(|c| c.to_string()).unwrap_or_default();
+        let two = format!("{c1}{c2}");
+        let two_kind = match two.as_str() { "==" => Some(3), "!=" => Some(4), "<=" => Some(6), ">=" => Some(8), _ => None };
+        if let Some(kd) = two_kind { return (i + 2, two, kd); }
+    }
+    let kd = match c1.as_str() {
+        "<" => 5, ">" => 7, "+" => 9, "-" => 10, "*" => 11, "/" => 12, "%" => 13,
+        "(" => 14, ")" => 15, "[" => 16, "]" => 17, "{" => 18, "}" => 19,
+        "," => 20, "." => 21, "=" => 22, _ => 23,
+    };
+    (i + 1, c1, kd)
+}
+fn l_next_token(s: &LS, start: i128) -> (i128, LS, i128) {
+    let (n, t, k) = lex_next_typed(s, start as usize);
+    (n as i128, ls_of(t), k)
+}
+fn l_tokenize_all(s: &LS) -> (Rc<Vec<LS>>, Rc<Vec<i128>>, Rc<Vec<i128>>) {
+    let n = s.clen();
+    let mut toks: Vec<LS> = Vec::new();
+    let mut kinds: Vec<i128> = Vec::new();
+    let mut ends: Vec<i128> = Vec::new();
+    let mut stack: Vec<usize> = Vec::new();
+    let mut i = 0usize;
+    while i < n {
+        let (next, tok, kd) = lex_next_typed(s, i);
+        if next <= i { break; }
+        i = next;
+        if !tok.is_empty() {
+            let idx = toks.len();
+            if tok == "{" { stack.push(idx); }
+            else if tok == "}" { if let Some(o) = stack.pop() { ends[o] = idx as i128; } }
+            ends.push(-1);
+            toks.push(ls_of(tok));
+            kinds.push(kd);
+        }
+    }
+    (Rc::new(toks), Rc::new(kinds), Rc::new(ends))
+}
+fn l_brace_pairs(toks: &Rc<Vec<LS>>) -> Rc<Vec<i128>> {
+    let mut ends: Vec<i128> = vec![-1; toks.len()];
+    let mut stack: Vec<usize> = Vec::new();
+    for (i, t) in toks.iter().enumerate() {
+        if t.text == "{" { stack.push(i); }
+        else if t.text == "}" { if let Some(o) = stack.pop() { ends[o] = i as i128; } }
+    }
+    Rc::new(ends)
+}
+fn fn_key_for_typed(toks: &[LS], start: usize, end: usize, sig: &str) -> String {
+    let mut buf = String::new();
+    buf.push_str(sig);
+    buf.push('\u{1f}');
+    let e = end.min(toks.len());
+    let s0 = start.min(e);
+    for idx in s0..e { buf.push_str(&toks[idx].text); buf.push('\u{1e}'); }
+    format!("fnv1:{}", fnv_hex_str(&buf))
+}
+fn l_fn_span_key(toks: &Rc<Vec<LS>>, start: i128, end: i128, extra: &LS) -> LS {
+    l_str_of(&fn_key_for_typed(toks, start as usize, end as usize, &extra.text))
+}
+fn l_cache_get_many(keys: &Rc<Vec<LS>>) -> Rc<Vec<LS>> {
+    let enabled = std::env::var("LUCK_CACHE").unwrap_or_default() == "1";
+    Rc::new(keys.iter().map(|k| {
+        if !enabled { ls_new() } else {
+            let path = format!("lucky/hull_v1_{}.lasm", fnv_hex_str(&k.text));
+            l_str_of(&std::fs::read_to_string(&path).unwrap_or_default())
+        }
+    }).collect())
+}
+fn l_fn_cache_blocks(toks: &Rc<Vec<LS>>, names: &Rc<Vec<LS>>, params: &Rc<Vec<Rc<Vec<LS>>>>, starts: &Rc<Vec<i128>>, ends: &Rc<Vec<i128>>) -> Rc<Vec<LS>> {
+    let n = names.len();
+    let enabled = std::env::var("LUCK_CACHE").unwrap_or_default() == "1";
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        if !enabled { out.push(ls_new()); continue; }
+        let mut sig = String::from("FUNC ");
+        sig.push_str(&names[i].text);
+        if let Some(ps) = params.get(i) { for p in ps.iter() { sig.push(' '); sig.push_str(&p.text); } }
+        let st = starts.get(i).copied().unwrap_or(0) as usize;
+        let en = ends.get(i).copied().unwrap_or(0) as usize;
+        let key = fn_key_for_typed(toks, st, en, &sig);
+        let path = format!("lucky/hull_v1_{}.lasm", fnv_hex_str(&key));
+        out.push(l_str_of(&std::fs::read_to_string(&path).unwrap_or_default()));
+    }
+    Rc::new(out)
+}
+fn l_fn_cache_save(toks: &Rc<Vec<LS>>, name: &LS, params: &Rc<Vec<LS>>, start: i128, end: i128, block: &LS) -> i128 {
+    if std::env::var("LUCK_CACHE").unwrap_or_default() != "1" { return 0; }
+    let mut sig = String::from("FUNC ");
+    sig.push_str(&name.text);
+    for p in params.iter() { sig.push(' '); sig.push_str(&p.text); }
+    let key = fn_key_for_typed(toks, start as usize, end as usize, &sig);
+    let _ = std::fs::create_dir_all("lucky");
+    let path = format!("lucky/hull_v1_{}.lasm", fnv_hex_str(&key));
+    if std::fs::write(&path, &block.text).is_ok() { 1 } else { 0 }
+}
+"#;

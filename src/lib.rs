@@ -13,6 +13,7 @@ pub mod fraction;
 pub mod holo;
 pub mod hull;
 pub mod rustgen;
+pub mod typedgen;
 pub mod ops;
 pub mod pnp_math;
 pub mod sectors;

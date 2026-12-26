@@ -224,7 +224,18 @@ fn cmd_compile(args: &[String]) -> Result<i32, LangError> {
     let output = match target.as_str() {
         "plan" | "luck" | "gca" => render_program(&optimized),
         "asm" | "assembly" => render_asm(&compile_program(&optimized, &analysis)?),
-        "rust" => crate::rustgen::emit_rust(&optimized).map_err(LangError::new)?,
+        "rust" => {
+            let use_typed = std::env::var("LUCK_TYPED").unwrap_or_default() == "1";
+            match if use_typed { crate::typedgen::emit_rust_typed(&optimized) } else { Err("disabled".to_string()) } {
+                Ok(src) => src,
+                Err(e) => {
+                    if std::env::var("LUCK_TYPED_DEBUG").unwrap_or_default() == "1" {
+                        eprintln!("typedgen fallback: {e}");
+                    }
+                    crate::rustgen::emit_rust(&optimized).map_err(LangError::new)?
+                }
+            }
+        }
         other => return Err(LangError::new(format!("unknown compile target {other:?}"))),
     };
     if let Some(path) = output_path {
