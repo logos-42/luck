@@ -39,6 +39,37 @@ fn lex(source: &str) -> Result<Vec<Token>, LangError> {
             }
             continue;
         }
+        // 行注释 `//` 与可嵌套块注释 `/* ... */`（`#` 仍保留为历史注释语法）。
+        if c == '/' && i + 1 < chars.len() && chars[i + 1] == '/' {
+            i += 2;
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if c == '/' && i + 1 < chars.len() && chars[i + 1] == '*' {
+            let start_line = line;
+            i += 2;
+            let mut depth = 1usize;
+            while i < chars.len() && depth > 0 {
+                if chars[i] == '\n' {
+                    line += 1;
+                    i += 1;
+                } else if chars[i] == '/' && i + 1 < chars.len() && chars[i + 1] == '*' {
+                    depth += 1;
+                    i += 2;
+                } else if chars[i] == '*' && i + 1 < chars.len() && chars[i + 1] == '/' {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            if depth > 0 {
+                return Err(LangError::at(start_line, "unterminated block comment"));
+            }
+            continue;
+        }
         if c == '\n' {
             tokens.push(Token { kind: TokKind::Newline, line });
             line += 1;
@@ -167,9 +198,15 @@ fn lex(source: &str) -> Result<Vec<Token>, LangError> {
             i += 1;
             continue;
         }
-        // 多字符运算符
+        // 多字符运算符（先匹配三字符，再匹配两字符）。
+        let three: String = chars[i..(i + 3).min(chars.len())].iter().collect();
+        if three == "**=" {
+            tokens.push(Token { kind: TokKind::Op(three), line });
+            i += 3;
+            continue;
+        }
         let two: String = chars[i..(i + 2).min(chars.len())].iter().collect();
-        if ["==", "!=", "<=", ">=", "&&", "||", "**"].contains(&two.as_str()) {
+        if ["==", "!=", "<=", ">=", "&&", "||", "**", "+=", "-=", "*=", "/=", "%="].contains(&two.as_str()) {
             tokens.push(Token { kind: TokKind::Op(two), line });
             i += 2;
             continue;
@@ -252,6 +289,16 @@ impl Parser {
         }
     }
 
+    /// 读取点分路径（如 `m.field`、`outer.inner.member`），用于语义引用。
+    fn expect_path(&mut self) -> Result<String, LangError> {
+        let mut parts = vec![self.expect_ident()?];
+        while self.is_dot() {
+            self.advance();
+            parts.push(self.expect_ident()?);
+        }
+        Ok(parts.join("."))
+    }
+
     fn expect_keyword(&mut self, word: &str) -> Result<Token, LangError> {
         if self.is_ident(word) {
             Ok(self.advance())
@@ -299,7 +346,7 @@ impl Parser {
         if matches!(self.cur().kind, TokKind::Newline) {
             self.advance();
             Ok(())
-        } else if matches!(self.cur().kind, TokKind::Eof) {
+        } else if matches!(self.cur().kind, TokKind::Eof) || self.is_punct('}') {
             Ok(())
         } else {
             Err(LangError::at(
@@ -341,6 +388,8 @@ impl Parser {
             _ => return Err(LangError::at(line, "expected statement keyword")),
         };
         match kw.as_str() {
+            "pub" => self.parse_public_decl(),
+            "use" => self.parse_use(),
             "field" => self.parse_field_decl(),
             "region" => self.parse_region_decl(),
             "snapshot" => self.parse_snapshot_decl(),
@@ -364,8 +413,148 @@ impl Parser {
             "fn" => self.parse_fn().map(Stmt::FnDef),
             "module" => self.parse_module(),
             "import" => self.parse_import(),
-            _ => Err(LangError::at(line, format!("unknown statement {kw:?}"))),
+            _ => {
+                if self.looks_like_assignment() {
+                    self.parse_assignment_stmt()
+                } else {
+                    Err(LangError::at(line, format!("unknown statement {kw:?}")))
+                }
+            }
         }
+    }
+
+    fn looks_like_assignment(&self) -> bool {
+        let toks = &self.tokens;
+        let mut p = self.pos;
+        if !matches!(toks.get(p).map(|t| &t.kind), Some(TokKind::Ident(_))) {
+            return false;
+        }
+        p += 1;
+        while matches!(toks.get(p).map(|t| &t.kind), Some(TokKind::Dot)) {
+            p += 1;
+            if !matches!(toks.get(p).map(|t| &t.kind), Some(TokKind::Ident(_))) {
+                return false;
+            }
+            p += 1;
+        }
+        matches!(
+            toks.get(p).map(|t| &t.kind),
+            Some(TokKind::Op(op))
+                if matches!(op.as_str(), "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "**=")
+        )
+    }
+
+    fn parse_public_decl(&mut self) -> Result<Stmt, LangError> {
+        let line = self.expect_keyword("pub")?.line;
+        let inner = self.parse_statement()?;
+        match &inner {
+            Stmt::FnDef(_)
+            | Stmt::Let { .. }
+            | Stmt::PhaseDecl { .. }
+            | Stmt::MuDecl { .. }
+            | Stmt::FieldDecl { .. }
+            | Stmt::RegionDecl { .. }
+            | Stmt::SnapshotDecl { .. }
+            | Stmt::Module { .. }
+            | Stmt::Use { .. } => Ok(Stmt::Export { inner: Box::new(inner), line }),
+            _ => Err(LangError::at(line, "pub may only modify a module-level declaration or use")),
+        }
+    }
+
+    fn parse_use(&mut self) -> Result<Stmt, LangError> {
+        let line = self.expect_keyword("use")?.line;
+        let mut items: Vec<UseItem> = Vec::new();
+        let mut prefix: Vec<String> = Vec::new();
+        self.parse_use_tree(&mut prefix, &mut items)?;
+        self.expect_stmt_end()?;
+        Ok(Stmt::Use { items, line })
+    }
+
+    /// 递归解析 Rust 风格的 use 树：支持嵌套分组、别名与末尾 `*` 通配。
+    fn parse_use_tree(
+        &mut self,
+        prefix: &mut Vec<String>,
+        items: &mut Vec<UseItem>,
+    ) -> Result<(), LangError> {
+        if self.is_op("*") {
+            if prefix.is_empty() {
+                return Err(LangError::at(self.cur().line, "wildcard use needs a module path"));
+            }
+            self.advance();
+            items.push(UseItem {
+                path: prefix.clone(),
+                alias: None,
+                glob: true,
+            });
+            return Ok(());
+        }
+        let seg = self.expect_ident()?;
+        prefix.push(seg);
+        if self.is_dot() {
+            self.advance();
+            if self.is_punct('{') {
+                self.advance();
+                if self.is_punct('}') {
+                    return Err(LangError::at(self.cur().line, "empty use group"));
+                }
+                loop {
+                    let mut branch = prefix.clone();
+                    self.parse_use_tree(&mut branch, items)?;
+                    if self.is_punct(',') {
+                        self.advance();
+                        if self.is_punct('}') {
+                            break;
+                        }
+                        continue;
+                    }
+                    break;
+                }
+                self.expect_punct('}')?;
+                return Ok(());
+            }
+            return self.parse_use_tree(prefix, items);
+        }
+        let alias = if self.is_ident("as") {
+            self.advance();
+            Some(self.expect_ident()?)
+        } else {
+            None
+        };
+        items.push(UseItem {
+            path: prefix.clone(),
+            alias,
+            glob: false,
+        });
+        Ok(())
+    }
+
+    fn parse_assignment_stmt(&mut self) -> Result<Stmt, LangError> {
+        let line = self.cur().line;
+        let name = self.expect_path()?;
+        let (op, _) = self.parse_assignment_op()?;
+        let rhs = self.parse_expr()?;
+        self.expect_stmt_end()?;
+        let expr = wrap_compound_assignment(&name, op, rhs, line);
+        Ok(Stmt::Set { name, expr, line })
+    }
+
+    fn parse_assignment_op(&mut self) -> Result<(Option<BinOp>, usize), LangError> {
+        let tok = self.advance();
+        let line = tok.line;
+        let op = match tok.kind {
+            TokKind::Op(s) => match s.as_str() {
+                "=" => None,
+                "+=" => Some(BinOp::Add),
+                "-=" => Some(BinOp::Sub),
+                "*=" => Some(BinOp::Mul),
+                "/=" => Some(BinOp::Div),
+                "%=" => Some(BinOp::Mod),
+                "**=" => Some(BinOp::Pow),
+                other => return Err(LangError::at(line, format!("expected assignment operator, got {other:?}"))),
+            },
+            other => return Err(LangError::at(line, format!("expected assignment operator, got {other:?}"))),
+        };
+        Ok((op, line))
     }
 
     fn parse_field_decl(&mut self) -> Result<Stmt, LangError> {
@@ -433,7 +622,7 @@ impl Parser {
         let line = self.expect_keyword("snapshot")?.line;
         let name = self.expect_ident()?;
         self.expect_op("=")?;
-        let source = self.expect_ident()?;
+        let source = self.expect_path()?;
         self.expect_stmt_end()?;
         Ok(Stmt::SnapshotDecl { name, source, line })
     }
@@ -473,7 +662,7 @@ impl Parser {
 
     fn parse_shift_phase(&mut self) -> Result<Stmt, LangError> {
         let line = self.expect_keyword("shift")?.line;
-        let name = self.expect_ident()?;
+        let name = self.expect_path()?;
         self.expect_keyword("by")?;
         let delta = self.parse_expr()?;
         self.expect_stmt_end()?;
@@ -493,26 +682,27 @@ impl Parser {
         let line = self.expect_keyword("set")?.line;
         if self.is_ident("field") {
             self.advance();
-            let name = self.expect_ident()?;
+            let name = self.expect_path()?;
             self.expect_op("=")?;
             let expr = self.parse_expr()?;
             self.expect_stmt_end()?;
             return Ok(Stmt::SetField { name, expr, line });
         }
-        let name = self.expect_ident()?;
-        self.expect_op("=")?;
-        let expr = self.parse_expr()?;
+        let name = self.expect_path()?;
+        let (op, _) = self.parse_assignment_op()?;
+        let rhs = self.parse_expr()?;
         self.expect_stmt_end()?;
+        let expr = wrap_compound_assignment(&name, op, rhs, line);
         Ok(Stmt::Set { name, expr, line })
     }
 
     fn parse_flatten(&mut self) -> Result<Stmt, LangError> {
         let line = self.expect_keyword("flatten")?.line;
-        let region = self.expect_ident()?;
+        let region = self.expect_path()?;
         let mut field_name = None;
         if self.is_ident("on") {
             self.advance();
-            field_name = Some(self.expect_ident()?);
+            field_name = Some(self.expect_path()?);
         }
         self.expect_stmt_end()?;
         Ok(Stmt::Flatten { region, field_name, line })
@@ -520,15 +710,15 @@ impl Parser {
 
     fn parse_update(&mut self) -> Result<Stmt, LangError> {
         let line = self.expect_keyword("update")?.line;
-        let mu = self.expect_ident()?;
+        let mu = self.expect_path()?;
         self.expect_keyword("using")?;
-        let region = self.expect_ident()?;
+        let region = self.expect_path()?;
         self.expect_keyword("from")?;
-        let snapshot = self.expect_ident()?;
+        let snapshot = self.expect_path()?;
         let mut field_name = None;
         if self.is_ident("on") {
             self.advance();
-            field_name = Some(self.expect_ident()?);
+            field_name = Some(self.expect_path()?);
         }
         self.expect_stmt_end()?;
         Ok(Stmt::UpdateMu { mu, region, snapshot, field_name, line })
@@ -545,7 +735,7 @@ impl Parser {
         let line = self.expect_keyword("assert")?.line;
         if self.is_ident("field") {
             self.advance();
-            let name = self.expect_ident()?;
+            let name = self.expect_path()?;
             let op_tok = self.advance();
             let op = match op_tok.kind {
                 TokKind::Op(s) if s == "==" || s == "!=" => s,
@@ -625,28 +815,30 @@ impl Parser {
         let line = self.expect_keyword("for")?.line;
         let var = self.expect_ident()?;
         self.expect_keyword("in")?;
-        let start = self.parse_expr()?;
+        let start_or_iterable = self.parse_expr()?;
         let inclusive = match self.cur().kind {
             TokKind::DotDot => {
                 self.advance();
-                false
+                Some(false)
             }
             TokKind::DotDotEq => {
                 self.advance();
-                true
+                Some(true)
             }
-            _ => {
-                return Err(LangError::at(
-                    self.cur().line,
-                    "expected '..' or '..=' in for range",
-                ));
-            }
+            _ => None,
         };
-        let end = self.parse_expr()?;
-        self.expect_punct('{')?;
-        let body = self.parse_block()?;
-        self.expect_stmt_end()?;
-        Ok(Stmt::For { var, start, end, inclusive, body, line })
+        if let Some(inclusive) = inclusive {
+            let end = self.parse_expr()?;
+            self.expect_punct('{')?;
+            let body = self.parse_block()?;
+            self.expect_stmt_end()?;
+            Ok(Stmt::For { var, start: start_or_iterable, end, inclusive, body, line })
+        } else {
+            self.expect_punct('{')?;
+            let body = self.parse_block()?;
+            self.expect_stmt_end()?;
+            Ok(Stmt::ForEach { var, iterable: start_or_iterable, body, line })
+        }
     }
 
     fn parse_break(&mut self) -> Result<Stmt, LangError> {
@@ -828,11 +1020,41 @@ impl Parser {
                     field,
                     line,
                 };
+            } else if self.is_punct('(') {
+                let line = self.cur().line;
+                let name = match expr_dotted_name(&expr) {
+                    Some(name) => name,
+                    None => {
+                        return Err(LangError::at(
+                            line,
+                            "only named functions can be called; method values are not supported",
+                        ));
+                    }
+                };
+                let args = self.parse_call_args()?;
+                expr = Expr::Call { name, args, line };
             } else {
                 break;
             }
         }
         Ok(expr)
+    }
+
+    fn parse_call_args(&mut self) -> Result<Vec<Expr>, LangError> {
+        self.expect_punct('(')?;
+        let mut args = Vec::new();
+        if !self.is_punct(')') {
+            loop {
+                args.push(self.parse_expr()?);
+                if self.is_punct(',') {
+                    self.advance();
+                    continue;
+                }
+                break;
+            }
+        }
+        self.expect_punct(')')?;
+        Ok(args)
     }
 
     fn parse_primary(&mut self) -> Result<Expr, LangError> {
@@ -876,38 +1098,38 @@ impl Parser {
                 self.advance();
                 match word.as_str() {
                     "field" => {
-                        let name = self.expect_ident()?;
+                        let name = self.expect_path()?;
                         Ok(Expr::Field(name, tok.line))
                     }
                     "energy" => {
-                        let region = self.expect_ident()?;
+                        let region = self.expect_path()?;
                         let mut field_name = None;
                         if self.is_ident("on") {
                             self.advance();
-                            field_name = Some(self.expect_ident()?);
+                            field_name = Some(self.expect_path()?);
                         }
                         Ok(Expr::Energy { region, field_name, line: tok.line })
                     }
                     "mu" => {
-                        let name = self.expect_ident()?;
+                        let name = self.expect_path()?;
                         Ok(Expr::Mu(name, tok.line))
                     }
                     "massfactor" => {
-                        let name = self.expect_ident()?;
+                        let name = self.expect_path()?;
                         Ok(Expr::MassFactor(name, tok.line))
                     }
                     "rci" => {
-                        let name = self.expect_ident()?;
+                        let name = self.expect_path()?;
                         Ok(Expr::Rci(name, tok.line))
                     }
                     "progress" => {
-                        let region = self.expect_ident()?;
+                        let region = self.expect_path()?;
                         self.expect_keyword("from")?;
-                        let source = self.expect_ident()?;
+                        let source = self.expect_path()?;
                         let mut field_name = None;
                         if self.is_ident("on") {
                             self.advance();
-                            field_name = Some(self.expect_ident()?);
+                            field_name = Some(self.expect_path()?);
                         }
                         Ok(Expr::Progress { region, source, field_name, line: tok.line })
                     }
@@ -920,51 +1142,7 @@ impl Parser {
                     "tau" => Ok(Expr::Number(Fraction::from_float(std::f64::consts::TAU), tok.line)),
                     "e" => Ok(Expr::Number(Fraction::from_float(std::f64::consts::E), tok.line)),
                     _ => {
-                        if self.is_punct('(') {
-                            self.advance();
-                            let mut args = Vec::new();
-                            if !self.is_punct(')') {
-                                loop {
-                                    args.push(self.parse_expr()?);
-                                    if self.is_punct(',') {
-                                        self.advance();
-                                        continue;
-                                    }
-                                    break;
-                                }
-                            }
-                            self.expect_punct(')')?;
-                            Ok(Expr::Call { name: word, args, line: tok.line })
-                        } else if self.is_dot() {
-                            self.advance();
-                            let member = self.expect_ident()?;
-                            if self.is_punct('(') {
-                                self.advance();
-                                let mut args = Vec::new();
-                                if !self.is_punct(')') {
-                                    loop {
-                                        args.push(self.parse_expr()?);
-                                        if self.is_punct(',') {
-                                            self.advance();
-                                            continue;
-                                        }
-                                        break;
-                                    }
-                                }
-                                self.expect_punct(')')?;
-                                Ok(Expr::Call {
-                                    name: format!("{word}.{member}"),
-                                    args,
-                                    line: tok.line,
-                                })
-                            } else {
-                                Ok(Expr::FieldAccess {
-                                    target: Box::new(Expr::Var(word, tok.line)),
-                                    field: member,
-                                    line: tok.line,
-                                })
-                            }
-                        } else if self.is_punct('{') && self.looks_like_struct_literal() {
+                        if self.is_punct('{') && self.looks_like_struct_literal() {
                             self.advance();
                             let mut fields = Vec::new();
                             if !self.is_punct('}') {
@@ -1085,6 +1263,28 @@ impl Parser {
         }
         let line = left.line();
         Ok(BoolExpr::Truthy { expr: left, line })
+    }
+}
+
+fn expr_dotted_name(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Var(name, _) => Some(name.clone()),
+        Expr::FieldAccess { target, field, .. } => {
+            Some(format!("{}.{}", expr_dotted_name(target)?, field))
+        }
+        _ => None,
+    }
+}
+
+fn wrap_compound_assignment(name: &str, op: Option<BinOp>, rhs: Expr, line: usize) -> Expr {
+    match op {
+        None => rhs,
+        Some(op) => Expr::Binary {
+            op,
+            left: Box::new(Expr::Var(name.to_string(), line)),
+            right: Box::new(rhs),
+            line,
+        },
     }
 }
 

@@ -900,7 +900,7 @@ fn modules_imports_and_formatter_roundtrip() {
 
     // 内联模块语法经格式化器往返后仍保持
     // 语义不变。
-    let inline = "module util {\n  let base = 2\n  fn twice(x) {\n    return x * 2\n  }\n  fn quad(x) {\n    return twice(twice(x)) + base\n  }\n}\nassert util.quad(3) == 14\nassert util.base == 2\nprint util.quad(2)\n";
+    let inline = "module util {\n  pub let base = 2\n  pub fn twice(x) {\n    return x * 2\n  }\n  pub fn quad(x) {\n    return twice(twice(x)) + base\n  }\n}\nassert util.quad(3) == 14\nassert util.base == 2\nprint util.quad(2)\n";
     let program = parse_source(inline).unwrap();
     let formatted = luck::ast::render_program(&program);
     let reparsed = parse_source(&formatted).unwrap();
@@ -1494,3 +1494,333 @@ fn assembly_parser_and_verifier_reject_malformed_programs() {
     assert!(parse_asm("FIELD flow 1 0\nREGION A 0 1\nFLATTEN A flow\nHALT\n").is_ok());
 }
 
+
+#[test]
+fn rust_style_modules_visibility_use_and_luck_fields() {
+    // 模块系统覆盖：嵌套模块、pub 可见性边界、use 分组/别名/嵌套分组/
+    // self/super/通配导入、pub use 重导出，以及 Luck 模块自有的字段、
+    // 区域、快照、mu 与相位。
+    let src = r#"
+module phys {
+  pub field flow = [1, 0, 0, 0]
+  pub region A = {0, 1}
+  pub snapshot ref = flow
+  pub mu m = 0
+  pub phase p = 0
+  pub let bias = 2
+  fn secret() { return 7 }
+
+  pub module ops {
+    pub fn double(x) { return x * 2 }
+    pub fn plus_bias(x) { return x + super.bias }
+    pub fn call_secret() { return super.secret() }
+    fn hidden() { return 99 }
+    pub module deep {
+      pub fn triple(x) { return x * 3 }
+      pub fn via_super(x) { return super.double(x) }
+    }
+  }
+
+  pub use ops.double as dbl
+  pub use ops.{plus_bias, deep.triple}
+  pub use self.bias as root_bias
+
+  pub fn apply() {
+    flatten A
+    update m using A from ref
+    shift p by 1/4
+  }
+
+  pub fn read_state() {
+    return mu m + p * 4 + energy A
+  }
+}
+
+module alt {
+  pub fn double(x) { return x * 10 }
+  pub let only = 5
+}
+
+use phys.{A as PHYS_A, ops.{deep.{via_super}, call_secret}, plus_bias, dbl, triple, root_bias}
+use alt.*
+use phys.self as ns
+
+assert dbl(4) == 8
+assert plus_bias(3) == 5
+assert triple(3) == 9
+assert via_super(5) == 10
+assert call_secret() == 7
+assert root_bias == 2
+assert double(2) == 20
+assert only == 5
+assert ns.ops.deep.triple(4) == 12
+assert crate.phys.ops.deep.triple(2) == 6
+assert crate.alt.only == 5
+
+// 模块内函数直接操作模块封装的场状态，默认字段绑定模块自己的 flow。
+let applied = ns.apply()
+assert applied == 0
+assert mu ns.m == 1
+assert ns.p == 1/4
+assert ns.read_state() == 2
+assert energy PHYS_A == 0
+assert field ns.flow == [1/2, 1/2, 0, 0]
+
+// 模块级变量可从外部经复合赋值修改，也可在函数内修改。
+fn add_bias(x) {
+  ns.bias += x
+  return ns.bias
+}
+assert add_bias(5) == 7
+ns.bias -= 2
+ns.bias *= 3
+assert ns.bias == 15
+set ns.bias /= 5
+assert ns.bias == 3
+assert root_bias == 3
+print dbl(5)
+print ns.bias
+"#;
+    let res = run(src);
+    assert_eq!(res.outputs, vec!["phys.ops.double(5) = 10", "phys.bias = 3"]);
+    let asm = compile_source(src, "asm").unwrap();
+    let parsed = parse_asm(&asm).unwrap();
+    verify_asm(&parsed).unwrap();
+    let via_asm = run_asm_source(&asm).unwrap();
+    assert_eq!(res.outputs, via_asm.outputs);
+    assert_eq!(res.fields, via_asm.fields);
+    assert_eq!(res.mus, via_asm.mus);
+    let opt = optimize_asm(&parsed);
+    verify_asm(&opt).unwrap();
+    let via_opt = run_asm(&opt).unwrap();
+    assert_eq!(result_outputs(&via_opt), res.outputs);
+
+    // 格式化器往返保持模块与 use 语法语义。
+    let program = parse_source(src).unwrap();
+    let formatted = luck::ast::render_program(&program);
+    let reparsed = parse_source(&formatted).unwrap();
+    assert_eq!(luck::ast::render_program(&reparsed), formatted);
+    let via_fmt = run(&formatted);
+    assert_eq!(res.outputs, via_fmt.outputs);
+    assert_eq!(res.fields, via_fmt.fields);
+    assert_eq!(res.mus, via_fmt.mus);
+}
+
+fn result_outputs(vm: &luck::asm::VmResult) -> Vec<String> {
+    vm.outputs.clone()
+}
+
+#[test]
+fn module_visibility_use_and_name_errors() {
+    // 隐私边界与名称冲突必须静态拒绝。
+    let errors = [
+        (
+            "module m {\n  fn f() { return 1 }\n}\nassert m.f() == 1\n",
+            "private",
+        ),
+        (
+            "module m {\n  module inner { pub fn f() { return 1 } }\n}\nassert m.inner.f() == 1\n",
+            "private",
+        ),
+        (
+            "module m {\n  pub module inner { fn f() { return 1 } }\n}\nassert m.inner.f() == 1\n",
+            "private",
+        ),
+        (
+            "module m {\n  field flow = [1, 0]\n  pub region A = {0, 1}\n}\nflatten m.A\n",
+            "private",
+        ),
+        (
+            "module m {\n  module inner { fn secret() { return 1 } }\n  pub use inner.secret\n}\n",
+            "private",
+        ),
+        (
+            "module m {\n  pub fn f() { return 1 }\n  use f as g\n  pub fn h() { return g() }\n}\nassert m.h() == 1\nassert m.g() == 1\n",
+            "private",
+        ),
+        (
+            "module m {\n  module inner { pub fn f() { return 1 } }\n}\nuse m.inner as i\nassert i.f() == 1\n",
+            "private",
+        ),
+        ("use missing_item\n", "cannot be resolved"),
+        (
+            "module m {\n  pub fn f() { return 1 }\n}\nuse m.f.*\n",
+            "must refer to a module",
+        ),
+        ("use super.x\n", "super"),
+        (
+            "module m {\n  pub fn f() { return 1 }\n  pub fn f() { return 2 }\n}\n",
+            "already defines",
+        ),
+        (
+            "use missing.{a, b}\n",
+            "cannot be resolved",
+        ),
+        ("let x = 1\nx += 2\n", ""),
+    ];
+    for (i, (src, needle)) in errors.iter().enumerate() {
+        if needle.is_empty() {
+            // 最后一个对照组必须成功。
+            assert!(run_source(src).is_ok(), "case {i}");
+            continue;
+        }
+        let err = run_source(src).unwrap_err().to_string();
+        assert!(err.contains(needle), "case {i}: expected {needle:?} in {err:?}");
+    }
+}
+
+#[test]
+fn comments_compound_assignments_and_for_each() {
+    let src = r#"
+// 行注释与可嵌套块注释均被支持。
+/* 外层注释 /* 内层注释 */ 仍在外层 */
+let marker = "// 不是注释 /* 也不是 */"
+assert marker == "// 不是注释 /* 也不是 */"
+
+let x = 2
+x += 3
+assert x == 5
+x -= 1
+assert x == 4
+x *= 6
+assert x == 24
+x /= 4
+assert x == 6
+x %= 4
+assert x == 2
+x **= 5
+assert x == 32
+set x += 8
+assert x == 40
+set x **= 2
+assert x == 1600
+
+// 函数可以更新全局变量（包括行内 `+=`）。
+let counter = 0
+fn bump(by) {
+  counter += by
+  return counter
+}
+assert bump(2) == 2
+assert bump(3) == 5
+assert counter == 5
+
+// 可迭代对象只求值一次；数组与字符串均可 for-in 遍历。
+let calls = 0
+fn make_items() {
+  calls += 1
+  return [10, 20, 30]
+}
+let total = 0
+for v in make_items() {
+  total += v
+}
+assert calls == 1
+assert total == 60
+
+let joined = ""
+for ch in "luck" {
+  joined += ch
+}
+assert joined == "luck"
+
+let picked = []
+for n in 1..=6 {
+  if n == 2 {
+    continue
+  }
+  if n == 6 {
+    break
+  }
+  picked = append(picked, n)
+}
+assert picked == [1, 3, 4, 5]
+
+let pairs = 0
+for a in [1, 2] {
+  for b in [3, 4, 5] {
+    pairs += 1
+  }
+}
+assert pairs == 6
+
+let outer = 9
+for outer in [1, 2, 3] {
+  if outer == 2 {
+    assert true
+  }
+}
+assert outer == 9
+print x
+print joined
+"#;
+    let res = run(src);
+    assert_eq!(res.outputs, vec!["x = 1600", "joined = luck"]);
+    let asm = compile_source(src, "asm").unwrap();
+    let parsed = parse_asm(&asm).unwrap();
+    verify_asm(&parsed).unwrap();
+    let via_asm = run_asm_source(&asm).unwrap();
+    assert_eq!(res.outputs, via_asm.outputs);
+    let opt = optimize_asm(&parsed);
+    verify_asm(&opt).unwrap();
+    assert_eq!(run_asm(&opt).unwrap().outputs, res.outputs);
+
+    // 注释词法与 for-in 经格式化后仍能解析并运行。
+    let program = parse_source(src).unwrap();
+    let formatted = luck::ast::render_program(&program);
+    let reparsed = parse_source(&formatted).unwrap();
+    assert_eq!(luck::ast::render_program(&reparsed), formatted);
+    assert_eq!(run(&formatted).outputs, res.outputs);
+    assert!(run_source("let x = 1 /* 未闭合").unwrap_err().to_string().contains("unterminated"));
+}
+
+#[test]
+fn compile_pipeline_report_and_speed_verification() {
+    // 结构化编译报告必须覆盖完整管线，并在宽松预算内完成多模块程序编译。
+    let module_count = 48usize;
+    let mut src = String::new();
+    for i in 0..module_count {
+        src.push_str(&format!(
+            "module m{i} {{\n  pub fn f{i}(x) {{ return x + {i} }}\n}}\n"
+        ));
+    }
+    src.push_str("let total = m0.f0(1) + m47.f47(2)\nassert total == 50\n");
+    let report = compile_report_source(&src).unwrap();
+    assert_eq!(report.modules, module_count);
+    assert_eq!(report.functions, module_count);
+    assert!(report.source_statements > report.expanded_statements);
+    assert!(report.instructions > 0);
+    assert!(report.labels > 0);
+    assert!(report.total_ns >= report.verify_ns);
+    assert!(
+        report.total_ns < 5_000_000_000,
+        "compile pipeline exceeded 5s budget: {} ns",
+        report.total_ns
+    );
+    let again = compile_report_source(&src).unwrap();
+    assert_eq!(report.instructions, again.instructions);
+    assert_eq!(report.labels, again.labels);
+    assert_eq!(report.functions, again.functions);
+    assert_eq!(report.expanded_statements, again.expanded_statements);
+
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("examples/modules/main.luck");
+    let file_report = compile_report_file(path.to_str().unwrap()).unwrap();
+    assert_eq!(file_report.modules, 2);
+    assert!(file_report.functions >= 4);
+    assert!(file_report.instructions > 0);
+    assert!(compile_report_source("let x = missing\n").is_err());
+
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_luck"))
+        .arg("compile")
+        .arg(&path)
+        .arg("--stats")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{:?}", out);
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("\"ok\": true"), "{text}");
+    assert!(text.contains("\"verified\": true"), "{text}");
+    assert!(text.contains("\"modules\": 2"), "{text}");
+    assert!(text.contains("\"pipeline\":"), "{text}");
+}

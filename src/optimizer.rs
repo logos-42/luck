@@ -22,7 +22,12 @@ fn collect_regions(stmts: &[Stmt], regions: &mut BTreeMap<String, Vec<usize>>) {
                 collect_regions(then_body, regions);
                 collect_regions(else_body, regions);
             }
+            Stmt::ForEach { body, .. } => collect_regions(body, regions),
             Stmt::FnDef(f) => collect_regions(&f.body, regions),
+            Stmt::Module { body, .. } => collect_regions(body, regions),
+            Stmt::Export { inner, .. } => {
+                collect_regions(std::slice::from_ref(inner.as_ref()), regions);
+            }
             _ => {}
         }
     }
@@ -62,9 +67,19 @@ fn optimize_block(stmts: &[Stmt], regions: &BTreeMap<String, Vec<usize>>) -> Vec
                 body: optimize_block(&f.body, regions),
                 line: f.line,
             }),
+            Stmt::ForEach { var, iterable, body, line } => Stmt::ForEach {
+                var: var.clone(),
+                iterable: iterable.clone(),
+                body: optimize_block(body, regions),
+                line: *line,
+            },
             Stmt::Module { name, body, line } => Stmt::Module {
                 name: name.clone(),
                 body: optimize_block(body, regions),
+                line: *line,
+            },
+            Stmt::Export { inner, line } => Stmt::Export {
+                inner: Box::new(optimize_block(std::slice::from_ref(inner.as_ref()), regions).remove(0)),
                 line: *line,
             },
             other => other.clone(),

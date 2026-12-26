@@ -195,6 +195,135 @@ fn run_result_from_vm(vm: VmResult, analysis: Analysis) -> RunResult {
 }
 
 
+/// 编译管线的分阶段耗时与结构统计。
+///
+/// 用于在 CI 或本地验证“解析 → 模块展开 → 静态分析 → 优化 →
+/// Luck-ASM 生成 → 静态验证”各阶段均成功且编译速度可度量。
+#[derive(Clone, Debug)]
+pub struct CompileReport {
+    pub parse_ns: u128,
+    pub expand_ns: u128,
+    pub analyze_ns: u128,
+    pub optimize_ns: u128,
+    pub compile_ns: u128,
+    pub verify_ns: u128,
+    pub total_ns: u128,
+    pub source_statements: usize,
+    pub expanded_statements: usize,
+    pub modules: usize,
+    pub functions: usize,
+    pub instructions: usize,
+    pub labels: usize,
+    pub builtins: usize,
+}
+
+fn count_stmts(stmts: &[Stmt]) -> usize {
+    let mut total = 0usize;
+    for st in stmts {
+        total += 1;
+        match st {
+            Stmt::Repeat { body, .. }
+            | Stmt::For { body, .. }
+            | Stmt::ForEach { body, .. }
+            | Stmt::While { body, .. } => total += count_stmts(body),
+            Stmt::If { then_body, else_body, .. } => {
+                total += count_stmts(then_body) + count_stmts(else_body);
+            }
+            Stmt::FnDef(f) => total += count_stmts(&f.body),
+            Stmt::Module { body, .. } => total += count_stmts(body),
+            Stmt::Export { inner, .. } => total += count_stmts(std::slice::from_ref(inner.as_ref())),
+            _ => {}
+        }
+    }
+    total
+}
+
+fn count_modules(stmts: &[Stmt]) -> usize {
+    let mut total = 0usize;
+    for st in stmts {
+        match st {
+            Stmt::Module { body, .. } => {
+                total += 1 + count_modules(body);
+            }
+            Stmt::Export { inner, .. } => total += count_modules(std::slice::from_ref(inner.as_ref())),
+            _ => {}
+        }
+    }
+    total
+}
+
+fn compile_report_for_program(
+    program: &[Stmt],
+    parse_ns: u128,
+    total_start: std::time::Instant,
+) -> Result<CompileReport, LangError> {
+    use std::time::Instant;
+    let expand_start = Instant::now();
+    let expanded = modules::expand_modules(program)?;
+    let expand_ns = expand_start.elapsed().as_nanos();
+
+    let analyze_start = Instant::now();
+    let analysis = analyzer::analyze_flat(&expanded);
+    let analyze_ns = analyze_start.elapsed().as_nanos();
+    if !analysis.errors.is_empty() {
+        return Err(LangError::new(analysis.errors.join("; ")));
+    }
+
+    let optimize_start = Instant::now();
+    let optimized = optimizer::optimize_program(&expanded);
+    let optimize_ns = optimize_start.elapsed().as_nanos();
+
+    let compile_start = Instant::now();
+    let instrs = asm::compile_program_expanded_unverified(&optimized, &analysis)?;
+    let compile_ns = compile_start.elapsed().as_nanos();
+
+    let verify_start = Instant::now();
+    let asm_report = verify_asm(&instrs)?;
+    let verify_ns = verify_start.elapsed().as_nanos();
+
+    let total_ns = total_start.elapsed().as_nanos();
+    let functions = optimized
+        .iter()
+        .filter(|st| matches!(st, Stmt::FnDef(_)))
+        .count();
+    Ok(CompileReport {
+        parse_ns,
+        expand_ns,
+        analyze_ns,
+        optimize_ns,
+        compile_ns,
+        verify_ns,
+        total_ns,
+        source_statements: count_stmts(program),
+        expanded_statements: count_stmts(&expanded),
+        modules: count_modules(program),
+        functions,
+        instructions: asm_report.instructions,
+        labels: asm_report.labels,
+        builtins: asm_report.builtins.len(),
+    })
+}
+
+/// 测量并静态验证一段 Luck 源码的完整编译管线。
+pub fn compile_report_source(source: &str) -> Result<CompileReport, LangError> {
+    use std::time::Instant;
+    let total_start = Instant::now();
+    let parse_start = Instant::now();
+    let program = parse_source(source)?;
+    let parse_ns = parse_start.elapsed().as_nanos();
+    compile_report_for_program(&program, parse_ns, total_start)
+}
+
+/// 测量并静态验证一个 Luck 源文件的完整编译管线（含相对导入解析）。
+pub fn compile_report_file(path: &str) -> Result<CompileReport, LangError> {
+    use std::time::Instant;
+    let total_start = Instant::now();
+    let parse_start = Instant::now();
+    let program = parse_file(path)?;
+    let parse_ns = parse_start.elapsed().as_nanos();
+    compile_report_for_program(&program, parse_ns, total_start)
+}
+
 #[derive(Clone, Debug)]
 pub struct BenchResult {
     pub iterations: usize,

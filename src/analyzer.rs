@@ -70,7 +70,7 @@ pub fn analyze(program: &[Stmt]) -> Analysis {
     }
 }
 
-fn analyze_flat(program: &[Stmt]) -> Analysis {
+pub(crate) fn analyze_flat(program: &[Stmt]) -> Analysis {
     let mut a = Analysis::default();
 
     // 第一遍：顶层声明与函数。
@@ -342,6 +342,12 @@ fn walk_stmt(
         Stmt::Import { path, line } => {
             a.errors.push(format!("line {line}: unresolved import {path:?}"));
         }
+        Stmt::Use { line, .. } => {
+            a.errors.push(format!("line {line}: use declaration must be resolved before analysis"));
+        }
+        Stmt::Export { line, .. } => {
+            a.errors.push(format!("line {line}: pub declaration must be resolved before analysis"));
+        }
         Stmt::Flatten { region, field_name, line } => {
             check_field(a, field_name.as_deref(), *line, default_field);
             check_region(a, region, *line);
@@ -377,7 +383,7 @@ fn walk_stmt(
         }
         Stmt::Set { name, expr, line } => {
             check_expr(a, expr, scopes, top_let_names, false);
-            if !var_defined(scopes, name) {
+            if !var_defined(scopes, name) && !top_let_names.contains(name) {
                 a.errors.push(format!("line {line}: assignment to undeclared variable {name:?}"));
             }
         }
@@ -416,6 +422,17 @@ fn walk_stmt(
         Stmt::For { var, start, end, body, line, .. } => {
             check_expr(a, start, scopes, top_let_names, false);
             check_expr(a, end, scopes, top_let_names, false);
+            scopes.push(BTreeSet::new());
+            declare_var(a, scopes, var.clone(), *line, false);
+            *loop_depth += 1;
+            for child in body {
+                walk_stmt(child, a, scopes, in_function, fn_return_seen, loop_depth, top_let_names, in_fn_body);
+            }
+            *loop_depth -= 1;
+            scopes.pop();
+        }
+        Stmt::ForEach { var, iterable, body, line } => {
+            check_expr(a, iterable, scopes, top_let_names, false);
             scopes.push(BTreeSet::new());
             declare_var(a, scopes, var.clone(), *line, false);
             *loop_depth += 1;

@@ -448,6 +448,12 @@ impl<'a> Compiler<'a> {
             Stmt::Import { path, line } => {
                 return Err(LangError::at(*line, format!("unresolved import {path:?}")));
             }
+            Stmt::Use { line, .. } => {
+                return Err(LangError::at(*line, "use declaration must be resolved before compilation"));
+            }
+            Stmt::Export { line, .. } => {
+                return Err(LangError::at(*line, "pub declaration must be resolved before compilation"));
+            }
             Stmt::FieldDecl { name, values, .. } => {
                 self.emit(AsmInstr::Field(name.clone(), values.clone()));
             }
@@ -600,6 +606,49 @@ impl<'a> Compiler<'a> {
                 self.emit(AsmInstr::Push(Fraction::one()));
                 self.emit(AsmInstr::Add);
                 self.emit_store_slot(&var_slot);
+                self.emit(AsmInstr::Jmp(loop_lbl));
+                self.emit(AsmInstr::Label(end_lbl));
+                self.loops.pop();
+                self.scopes.pop();
+            }
+            Stmt::ForEach { var, iterable, body, .. } => {
+                let iter_tmp = format!("__iter_{}", self.temp_id);
+                let idx_tmp = format!("__idx_{}", self.temp_id);
+                let len_tmp = format!("__len_{}", self.temp_id);
+                self.temp_id += 1;
+                // 可迭代对象只求值一次，随后按索引遍历其长度。
+                self.compile_expr(iterable)?;
+                self.emit_store(&iter_tmp);
+                self.emit_load(&iter_tmp);
+                self.emit(AsmInstr::Builtin("len".to_string(), 1));
+                self.emit_store(&len_tmp);
+                self.emit(AsmInstr::Push(Fraction::zero()));
+                self.emit_store(&idx_tmp);
+
+                self.scopes.push(BTreeMap::new());
+                let var_slot = self.declare(var);
+                let loop_lbl = self.new_label("foreach");
+                let step_lbl = self.new_label("foreach_step");
+                let end_lbl = self.new_label("foreach_end");
+                self.loops.push(LoopCtx {
+                    break_label: end_lbl.clone(),
+                    continue_label: step_lbl.clone(),
+                });
+                self.emit(AsmInstr::Label(loop_lbl.clone()));
+                self.emit_load(&idx_tmp);
+                self.emit_load(&len_tmp);
+                self.emit(AsmInstr::Lt);
+                self.emit(AsmInstr::Jz(end_lbl.clone()));
+                self.emit_load(&iter_tmp);
+                self.emit_load(&idx_tmp);
+                self.emit(AsmInstr::IndexGet);
+                self.emit_store_slot(&var_slot);
+                self.compile_block(body, false)?;
+                self.emit(AsmInstr::Label(step_lbl));
+                self.emit_load(&idx_tmp);
+                self.emit(AsmInstr::Push(Fraction::one()));
+                self.emit(AsmInstr::Add);
+                self.emit_store(&idx_tmp);
                 self.emit(AsmInstr::Jmp(loop_lbl));
                 self.emit(AsmInstr::Label(end_lbl));
                 self.loops.pop();
@@ -1065,11 +1114,20 @@ impl<'a> Compiler<'a> {
     }
 }
 
+/// 编译并优化已经完成模块展开的程序，不执行最终静态验证。
+/// 供需要分别计量模块展开、编译与验证耗时的报告接口使用。
+pub(crate) fn compile_program_expanded_unverified(
+    expanded: &[Stmt],
+    analysis: &Analysis,
+) -> Result<Vec<AsmInstr>, LangError> {
+    let mut c = Compiler::new(analysis);
+    c.compile_program(expanded)?;
+    Ok(optimize_asm(&c.instrs))
+}
+
 pub fn compile_program(program: &[Stmt], analysis: &Analysis) -> Result<Vec<AsmInstr>, LangError> {
     let expanded = crate::modules::expand_modules(program)?;
-    let mut c = Compiler::new(analysis);
-    c.compile_program(&expanded)?;
-    let optimized = optimize_asm(&c.instrs);
+    let optimized = compile_program_expanded_unverified(&expanded, analysis)?;
     // 编译产物必须先通过静态验证，确保高层与汇编两条执行路径共享严格的栈/作用域约束。
     verify_asm(&optimized)?;
     Ok(optimized)

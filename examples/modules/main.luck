@@ -1,7 +1,34 @@
 import "mathlib.luck"
 
+// 模块路径、可见性与公开重导出。
 assert math.square(4) == 16
 assert math.scale == 3
 assert math.scaled(2) == 12
+assert math.core.square(5) == 25
+assert math.core.from_hidden(2) == 3
 assert type(math.square(5)) == "number"
+
+// 模块特色：区域默认绑定所属模块的 flow 字段，相位与 mu 也随模块封装。
+set field math.flow = [1, 0, 0, 0]
+assert energy math.grid == 3/4
+flatten math.grid
+assert energy math.grid == 0
+assert field math.flow == [1/4, 1/4, 1/4, 1/4]
+let advanced = math.advance()
+assert math.turns == 1/4
+
+// Rust 风格 use：分组别名与通配导入。
+use math.{core as mcore, scaled as mscaled}
+use math.*
+assert mcore.square(3) == 9
+assert mscaled(3) == 27
+assert scaled(3) == 27
+assert square(6) == 36
+
+// 复合赋值与 for-in 遍历。
+let total = 0
+for v in [1, 2, 3, 4] {
+  total += v
+}
+assert total == 10
 print math.square(5)

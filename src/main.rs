@@ -16,7 +16,7 @@ fn usage() -> String {
         "Commands:",
         "  run <file.luck> [--json] [--no-summary] [-v]",
         "  check <file.luck> [--json]",
-        "  compile <file.luck> [--target plan|asm] [--json] [-o <file>]",
+        "  compile <file.luck> [--target plan|asm] [--json] [--stats] [-o <file>]",
         "  run-asm <file.asm> [--json] [--no-summary]",
         "  verify-asm <file.asm> [--json]",
         "  asm-opt <file.asm> [-o <file>]",
@@ -165,11 +165,13 @@ fn cmd_compile(args: &[String]) -> Result<i32, LangError> {
     let file = args.first().ok_or_else(|| LangError::new("compile: missing file"))?;
     let mut target = "plan".to_string();
     let mut json = false;
+    let mut stats = false;
     let mut output_path: Option<String> = None;
     let mut i = 1usize;
     while i < args.len() {
         match args[i].as_str() {
             "--json" => json = true,
+            "--stats" => stats = true,
             "--target" | "-t" => {
                 i += 1;
                 target = args.get(i).cloned().ok_or_else(|| LangError::new("compile: --target needs a value"))?;
@@ -181,6 +183,28 @@ fn cmd_compile(args: &[String]) -> Result<i32, LangError> {
             _ => {}
         }
         i += 1;
+    }
+    if stats {
+        // `--stats` 总是运行完整编译与静态验证管线，输出结构化耗时与规模报告。
+        let report = compile_report_file(file)?;
+        println!(
+            "{{\"ok\": true, \"verified\": true, \"pipeline\": \"parse+expand+analyze+optimize+asm+verify\", \"parse_ns\": {}, \"expand_ns\": {}, \"analyze_ns\": {}, \"optimize_ns\": {}, \"compile_ns\": {}, \"verify_ns\": {}, \"total_ns\": {}, \"source_statements\": {}, \"expanded_statements\": {}, \"modules\": {}, \"functions\": {}, \"instructions\": {}, \"labels\": {}, \"builtins\": {}}}",
+            report.parse_ns,
+            report.expand_ns,
+            report.analyze_ns,
+            report.optimize_ns,
+            report.compile_ns,
+            report.verify_ns,
+            report.total_ns,
+            report.source_statements,
+            report.expanded_statements,
+            report.modules,
+            report.functions,
+            report.instructions,
+            report.labels,
+            report.builtins
+        );
+        return Ok(0);
     }
     let program = parse_file(file)?;
     let analysis = analyze(&program);
@@ -380,7 +404,7 @@ fn is_statement_start(line: &str) -> bool {
         "field" | "region" | "snapshot" | "mu" | "param" | "phase" | "shift"
             | "let" | "set" | "flatten" | "update" | "print" | "assert" | "repeat"
             | "for" | "if" | "while" | "break" | "continue" | "return" | "fn"
-            | "module" | "import"
+            | "module" | "import" | "use" | "pub"
     )
 }
 

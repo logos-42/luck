@@ -102,6 +102,7 @@ cargo test
 ./target/release/luck check examples/overlap.luck
 ./target/release/luck compile examples/laminar.luck
 ./target/release/luck compile examples/program.luck --target asm
+./target/release/luck compile examples/modules/main.luck --stats
 ./target/release/luck run-asm examples/assembly_demo.asm
 ./target/release/luck verify-asm examples/assembly_demo.asm
 ./target/release/luck fmt examples/geometry_math.luck --check
@@ -118,7 +119,7 @@ During development you can use `cargo run -- <command> ...` or
 |---|---|
 | `run <file.luck> [--json] [--no-summary] [-v]` | execute a Luck program |
 | `check <file.luck> [--json]` | run static analysis and show the optimized plan |
-| `compile <file.luck> [--target plan\|asm] [--json] [-o <file>]` | emit optimized Luck plan or Luck-ASM |
+| `compile <file.luck> [--target plan\|asm] [--json] [--stats] [-o <file>]` | emit optimized Luck plan or Luck-ASM; `--stats` runs the full verified pipeline (parse → expand → analyze → optimize → ASM → verify) and prints per-stage nanosecond timings plus statement/module/function/instruction/label/builtin counts as JSON |
 | `run-asm <file.asm> [--json] [--no-summary]` | assemble, verify, and execute Luck-ASM |
 | `verify-asm <file.asm> [--json]` | statically verify labels, calls, builtin arities, scopes, field/region/mu/snapshot references, control-flow stack depths, and function returns |
 | `asm-opt <file.asm> [-o <file>]` | verify, apply the semantics-preserving Luck-ASM peephole optimizer, verify again, and emit assembly |
@@ -188,13 +189,14 @@ assert pass3(4/5, 1) == 1
 |---|---|
 | scalar arithmetic | `+ - * / % **`, unary `-`, parentheses; exact `a/b`, decimal `0.25`, scientific `1e-3`, and imaginary `4i` literals; constants `pi`, `tau`, `e` |
 | numeric tower | exact arbitrary-precision rationals, IEEE-754 floats, and complex numbers; mixed arithmetic promotes safely (rationals stay exact when both operands are rational) |
-| variables | `let x = expr` (lexically scoped), `set x = expr` |
+| variables | `let x = expr` (lexically scoped), `set x = expr`, compound assignments `+= -= *= /= %= **=` (including dotted module paths such as `mod.x += 1`) |
+| comments | `// line comments`, nestable `/* block comments */`, and legacy `# line comments` |
 | first-class data | arrays `[1, 2, 3]` (index, `len`, `append`, `concat`, `slice`, `range`, `sum`, `mean`, `get`), strings `"text"` (`+`, indexing, slicing), structs `Point { x: 1, y: 2 }` (`.field`, `["field"]`, `keys`, `has_field`, `type`), and `set field F = expr` |
-| modules and imports | `module math { fn square(x) { ... } let scale = 3 }` with `math.square(4)` / `math.scale`; `import "relative/file.luck"` recursively flattens files with cycle detection |
+| modules and imports | Rust-style modules: `module math { pub fn square(x) { ... } pub let scale = 3 }` with `math.square(4)` / `math.scale`; nested modules, `pub` visibility, `use` with aliases, nested groups, `self`/`super`/`crate` paths, glob `use module.*`, and `pub use` re-exports; `import "relative/file.luck"` recursively flattens files with cycle detection |
 | phase variables | `phase p = expr`, `phase p = expr along [...]`, `shift p by delta`; phase values are first-class and direction-preserving |
 | booleans | comparisons `== != < <= > >=`, `and`/`&&`, `or`/`||`, `not`/`!`, `true`/`false` |
 | conditionals | `if cond { ... } else if ... { ... } else { ... }` |
-| loops | `while cond { ... }`, fixed `repeat N { ... }`, `for i in a..b { ... }` (half-open), `for i in a..=b { ... }` (inclusive) |
+| loops | `while cond { ... }`, fixed `repeat N { ... }`, `for i in a..b { ... }` (half-open), `for i in a..=b { ... }` (inclusive), and `for v in iterable { ... }` over arrays, strings, and tensors via `len`/indexing |
 | loop control | `break`, `continue` (inside `while`, `repeat`, or `for`) |
 | functions | `fn name(a, b) { ... return expr }`, recursion and nested calls |
 | real/complex math | `abs`, `min`, `max`, `pow`, `sqrt`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`, `atanh`, `exp`, `ln`, `floor`, `ceil`, `round`, `sign`; `complex(re, im)`, `polar(r, turns)`, `re`, `im`, `conj`, `arg`, `norm_sq` |
@@ -358,11 +360,52 @@ an already-flat region costs zero; repeating a control is idempotent (GCA1).
 
 A module block is flattened into `module.member` names and resolved statically,
 so members participate in the same scoping, analyzer, optimizer, and ASM
-pipeline as ordinary top-level declarations. Imports are resolved relative to
-the importing file, recursively, with cycle detection. The `bench` CLI command
-(or `benchmark_file` / `benchmark_source` in the library) times the compiled
-Luck-ASM kernel and reports compile time, total/minimum/mean run time, step
-count, and output count.
+pipeline as ordinary top-level declarations. Modules follow Rust's model and
+add Luck-specific physical declarations:
+
+- **Items**: modules may declare `fn`, `let`, `phase`, `mu`, `field`, `region`,
+  and `snapshot`, plus nested `module` blocks.
+- **Visibility**: members are private by default; `pub` makes a function,
+  value, module, or `use` re-export visible outside the defining module.
+  Private-member access and private default-field leakage are rejected at
+  compile time.
+- **Paths and `use`**: module members are addressed as `a.b.member` (or
+  `crate.a.b.member` from the crate root). `use a.b` binds `b`; `use a.b as c`
+  aliases it; grouped and nested groups such as
+  `use a.{b as x, c.{d, e as f}}` are supported; `self`/`super` and
+  `use module.*` glob imports work; `pub use` re-exports members to callers.
+- **Luck-flavored encapsulation**: module-owned `field flow` becomes the
+  default field for regions declared in that module when `flatten R`/`energy R`
+  omits `on F`; root-level programs still default to top-level `flow`.
+  Module `mu`, `phase`, `snapshot`, and region state travel together, so a
+  module can expose a physical workspace while keeping implementation helpers
+  private.
+- **Compile-time checks**: duplicate module members, unresolved `use` paths,
+  cycles in alias/import resolution, wildcard imports of non-modules, and
+  private access are static errors before optimization or ASM emission.
+
+`import "relative/file.luck"` resolves imports relative to the importing file,
+recursively, with cycle detection.
+
+The `bench` CLI command (or `benchmark_file` / `benchmark_source` in the
+library) times the compiled Luck-ASM kernel and reports compile time,
+total/minimum/mean run time, step count, and output count.
+
+### Compile speed verification
+
+`CompileReport` / `compile_report_source` / `compile_report_file` (or the CLI
+`compile <file> --stats`) run and verify the full pipeline and report
+structured timing plus program-size metrics:
+
+- stages: `parse`, `expand`, `analyze`, `optimize`, `compile`, `verify`, and
+  `total` in nanoseconds;
+- counts: source/expanded statements, modules, functions, ASM instructions,
+  labels, and builtins;
+- `compile_program` always runs `verify_asm` before returning, and `--stats`
+  reports `"ok": true, "verified": true` so timing always reflects verified
+  output. The integration suite checks deterministic instruction/label counts
+  across repeated compilations and a bounded compile budget on a generated
+  multi-module program.
 
 ### Static checks and optimizer
 
@@ -497,7 +540,7 @@ HALT
 | `examples/phase_fields.luck` | directional phases, sections, arrays/strings/structs, arbitrary-rank tensors, field PDEs, Christoffel symbols, curvature, phase rotation, and validation |
 | `examples/phase_spectrum.luck` | exact characteristic polynomials and Cayley–Hamilton, symmetric spectra, mass spectra with complex branches, phase-twisted ring spectra, geometric mass ladders, 2D semi-Lagrangian flow advection, and kinetic energy |
 | `examples/pnp_structures.luck` | P-NP motion/resonance polarity, circle interaction, winding, hypersphere/multi-frequency rotation, `ZMod` cycle phase, rolling contact, Walsh/NOR spectra, holographic branch selection/modes, and factorized finite-grid mass conservation |
-| `examples/modules/main.luck` + `mathlib.luck` | file imports and namespaced modules |
+| `examples/modules/main.luck` + `mathlib.luck` | file imports, Rust-style visibility/`pub use`/`use` groups/glob imports, Luck module-owned `flow`/`region`/`phase`/`mu`, compound assignments, and `for..in` |
 | `examples/flat.luck` | one flatten: `Q_A = 0`, `η = 1`, `μ = 1`, `m_eff = 0`, cost `1/4` |
 | `examples/overlap.luck` | partial overlap `A={0,1}`, `B={1,2}`: `[1/2,1/4,1/4]`, `η=15/16` |
 | `examples/overlap_reversed.luck` | same controls reversed: `[1/2,1/2,0]`, `η=1` |

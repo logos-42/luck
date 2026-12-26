@@ -1,6 +1,14 @@
 use crate::fraction::Fraction;
 
 #[derive(Clone, Debug)]
+pub struct UseItem {
+    pub path: Vec<String>,
+    pub alias: Option<String>,
+    /// `use path.*` 通配导入：导入目标模块全部可见成员。
+    pub glob: bool,
+}
+
+#[derive(Clone, Debug)]
 pub struct Function {
     pub name: String,
     pub params: Vec<String>,
@@ -32,8 +40,13 @@ pub enum Stmt {
     Break { line: usize },
     Continue { line: usize },
     Return { expr: Expr, line: usize },
+    ForEach { var: String, iterable: Expr, body: Vec<Stmt>, line: usize },
     Module { name: String, body: Vec<Stmt>, line: usize },
     Import { path: String, line: usize },
+    /// `use path [as alias]`；一个语句可携带分组导入展开后的多个条目。
+    Use { items: Vec<UseItem>, line: usize },
+    /// `pub <声明>`；模块展开时解释可见性，不再传给后端。
+    Export { inner: Box<Stmt>, line: usize },
     FnDef(Function),
 }
 
@@ -57,13 +70,16 @@ impl Stmt {
             | Stmt::AssertField { line, .. }
             | Stmt::Repeat { line, .. }
             | Stmt::For { line, .. }
+            | Stmt::ForEach { line, .. }
             | Stmt::If { line, .. }
             | Stmt::While { line, .. }
             | Stmt::Break { line }
             | Stmt::Continue { line }
             | Stmt::Return { line, .. }
             | Stmt::Module { line, .. }
-            | Stmt::Import { line, .. } => *line,
+            | Stmt::Import { line, .. }
+            | Stmt::Use { line, .. }
+            | Stmt::Export { line, .. } => *line,
             Stmt::FnDef(f) => f.line,
         }
     }
@@ -308,6 +324,14 @@ pub fn render_stmt(st: &Stmt, indent: usize) -> String {
             lines.push(format!("{pad}}}"));
             lines.join("\n")
         }
+        Stmt::ForEach { var, iterable, body, .. } => {
+            let mut lines = vec![format!("{pad}for {var} in {} {{", render_expr(iterable))];
+            for child in body {
+                lines.push(render_stmt(child, indent + 2));
+            }
+            lines.push(format!("{pad}}}"));
+            lines.join("\n")
+        }
         Stmt::If { cond, then_body, else_body, .. } => {
             let mut lines = vec![format!("{pad}if {} {{", render_bool(cond))];
             for child in then_body {
@@ -344,6 +368,50 @@ pub fn render_stmt(st: &Stmt, indent: usize) -> String {
             lines.join("\n")
         }
         Stmt::Import { path, .. } => format!("{pad}import {:?}", path),
+        Stmt::Use { items, .. } => {
+            let mut lines = Vec::new();
+            for item in items {
+                let mut line = format!("{pad}use {}", item.path.join("."));
+                if item.glob {
+                    line.push_str(".*");
+                }
+                if let Some(alias) = &item.alias {
+                    line.push_str(&format!(" as {alias}"));
+                }
+                lines.push(line);
+            }
+            lines.join("\n")
+        }
+        Stmt::Export { inner, .. } => match inner.as_ref() {
+            // 分组 `pub use` 展开为多条语句时，每一条都必须保留 `pub`。
+            Stmt::Use { items, .. } => items
+                .iter()
+                .map(|item| {
+                    let mut line = format!("{pad}pub use {}", item.path.join("."));
+                    if item.glob {
+                        line.push_str(".*");
+                    }
+                    if let Some(alias) = &item.alias {
+                        line.push_str(&format!(" as {alias}"));
+                    }
+                    line
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+            _ => {
+                let rendered = render_stmt(inner, indent);
+                match rendered.split_once('\n') {
+                    Some((first, rest)) => {
+                        let first = first.strip_prefix(&pad).unwrap_or(first);
+                        format!("{pad}pub {first}\n{rest}")
+                    }
+                    None => {
+                        let first = rendered.strip_prefix(&pad).unwrap_or(&rendered);
+                        format!("{pad}pub {first}")
+                    }
+                }
+            }
+        }
         Stmt::FnDef(f) => {
             let params = f.params.join(", ");
             let mut lines = vec![format!("{pad}fn {}({params}) {{", f.name)];

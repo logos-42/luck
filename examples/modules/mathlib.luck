@@ -1,11 +1,34 @@
+// 模块示例：可见性、嵌套模块、重导出与模块自有流场。
 module math {
-  let scale = 3
+  pub field flow = [0, 0, 0, 0]
+  pub region grid = {0, 1, 2, 3}
+  pub let scale = 3
+  pub phase turns = 0
+  pub mu load = 0
 
-  fn square(x) {
-    return x * x
+  // 私有函数只允许本模块及其子模块调用。
+  fn hidden_helper(x) {
+    return x + 1
   }
 
-  fn scaled(x) {
+  pub module core {
+    pub fn square(x) {
+      return x * x
+    }
+
+    pub fn from_hidden(x) {
+      return super.hidden_helper(x)
+    }
+  }
+
+  // 公开重导出：调用方可以直接使用 math.square。
+  pub use core.square
+
+  pub fn scaled(x) {
     return square(x) * scale
+  }
+
+  pub fn advance() {
+    shift turns by 1/4
   }
 }
