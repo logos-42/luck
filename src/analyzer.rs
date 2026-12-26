@@ -673,6 +673,9 @@ pub fn builtin_arity(name: &str) -> Option<usize> {
     if let Some(n) = crate::energy::arity(name) {
         return Some(n);
     }
+    if let Some(n) = crate::hull::arity(name) {
+        return Some(n);
+    }
     match name {
         "abs" | "closure" | "threshold" | "spinor_sign" | "floor"
         | "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan"
@@ -693,7 +696,7 @@ pub fn builtin_arity(name: &str) -> Option<usize> {
         | "tensor_norm" | "char_poly" | "cayley_hamilton_residual" | "eigen_sym"
         | "mass_spectrum" | "kinetic_energy" => Some(1),
         "min" | "max" | "pow" | "pass3" | "capacity" | "min_depth" | "gordon_tt"
-        | "write_file" | "char_class_at"
+        | "write_file" | "char_class_at" | "next_token"
         | "atan2" | "complex" | "polar" | "gamma" | "rapidity" | "gordon_tx"
         | "gordon_det" | "norm2"
         | "section" | "phase_combine" | "get" | "has_field" | "append" | "concat"

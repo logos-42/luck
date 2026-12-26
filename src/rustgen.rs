@@ -371,7 +371,7 @@ impl Gen {
                     }
                     "len" | "append" | "str" | "slice" | "index_of" | "ord" | "chr"
                     | "scan_span" | "scan_until" | "env" | "read_file" | "write_file"
-                    | "file_exists" | "to_string" | "char_class" | "char_class_at" => {
+                    | "file_exists" | "to_string" | "char_class" | "char_class_at" | "next_token" => {
                         Ok(format!("bi_{}({})", name, parts.join(", ")))
                     }
                     other => Err(format!("native backend: builtin {other:?} unsupported at line {l}")),
@@ -638,6 +638,39 @@ impl Sd {
         let mut j = start.min(total);
         while j < total {
             let ch = self.text[offs[j] as usize..offs[j + 1] as usize].chars().next().unwrap();
+            if setc.contains(&ch) == want_in {
+                j += 1;
+            } else {
+                break;
+            }
+        }
+        j
+    }
+
+    fn scan_str(&self, start: usize, set: &str, want_in: bool) -> usize {
+        if self.ascii && set.is_ascii() {
+            let bytes = self.text.as_bytes();
+            let mut mask = [false; 256];
+            for b in set.bytes() {
+                mask[b as usize] = true;
+            }
+            let mut j = start.min(bytes.len());
+            while j < bytes.len() && mask[bytes[j] as usize] == want_in {
+                j += 1;
+            }
+            return j;
+        }
+        self.ensure_offs();
+        let offs = self.offs.borrow();
+        let offs = offs.as_ref().unwrap();
+        let total = offs.len() - 1;
+        let setc: Vec<char> = set.chars().collect();
+        let mut j = start.min(total);
+        while j < total {
+            let ch = self.text[offs[j] as usize..offs[j + 1] as usize]
+                .chars()
+                .next()
+                .unwrap();
             if setc.contains(&ch) == want_in {
                 j += 1;
             } else {
@@ -988,6 +1021,77 @@ fn bi_scan_until(s: V, start: V, set: V) -> V {
         _ => panic!("scan_until requires strings"),
     }
 }
+fn bi_next_token(sv: V, start: V) -> V {
+    let s = match &sv {
+        V::S(t) => t.clone(),
+        other => panic!("next_token requires a string, got {}", type_of(other)),
+    };
+    let n = s.clen();
+    let mut i = (start.as_i() as usize).min(n);
+    loop {
+        if i >= n {
+            return V::arr(vec![V::I(n as i128), V::s_raw("")]);
+        }
+        let cl = s.char_at(i).map(cc_of).unwrap_or(0);
+        if cl == 0 {
+            i = s.scan_str(i, " \t\n\r;", true);
+        } else if cl == 5 {
+            i = s.scan_str(i, "\n", false);
+        } else if cl == 4 {
+            if i + 1 < n && s.char_at(i + 1).map(cc_of) == Some(4) {
+                i = s.scan_str(i, "\n", false);
+            } else {
+                return V::arr(vec![V::I((i + 1) as i128), V::s_raw("/")]);
+            }
+        } else {
+            break;
+        }
+    }
+    let cl = s.char_at(i).map(cc_of).unwrap_or(6);
+    if cl == 1 {
+        let j = s.scan_str(
+            i,
+            "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_",
+            true,
+        );
+        return V::arr(vec![V::I(j as i128), V::s(s.slice_chars(i, j))]);
+    }
+    if cl == 2 {
+        let j = s.scan_str(i, "0123456789", true);
+        return V::arr(vec![V::I(j as i128), V::s(s.slice_chars(i, j))]);
+    }
+    if cl == 3 {
+        let mut t = String::from("\"");
+        let mut j = i + 1;
+        while j < n {
+            let k = s.scan_str(j, "\"\\", false);
+            t.push_str(&s.slice_chars(j, k));
+            if k >= n {
+                j = k;
+                break;
+            }
+            if s.char_at(k) == Some('\\') && k + 1 < n {
+                t.push_str(&s.slice_chars(k, k + 2));
+                j = k + 2;
+            } else {
+                j = k;
+                break;
+            }
+        }
+        t.push('"');
+        return V::arr(vec![V::I((j + 1) as i128), V::s(t)]);
+    }
+    let c1 = s.char_at(i).map(|c| c.to_string()).unwrap_or_default();
+    if i + 1 < n {
+        let c2 = s.char_at(i + 1).map(|c| c.to_string()).unwrap_or_default();
+        let two = format!("{c1}{c2}");
+        if two == "<=" || two == ">=" || two == "==" || two == "!=" {
+            return V::arr(vec![V::I((i + 2) as i128), V::s(two)]);
+        }
+    }
+    V::arr(vec![V::I((i + 1) as i128), V::s(c1)])
+}
+
 fn bi_env(name: V) -> V {
     match name {
         V::S(s) => V::s(std::env::var(&s.text).unwrap_or_default()),

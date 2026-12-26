@@ -103,69 +103,17 @@ fn join_tokens(from, to) {
 
 # ── 词法分析 ────────────────────────────────────────────────────────────────
 fn tokenize(s) {
+  # 边界表式词法投影：一次 next_token 调用给出 [next_index, token_text]；
+  # 空白/注释/字符串转义/双字符比较符的决策树都压进这一个边界查询里。
   let toks = []
   let n = len(s)
   let i = 0
   while i < n {
-    let cl = char_class_at(s, i)
-    if cl == 1 {
-      let j = scan_span(s, i, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
-      set toks = append(toks, slice(s, i, j))
-      set i = j
-    }
-    else if cl == 0 {
-      set i = scan_span(s, i, " \t\n\r;")
-    }
-    else if cl == 6 {
-      let two = ""
-      if i + 1 < n {
-        set two = s[i] + s[i + 1]
-      }
-      if two == "<=" or two == ">=" or two == "==" or two == "!=" {
-        set toks = append(toks, two)
-        set i = i + 2
-      } else {
-        set toks = append(toks, s[i])
-        set i = i + 1
-      }
-    }
-    else if cl == 2 {
-      let j = scan_span(s, i, "0123456789")
-      set toks = append(toks, slice(s, i, j))
-      set i = j
-    }
-    else if cl == 3 {
-      let t = "\""
-      let j = i + 1
-      while j < n {
-        let k = scan_until(s, j, "\"\\")
-        set t = t + slice(s, j, k)
-        if k >= n {
-          set j = k
-          break
-        }
-        if ord(s[k]) == 92 and k + 1 < n {
-          set t = t + slice(s, k, k + 2)
-          set j = k + 2
-        } else {
-          set j = k
-          break
-        }
-      }
-      set t = t + "\""
-      set toks = append(toks, t)
-      set i = j + 1
-    }
-    else if cl == 4 {
-      if i + 1 < n and char_class_at(s, i + 1) == 4 {
-        set i = scan_until(s, i, "\n")
-      } else {
-        set toks = append(toks, "/")
-        set i = i + 1
-      }
-    }
-    else {
-      set i = scan_until(s, i, "\n")
+    let r = next_token(s, i)
+    set i = r[0]
+    let tk = r[1]
+    if len(tk) > 0 {
+      set toks = append(toks, tk)
     }
   }
   return toks

@@ -459,6 +459,91 @@ pub(crate) fn char_class_of(c: char) -> i128 {
     }
 }
 
+fn str_char_at(text: &crate::value::StrData, idx: usize) -> Option<char> {
+    if text.is_ascii() {
+        text.as_str().as_bytes().get(idx).map(|b| *b as char)
+    } else {
+        text.nth_char(idx)
+    }
+}
+
+fn str_class_at(text: &crate::value::StrData, idx: usize) -> i128 {
+    str_char_at(text, idx).map(char_class_of).unwrap_or(0)
+}
+
+/// 边界表式词法投影：一次调用返回 `[next_index, token_text]`（空白/注释在内部跳过；
+/// 无 token 时 `token_text` 为空串且 next = 字符长度）。语义与 luckc 的 tokenize 逐字节一致：
+/// 空白(空格\t\n\r;)跳过、# 与 // 到行尾注释、字符串保留转义原样（含两端引号）、
+/// 数字/标识符取扫描跨度、双字符比较符 <= >= == !=、其余单字符。
+fn lex_next_token(text: &crate::value::StrData, start: usize) -> (usize, String) {
+    let n = text.char_len_fast();
+    let mut i = start.min(n);
+    loop {
+        if i >= n {
+            return (n, String::new());
+        }
+        let cl = str_class_at(text, i);
+        if cl == 0 {
+            i = scan_run(text, i, " \t\n\r;", true);
+        } else if cl == 5 {
+            i = scan_run(text, i, "\n", false);
+        } else if cl == 4 {
+            if i + 1 < n && str_class_at(text, i + 1) == 4 {
+                i = scan_run(text, i, "\n", false);
+            } else {
+                return (i + 1, "/".to_string());
+            }
+        } else {
+            break;
+        }
+    }
+    let cl = str_class_at(text, i);
+    if cl == 1 {
+        let j = scan_run(
+            text,
+            i,
+            "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_",
+            true,
+        );
+        return (j, text.slice_chars(i, j));
+    }
+    if cl == 2 {
+        let j = scan_run(text, i, "0123456789", true);
+        return (j, text.slice_chars(i, j));
+    }
+    if cl == 3 {
+        let mut t = String::from("\"");
+        let mut j = i + 1;
+        while j < n {
+            let k = scan_run(text, j, "\"\\", false);
+            t.push_str(&text.slice_chars(j, k));
+            if k >= n {
+                j = k;
+                break;
+            }
+            if str_char_at(text, k) == Some('\\') && k + 1 < n {
+                t.push_str(&text.slice_chars(k, k + 2));
+                j = k + 2;
+            } else {
+                j = k;
+                break;
+            }
+        }
+        t.push('"');
+        return (j + 1, t);
+    }
+    // 其他：双字符比较符或单字符（cl=6）
+    let c1 = str_char_at(text, i).map(|c| c.to_string()).unwrap_or_default();
+    if i + 1 < n {
+        let c2 = str_char_at(text, i + 1).map(|c| c.to_string()).unwrap_or_default();
+        let two = format!("{c1}{c2}");
+        if two == "<=" || two == ">=" || two == "==" || two == "!=" {
+            return (i + 2, two);
+        }
+    }
+    (i + 1, c1)
+}
+
 pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
     if crate::phase::is_builtin(name) {
         return crate::phase::call(name, args);
@@ -471,6 +556,9 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
     }
     if crate::energy::is_builtin(name) {
         return crate::energy::call(name, args);
+    }
+    if crate::hull::is_builtin(name) {
+        return crate::hull::call(name, args);
     }
     match name {
         // 文件 I/O 与进程环境（自举编译器需要读源文件、写产物）
@@ -644,6 +732,25 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
             };
             let j = scan_run(&text, start, &stops, false);
             Ok(Value::Number(Fraction::from_i128(j as i128)))
+        }
+        "next_token" => {
+            expect_args(&args, 2, name)?;
+            let text = match &args[0] {
+                Value::String(t) => t.clone(),
+                other => {
+                    return Err(format!(
+                        "next_token requires a string, got {}",
+                        other.type_name()
+                    ))
+                }
+            };
+            let start = into_num(args[1].clone(), "next_token start")?
+                .to_nonneg_integer(usize::MAX)?;
+            let (next, token) = lex_next_token(&text, start);
+            Ok(Value::array(vec![
+                Value::Number(Fraction::from_i128(next as i128)),
+                Value::string(token),
+            ]))
         }
         "ord" => {
             expect_args(&args, 1, name)?;

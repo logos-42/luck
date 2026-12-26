@@ -2398,3 +2398,14 @@ fn energy_projection_arithmetic_and_tensor_geometry() {
     assert!(run_source("let p = energy_block_cut(energy_of_int(3), 1)\n").is_err());
     assert!(run_source("let p = energy_compose_cost(energy_of_int(8), energy_of_int(4), 5)\n").is_err());
 }
+
+#[test]
+fn knowledge_hull_flux_bias_bands_dictionary_and_boundary_average() {
+    let src = "let s = hull_state(7, 3)\nassert s.flux == 4\nassert s.bias == 2/5\nassert s.higher == 1\nassert hull_higher(3, 7) == 0\nassert hull_band(0, 3) == 0\nassert hull_band(4, 3) == 1\nassert hull_band(5, 3) == 2\nlet d = hull_dictionary(7, 3)\nassert d.q_true == 7/10\nassert d.q_ge_half == 1\nassert hull_flux_cell(5, 2, 3) == 0\nassert hull_average([1, 0, 1/2, 0]) == 3/8\nprint hull_flux(7, 3)\n";
+    let res = run(src);
+    assert!(res.outputs.join("\n").contains("4"));
+    // 负能量拒绝；空边界表拒绝；能量超出胞腔拒绝
+    assert!(run_source("let s = hull_state(-1, 2)\n").is_err());
+    assert!(run_source("let a = hull_average([])\n").is_err());
+    assert!(run_source("let b = hull_band(9, 3)\n").is_err());
+}

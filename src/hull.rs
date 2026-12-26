@@ -1,0 +1,260 @@
+//! 知识凸包层（参考最新 P=NP `PhaseFluxHull` / `PhaseBiasHull` /
+//! `PhaseHullSynthesis` / `PhaseBiasMartingale` / `PhaseBoundaryAverage`）。
+//!
+//! 口径：状态 τ 的能量 E = 真支能量 + 假支能量（事件面可加）；相位通量
+//! `flux = E(真) - E(假)`；偏差 `bias = flux / E`；凸包区间 `-E <= flux <= E`，
+//! 端点 = 强制事件（一支死，活支相位翻倍），零点 = 平手；
+//! 通量为闭 1-形式：`fluxCell = flux(τ,v) - flux(τ_w真,v) - flux(τ_w假,v) = 0`；
+//! 凸包字典（1 bit 的五种等价读法）：选高能支 ⇔ 0 <= flux ⇔ E(真) >= E(假)
+//! ⇔ Walsh 系数 ≤ 0 ⇔ 条件密度 q(真) >= 1/2；
+//! 三带：A p=0 死（证书侧）/ B 0<p<=1/2 中间带 / C p>1/2 上半带（硬核，1 bit 足够）；
+//! 边界平均：`p(τ) = (Σ_{边界构型 σ} p(σ)) / 2^|S|`（边界表平均 = 全局相位）。
+
+use crate::fraction::Fraction;
+use crate::value::Value;
+use std::collections::BTreeMap;
+
+/// 本模块内建函数固定参数个数。
+pub fn arity(name: &str) -> Option<usize> {
+    match name {
+        "hull_average" => Some(1),
+        "hull_state" | "hull_dictionary" | "hull_band" | "hull_flux" | "hull_bias"
+        | "hull_higher" | "hull_forced" | "hull_phase" => Some(2),
+        "hull_flux_cell" => Some(3),
+        _ => None,
+    }
+}
+
+pub fn is_builtin(name: &str) -> bool {
+    arity(name).is_some()
+}
+
+fn expect_args(args: &[Value], expected: usize, name: &str) -> Result<(), String> {
+    if args.len() != expected {
+        Err(format!(
+            "builtin {name} expects {expected} argument(s), got {}",
+            args.len()
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn nonneg_int(v: &Value, what: &str) -> Result<i128, String> {
+    match v {
+        Value::Number(n) => {
+            if !n.is_integer() {
+                return Err(format!("{what} requires an integer, got {}", n.display_exact()));
+            }
+            let i = n
+                .to_i128_exact()
+                .ok_or_else(|| format!("{what} integer is out of supported i128 range"))?;
+            if i < 0 {
+                return Err(format!("{what} requires a nonnegative energy, got {i}"));
+            }
+            Ok(i)
+        }
+        other => Err(format!(
+            "{what} requires a nonnegative integer energy, got {}",
+            other.type_name()
+        )),
+    }
+}
+
+fn signed_num(v: &Value, what: &str) -> Result<Fraction, String> {
+    match v {
+        Value::Number(n) => Ok(n.clone()),
+        other => Err(format!("{what} requires a number, got {}", other.type_name())),
+    }
+}
+
+fn num(n: i128) -> Value {
+    Value::Number(Fraction::from_i128(n))
+}
+
+fn state_fields(et: i128, ef: i128) -> Result<BTreeMap<String, Value>, String> {
+    let energy = et
+        .checked_add(ef)
+        .ok_or_else(|| "hull_state: energy overflow".to_string())?;
+    let flux = et
+        .checked_sub(ef)
+        .ok_or_else(|| "hull_state: flux overflow".to_string())?;
+    let bias = if energy == 0 {
+        Fraction::zero()
+    } else {
+        Fraction::new(flux, energy)?
+    };
+    let higher = if flux >= 0 { 1 } else { 0 };
+    let forced = if et > 0 && ef == 0 {
+        1
+    } else if ef > 0 && et == 0 {
+        -1
+    } else {
+        0
+    };
+    let tie = if et == ef { 1 } else { 0 };
+    let mut m = BTreeMap::new();
+    m.insert("energy".to_string(), num(energy));
+    m.insert("flux".to_string(), num(flux));
+    m.insert("bias".to_string(), Value::Number(bias));
+    m.insert("low".to_string(), num(-energy));
+    m.insert("high".to_string(), num(energy));
+    m.insert("higher".to_string(), num(higher));
+    m.insert("forced".to_string(), num(forced));
+    m.insert("tie".to_string(), num(tie));
+    m.insert(
+        "dead".to_string(),
+        num(if energy == 0 { 1 } else { 0 }),
+    );
+    Ok(m)
+}
+
+pub fn call(name: &str, args: Vec<Value>) -> Result<Value, String> {
+    match name {
+        "hull_state" => {
+            expect_args(&args, 2, name)?;
+            let et = nonneg_int(&args[0], "hull_state e_true")?;
+            let ef = nonneg_int(&args[1], "hull_state e_false")?;
+            Ok(Value::Struct("hull_state".to_string(), state_fields(et, ef)?))
+        }
+        "hull_flux" => {
+            expect_args(&args, 2, name)?;
+            let et = nonneg_int(&args[0], "hull_flux e_true")?;
+            let ef = nonneg_int(&args[1], "hull_flux e_false")?;
+            Ok(num(
+                et.checked_sub(ef)
+                    .ok_or_else(|| "hull_flux: overflow".to_string())?,
+            ))
+        }
+        "hull_bias" => {
+            expect_args(&args, 2, name)?;
+            let et = nonneg_int(&args[0], "hull_bias e_true")?;
+            let ef = nonneg_int(&args[1], "hull_bias e_false")?;
+            let energy = et
+                .checked_add(ef)
+                .ok_or_else(|| "hull_bias: energy overflow".to_string())?;
+            if energy == 0 {
+                Ok(Value::Number(Fraction::zero()))
+            } else {
+                let flux = et
+                    .checked_sub(ef)
+                    .ok_or_else(|| "hull_bias: flux overflow".to_string())?;
+                Ok(Value::Number(Fraction::new(flux, energy)?))
+            }
+        }
+        "hull_higher" => {
+            expect_args(&args, 2, name)?;
+            let et = nonneg_int(&args[0], "hull_higher e_true")?;
+            let ef = nonneg_int(&args[1], "hull_higher e_false")?;
+            Ok(num(if et >= ef { 1 } else { 0 }))
+        }
+        "hull_forced" => {
+            expect_args(&args, 2, name)?;
+            let et = nonneg_int(&args[0], "hull_forced e_true")?;
+            let ef = nonneg_int(&args[1], "hull_forced e_false")?;
+            Ok(num(if et > 0 && ef == 0 {
+                1
+            } else if ef > 0 && et == 0 {
+                -1
+            } else {
+                0
+            }))
+        }
+        "hull_band" => {
+            expect_args(&args, 2, name)?;
+            let e = nonneg_int(&args[0], "hull_band energy")?;
+            let k = nonneg_int(&args[1], "hull_band scale k")?;
+            if k > 120 {
+                return Err(format!("hull_band: scale k={k} exceeds supported maximum 120"));
+            }
+            let volume = 1i128 << k;
+            if e > volume {
+                return Err(format!(
+                    "hull_band: energy e={e} exceeds cell volume 2^{k}={volume}"
+                ));
+            }
+            let band = if e == 0 {
+                0
+            } else if 2 * e <= volume {
+                1
+            } else {
+                2
+            };
+            Ok(num(band))
+        }
+        "hull_phase" => {
+            expect_args(&args, 2, name)?;
+            let e = nonneg_int(&args[0], "hull_phase energy")?;
+            let k = nonneg_int(&args[1], "hull_phase scale k")?;
+            if k > 120 {
+                return Err(format!("hull_phase: scale k={k} exceeds supported maximum 120"));
+            }
+            let volume = 1i128 << k;
+            if e > volume {
+                return Err(format!(
+                    "hull_phase: energy e={e} exceeds cell volume 2^{k}={volume}"
+                ));
+            }
+            Ok(Value::Number(Fraction::new(e, volume)?))
+        }
+        "hull_dictionary" => {
+            expect_args(&args, 2, name)?;
+            let et = nonneg_int(&args[0], "hull_dictionary e_true")?;
+            let ef = nonneg_int(&args[1], "hull_dictionary e_false")?;
+            let energy = et
+                .checked_add(ef)
+                .ok_or_else(|| "hull_dictionary: energy overflow".to_string())?;
+            let flux_nonneg = if et >= ef { 1 } else { 0 };
+            let mut m = BTreeMap::new();
+            m.insert("higher_branch".to_string(), num(if flux_nonneg == 1 { 1 } else { 0 }));
+            m.insert("flux_nonneg".to_string(), num(flux_nonneg));
+            m.insert("freq_ge".to_string(), num(if et >= ef { 1 } else { 0 }));
+            // satWalshCoeffAt ≤ 0 ⇔ E_false − E_true ≤ 0 ⇔ flux ≥ 0
+            m.insert(
+                "walsh_nonneg".to_string(),
+                num(if ef <= et { 1 } else { 0 }),
+            );
+            // q_true = E_true / E；q_true ≥ 1/2 ⇔ 2·E_true ≥ E（E=0 时字典前提不成立，记 0）
+            let q_true = if energy == 0 {
+                Fraction::zero()
+            } else {
+                Fraction::new(et, energy)?
+            };
+            let q_ge_half = if energy > 0 && 2 * et >= energy { 1 } else { 0 };
+            m.insert("q_true".to_string(), Value::Number(q_true));
+            m.insert("q_ge_half".to_string(), num(q_ge_half));
+            Ok(Value::Struct("hull_dictionary".to_string(), m))
+        }
+        "hull_flux_cell" => {
+            expect_args(&args, 3, name)?;
+            let fp = signed_num(&args[0], "hull_flux_cell parent flux")?;
+            let ft = signed_num(&args[1], "hull_flux_cell true-child flux")?;
+            let ff = signed_num(&args[2], "hull_flux_cell false-child flux")?;
+            // 闭 1-形式残差 = f_parent − f_true − f_false（应为 0）
+            Ok(Value::Number(fp - ft - ff))
+        }
+        "hull_average" => {
+            expect_args(&args, 1, name)?;
+            let xs = match &args[0] {
+                Value::Array(a) => a,
+                other => {
+                    return Err(format!(
+                        "hull_average requires an array of numbers, got {}",
+                        other.type_name()
+                    ))
+                }
+            };
+            if xs.is_empty() {
+                return Err("hull_average requires a nonempty boundary table".to_string());
+            }
+            let mut sum = Fraction::zero();
+            for x in xs.iter() {
+                let n = signed_num(x, "hull_average entry")?;
+                sum = sum + n;
+            }
+            let len = Fraction::from_i128(xs.len() as i128);
+            Ok(Value::Number(sum.checked_div(&len)?))
+        }
+        _ => Err(format!("unknown hull builtin {name:?}")),
+    }
+}

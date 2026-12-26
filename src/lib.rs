@@ -11,6 +11,7 @@ pub mod constfold;
 pub mod energy;
 pub mod fraction;
 pub mod holo;
+pub mod hull;
 pub mod rustgen;
 pub mod ops;
 pub mod pnp_math;

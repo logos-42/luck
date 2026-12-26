@@ -32,9 +32,17 @@ Luck 用于数学建模、形式验证与语言实验，**不是**通用工程�
   边界比特只计一次（`da + db - shared`）。
   边界：内部 `Number` 仍用精确有理数以保证速度，几何层是精确代数读出层
   （`examples/energy_projection.luck`），`dim <= 120`，不做开方/欧氏度量计算。
+- **知识凸包**（`src/hull.rs`，来自 P-NP `PhaseFluxHull`/`PhaseBiasHull`/
+  `PhaseHullSynthesis`/`PhaseBiasMartingale`/`PhaseBoundaryAverage`）：
+  `hull_state(e_true, e_false)` 给出能量、带符号通量、偏差、凸包区间 `[-E,E]`、
+  强制/平手/死标志；`hull_dictionary` 给出 1 bit 的五种等价读法（高能支/通量符号/
+  频率比较/Walsh 符号/`q>=1/2`）；`hull_band(e,k)` 给出三条相位带（死/中间/上半）；
+  `hull_flux_cell` 检验闭 1-形式恒等式；`hull_average` 是边界表平均。边界表/1-bit
+  投影也用于 `next_token(s,i)` 词法原语（一次返回 `[下一位置, token]` 的边界查询），
+  自编译 tokenizer 缩短、stage2 降到 427,028 条 VM 指令。
 - **运行时**：静态分析、常量折叠优化、可验证 Luck-ASM 后端、资源限制。字符串与数组
   引用计数共享（克隆 O(1)）；字符串下标首次访问后 O(1)；编译器把 `x = x + ...`
-  链下降为就地 `ADD_GLOBAL`/`ADD_LOCAL`。在栈式 VM 上自编译 `luckc.luck` 约 0.08 秒（401,132 条 VM 指令，落在默认
+  链下降为就地 `ADD_GLOBAL`/`ADD_LOCAL`。在栈式 VM 上自编译 `luckc.luck` 约 0.08 秒（346,363 条 VM 指令，落在默认
   100 万步预算内），Rust 编译器约 4 毫秒。两个编译器都使用分支式布尔代码生成、
   超级指令（`LOCAL_CMP_*`、`LOCAL_LEN_CMP_*`、`INDEX_LL/GG/LG/GL`、`EQ_STR` 等）、
   就地字符串/数组累加（`ADD_*`、`APPEND_*`，写时复制安全），VM 运行时跳过
