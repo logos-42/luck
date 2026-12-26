@@ -1298,7 +1298,7 @@ fn pnp_math_error_handling() {
 #[test]
 fn asm_optimizer_semantics_and_safe_constant_folding() {
     // 小常数折叠、行内标签与控制流保持；大幂运算不得被优化器吞掉。
-    let asm = "start: PUSH 2\nPUSH 3\nADD\nPUSH 5\nEQ\nASSERT_TRUE\nPUSH 0\nJZ done\nPUSH 99\nHALT\ndone: HALT\n";
+    let asm = "start: PUSH 2\nPUSH 3\nADD\nPUSH 5\nEQ\nASSERT_TRUE\nPUSH 0\nJZ done\nPUSH 99\nPRINT\nHALT\ndone: HALT\n";
     let instrs = parse_asm(asm).unwrap();
     verify_asm(&instrs).unwrap();
     let opt = optimize_asm(&instrs);
@@ -1329,6 +1329,72 @@ fn asm_optimizer_semantics_and_safe_constant_folding() {
     let cfg = VmConfig { max_value_bits: 128, ..VmConfig::default() };
     let err = run_asm_with_config(&instrs, &cfg).unwrap_err();
     assert!(err.message.contains("value size limit"), "{err}");
+
+    // 小常数条件分支可折叠为无条件跳转或删除，且保持输出语义。
+    let branch_src = "PUSH 0\nJNZ skipped\nPUSH 7\nPRINT_NAMED \"value\"\nLABEL skipped\nHALT\n";
+    let branch = parse_asm(branch_src).unwrap();
+    verify_asm(&branch).unwrap();
+    let branch_opt = optimize_asm(&branch);
+    verify_asm(&branch_opt).unwrap();
+    assert!(branch_opt.len() < branch.len());
+    assert!(!branch_opt.iter().any(|i| matches!(i, luck::asm::AsmInstr::Jnz(_))));
+    let orig_branch = run_asm(&branch).unwrap();
+    let opt_branch = run_asm(&branch_opt).unwrap();
+    assert_eq!(orig_branch.outputs, opt_branch.outputs);
+    assert_eq!(orig_branch.outputs, vec!["value = 7".to_string()]);
+
+    let jump_src = "PUSH 0\nJZ done\nPUSH 1\nPRINT\nLABEL done\nHALT\n";
+    let jump = parse_asm(jump_src).unwrap();
+    verify_asm(&jump).unwrap();
+    let jump_opt = optimize_asm(&jump);
+    verify_asm(&jump_opt).unwrap();
+    assert!(jump_opt.len() < jump.len());
+    assert!(run_asm(&jump_opt).unwrap().outputs.is_empty());
+
+    // 超过 64 位折叠阈值的大常数条件必须保留，不能绕过 VM 数值大小限制。
+    let big = "1".repeat(100);
+    let huge_branch_src = format!("PUSH {big}\nJZ done\nHALT\nLABEL done\nHALT\n");
+    let huge_branch = parse_asm(&huge_branch_src).unwrap();
+    verify_asm(&huge_branch).unwrap();
+    let huge_opt = optimize_asm(&huge_branch);
+    assert!(huge_opt.iter().any(|i| matches!(i, luck::asm::AsmInstr::Jz(_))));
+    verify_asm(&huge_opt).unwrap();
+    let err = run_asm_with_config(&huge_opt, &cfg).unwrap_err();
+    assert!(err.message.contains("value size limit"), "{err}");
+}
+
+#[test]
+fn assembly_stack_verifier_enforces_discipline_and_scopes() {
+    // 栈下溢、控制流深度不一致、HALT 泄漏栈值与非法返回必须在执行前报错。
+    assert!(verify_asm(&parse_asm("ADD\nHALT\n").unwrap()).is_err());
+    assert!(verify_asm(&parse_asm("PUSH 1\nADD\nHALT\n").unwrap()).is_err());
+    assert!(verify_asm(&parse_asm("BUILTIN len 1\nHALT\n").unwrap()).is_err());
+    assert!(verify_asm(&parse_asm("PUSH 1\nHALT\n").unwrap()).is_err());
+    assert!(verify_asm(&parse_asm("PUSH 1\nJZ done\nPUSH 2\nLABEL done\nHALT\n").unwrap()).is_err());
+    assert!(verify_asm(&parse_asm("PUSH 1\nRET\n").unwrap()).is_err());
+    assert!(verify_asm(&parse_asm("PUSH 1\nLOAD_GLOBAL x\nHALT\n").unwrap()).is_err());
+    assert!(verify_asm(&parse_asm("STORE_LOCAL x\nHALT\n").unwrap()).is_err());
+    assert!(verify_asm(&parse_asm("HALT\nFUNC f x\nLABEL fn_f\nLOAD_LOCAL y\nRET\n").unwrap()).is_err());
+    assert!(verify_asm(&parse_asm("HALT\nFUNC f x\nLABEL fn_f\nPUSH 1\nPUSH 2\nRET\n").unwrap()).is_err());
+    assert!(verify_asm(&parse_asm("HALT\nFUNC f x\nLABEL fn_f\nPUSH 1\n").unwrap()).is_err());
+    assert!(verify_asm(&parse_asm("PUSH 1\nFUNC f\nLABEL fn_f\nPUSH 2\nRET\n").unwrap()).is_err());
+    assert!(verify_asm(&parse_asm("HALT\nFUNC f x\nLABEL fn_f\nHALT\n").unwrap()).is_err());
+    assert!(verify_asm(&parse_asm("JMP nowhere\nHALT\n").unwrap()).is_err());
+
+    // 合法递归函数、函数内局部变量与参数读取通过验证并正确执行。
+    let good = parse_asm(
+        "PUSH 4\nCALL fact 1\nPRINT_NAMED \"fact\"\nHALT\n         FUNC fact n\nLABEL fn_fact\n         LOAD_LOCAL n\nPUSH 1\nLE\nJZ rec\n         PUSH 1\nRET\n         LABEL rec\nLOAD_LOCAL n\nLOAD_LOCAL n\nPUSH 1\nSUB\nCALL fact 1\nMUL\nRET\n",
+    )
+    .unwrap();
+    verify_asm(&good).unwrap();
+    let res = run_asm(&good).unwrap();
+    assert!(res.outputs.iter().any(|s| s == "fact = 24"), "{:?}", res.outputs);
+
+    // 动态 DET_N 维数无法静态确定，但驱动它的至少一个维数值必须存在。
+    let det = parse_asm("PUSH 1\nPUSH 2\nPUSH 3\nPUSH 4\nPUSH 2\nDET_N\nPRINT_NAMED \"det\"\nHALT\n").unwrap();
+    verify_asm(&det).unwrap();
+    assert!(run_asm(&det).unwrap().outputs.iter().any(|s| s == "det = -2"));
+    assert!(verify_asm(&parse_asm("DET_N\nHALT\n").unwrap()).is_err());
 }
 
 #[test]

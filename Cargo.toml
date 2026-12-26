@@ -2,6 +2,7 @@
 name = "luck"
 version = "0.1.4"
 edition = "2021"
+license = "MIT"
 description = "Luck: a phase-vibration-rooted gravity-control and mathematical programming language with a stack-assembly backend"
 
 [lib]

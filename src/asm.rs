@@ -1069,7 +1069,10 @@ pub fn compile_program(program: &[Stmt], analysis: &Analysis) -> Result<Vec<AsmI
     let expanded = crate::modules::expand_modules(program)?;
     let mut c = Compiler::new(analysis);
     c.compile_program(&expanded)?;
-    Ok(optimize_asm(&c.instrs))
+    let optimized = optimize_asm(&c.instrs);
+    // 编译产物必须先通过静态验证，确保高层与汇编两条执行路径共享严格的栈/作用域约束。
+    verify_asm(&optimized)?;
+    Ok(optimized)
 }
 
 /// 常量折叠仅限小的精确值，使优化器在严格的
@@ -1210,6 +1213,32 @@ pub fn optimize_asm(instrs: &[AsmInstr]) -> Vec<AsmInstr> {
                         continue;
                     }
                 }
+                // 小常量的真假可静态确定；限制位长以保留大常数触发的运行时
+                // `max_value_bits` 检查，避免优化掩盖资源限制错误。
+                if let (AsmInstr::Push(a), AsmInstr::Jz(target)) =
+                    (&current[i], &current[i + 1])
+                {
+                    if a.bit_len() <= FOLD_MAX_BITS {
+                        if a.is_zero() {
+                            out.push(AsmInstr::Jmp(target.clone()));
+                        }
+                        i += 2;
+                        changed = true;
+                        continue;
+                    }
+                }
+                if let (AsmInstr::Push(a), AsmInstr::Jnz(target)) =
+                    (&current[i], &current[i + 1])
+                {
+                    if a.bit_len() <= FOLD_MAX_BITS {
+                        if !a.is_zero() {
+                            out.push(AsmInstr::Jmp(target.clone()));
+                        }
+                        i += 2;
+                        changed = true;
+                        continue;
+                    }
+                }
             }
             out.push(current[i].clone());
             i += 1;
@@ -1305,13 +1334,256 @@ fn is_asm_ident(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$'))
 }
 
+/// 将栈深度状态加入控制流工作表，并检查合流点深度是否一致。
+fn enqueue_stack_state(
+    pc: usize,
+    depth: Option<usize>,
+    states: &mut BTreeMap<usize, Option<usize>>,
+    queue: &mut std::collections::VecDeque<(usize, Option<usize>)>,
+) -> Result<(), LangError> {
+    match states.get(&pc) {
+        None => {
+            states.insert(pc, depth);
+            queue.push_back((pc, depth));
+            Ok(())
+        }
+        Some(existing) => {
+            let old = *existing;
+            if old == depth {
+                return Ok(());
+            }
+            match (old, depth) {
+                (Some(a), Some(b)) => Err(LangError::new(format!(
+                    "assembly verification: instruction {pc}: inconsistent stack depth across control-flow paths ({a} vs {b})"
+                ))),
+                (None, _) => Ok(()),
+                (Some(_), None) => {
+                    states.insert(pc, None);
+                    queue.push_back((pc, None));
+                    Ok(())
+                }
+            }
+        }
+    }
+}
+
+/// 检查栈中至少有 `need` 个值，并在已知深度时返回弹出后的深度。
+fn stack_need(
+    depth: Option<usize>,
+    need: usize,
+    pc: usize,
+    what: &str,
+) -> Result<Option<usize>, LangError> {
+    match depth {
+        Some(d) if d < need => Err(LangError::new(format!(
+            "assembly verification: instruction {pc}: stack underflow: {what} requires {need} value(s), stack depth is {d}"
+        ))),
+        Some(d) => Ok(Some(d - need)),
+        None => Ok(None),
+    }
+}
+
+/// 在可能未知的栈深度上压入若干结果。
+fn stack_push(depth: Option<usize>, pushes: usize) -> Option<usize> {
+    depth.map(|d| d.saturating_add(pushes))
+}
+
+/// 检查控制流目标未离开当前函数定义区间。
+fn check_stack_target(
+    pc: usize,
+    target: usize,
+    function: Option<(&str, usize, usize)>,
+) -> Result<(), LangError> {
+    if let Some((name, lo, hi)) = function {
+        if target < lo || target >= hi {
+            return Err(LangError::new(format!(
+                "assembly verification: instruction {pc}: control flow leaves function {name:?}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// 返回非控制流、非动态维数指令的固定栈效果 `(弹出数, 压入数)`。
+fn fixed_stack_effect(ins: &AsmInstr) -> Option<(usize, usize)> {
+    use AsmInstr::*;
+    Some(match ins {
+        Field(..) | Region(..) | Snapshot(..) | Mu(..) | Kappa(..) | Flatten(..)
+        | Update(..) | Func(..) | Label(..) | PrintField(..) | AssertField(..) => (0, 0),
+        Push(..) | PushString(..) | LoadField(..) | LoadGlobal(..) | LoadLocal(..)
+        | PushMu(..) | PushMassFactor(..) | PushRci(..) | PushEnergy(..)
+        | PushProgress(..) | PushCost | PushSteps | PushKappa => (0, 1),
+        MakeArray(n) => (*n, 1),
+        MakeStruct(_, keys) => (keys.len(), 1),
+        IndexGet | PhaseAlong => (2, 1),
+        SetField(..) | StoreGlobal(..) | StoreLocal(..) | Print | PrintNamed(..)
+        | AssertTrue => (1, 0),
+        Builtin(_, argc) => (*argc, 1),
+        Neg | Abs | Sqrt | Sin | Cos | Tan | Asin | Acos | Atan | Sinh | Cosh | Tanh
+        | Atanh | Exp | Ln | Ceil | Round | Sign | Conj | Re | Im | Arg | NormSq
+        | CisTurns | SpinorU | GordonXX | Closure | SpinorSign | Threshold | Floor
+        | Not => (1, 1),
+        Add | Sub | Mul | Div | Mod | PowOp | Min | Max | Atan2 | Complex | Polar
+        | Gamma | Rapidity | GordonTx | GordonDet | Norm2 | Pass3 | Capacity | GordonTT
+        | MinDepth | Pow | And | Or | Eq | Ne | Lt | Le | Gt | Ge => (2, 1),
+        NewtonianPhi | EscapeVelocity | OrbitalVelocity | SchwarzschildRadius | Norm3
+        | ProperTime | FlowDeviation | DefectMu | FreqDepth => (3, 1),
+        Dot2 | Dist2 | Cross2 | GramDet2 | LorentzT | LorentzX | Det2 | HoloOk
+        | EnergyMin | GordonProperTime | Rank2MassSq => (4, 1),
+        MinkowskiDot1 | GeodesicInterval | MinEnergyBudget => (5, 1),
+        Dot3 | Dist3 | CrossX | CrossY | CrossZ => (6, 1),
+        Det3 | MinkowskiDot4 => (9, 1),
+        Det4 => (16, 1),
+        Jmp(..) | Jz(..) | Jnz(..) | Call(..) | Ret | Halt | DetN | DotN => return None,
+    })
+}
+
+/// 对入口可达控制流进行栈深度和函数边界检查。
+///
+/// `function` 为 `None` 时分析主程序入口；为 `Some((名称, 起, 止))`
+/// 时分析函数体，要求所有路径以单个返回值 `RET` 结束，且不离开函数区间。
+/// `DET_N`/`DOT_N` 的额外弹出数量依赖运行时维数，遇到后保守标记为未知深度，
+/// 其精确栈检查仍由 VM 执行。
+fn analyze_stack(
+    instrs: &[AsmInstr],
+    labels: &BTreeMap<String, usize>,
+    entry: usize,
+    function: Option<(&str, usize, usize)>,
+) -> Result<(), LangError> {
+    if entry >= instrs.len() {
+        if function.is_some() {
+            return Err(LangError::new(
+                "assembly verification: function entry lies outside program".to_string(),
+            ));
+        }
+        return Ok(());
+    }
+    if let Some((_, lo, hi)) = function {
+        if entry < lo || entry >= hi {
+            return Err(LangError::new(
+                "assembly verification: function entry lies outside its FUNC definition".to_string(),
+            ));
+        }
+    }
+    let mut states: BTreeMap<usize, Option<usize>> = BTreeMap::new();
+    let mut queue = std::collections::VecDeque::new();
+    states.insert(entry, Some(0));
+    queue.push_back((entry, Some(0)));
+
+    while let Some((pc, depth)) = queue.pop_front() {
+        if pc >= instrs.len() {
+            if function.is_some() {
+                return Err(LangError::new(format!(
+                    "assembly verification: instruction {pc}: function falls off end without RET"
+                )));
+            }
+            continue;
+        }
+        let ins = &instrs[pc];
+        if function.is_none() {
+            if let AsmInstr::Func(name, _) = ins {
+                return Err(LangError::new(format!(
+                    "assembly verification: instruction {pc}: main control flow enters function definition {name:?} (expected HALT before functions)"
+                )));
+            }
+        }
+        let mut fallthrough: Option<Option<usize>> = None;
+        match ins {
+            AsmInstr::Jmp(label) => {
+                let target = *labels.get(label).ok_or_else(|| {
+                    LangError::new(format!(
+                        "assembly verification: instruction {pc}: jump to unknown label {label:?}"
+                    ))
+                })?;
+                check_stack_target(pc, target, function)?;
+                enqueue_stack_state(target, depth, &mut states, &mut queue)?;
+            }
+            AsmInstr::Jz(label) | AsmInstr::Jnz(label) => {
+                let after = stack_need(depth, 1, pc, "conditional jump")?;
+                let target = *labels.get(label).ok_or_else(|| {
+                    LangError::new(format!(
+                        "assembly verification: instruction {pc}: jump to unknown label {label:?}"
+                    ))
+                })?;
+                check_stack_target(pc, target, function)?;
+                enqueue_stack_state(target, after, &mut states, &mut queue)?;
+                fallthrough = Some(after);
+            }
+            AsmInstr::Call(_, argc) => {
+                let after = stack_need(depth, *argc, pc, "CALL")?;
+                fallthrough = Some(stack_push(after, 1));
+            }
+            AsmInstr::Ret => {
+                if function.is_none() {
+                    return Err(LangError::new(format!(
+                        "assembly verification: instruction {pc}: RET outside function"
+                    )));
+                }
+                match depth {
+                    Some(1) => {}
+                    Some(d) => {
+                        return Err(LangError::new(format!(
+                            "assembly verification: instruction {pc}: RET requires exactly one return value on the stack (depth {d})"
+                        )));
+                    }
+                    None => {}
+                }
+            }
+            AsmInstr::Halt => {
+                if let Some((name, _, _)) = function {
+                    return Err(LangError::new(format!(
+                        "assembly verification: instruction {pc}: HALT inside function {name:?}; use RET"
+                    )));
+                }
+                match depth {
+                    Some(0) => {}
+                    Some(d) => {
+                        return Err(LangError::new(format!(
+                            "assembly verification: instruction {pc}: HALT requires empty stack (depth {d})"
+                        )));
+                    }
+                    None => {}
+                }
+            }
+            AsmInstr::DetN | AsmInstr::DotN => {
+                let _ = stack_need(depth, 1, pc, "DET_N/DOT_N dimension")?;
+                // 维数决定额外弹出数量；静态分析保守降级为未知深度。
+                fallthrough = Some(None);
+            }
+            other => match fixed_stack_effect(other) {
+                Some((pops, pushes)) => {
+                    let after_pop = stack_need(depth, pops, pc, "instruction")?;
+                    fallthrough = Some(stack_push(after_pop, pushes));
+                }
+                None => {
+                    return Err(LangError::new(format!(
+                        "assembly verification: instruction {pc}: unclassified stack effect"
+                    )));
+                }
+            },
+        }
+        if let Some(next_depth) = fallthrough {
+            let target = pc + 1;
+            check_stack_target(pc, target, function)?;
+            if target < instrs.len() {
+                enqueue_stack_state(target, next_depth, &mut states, &mut queue)?;
+            } else if function.is_some() {
+                return Err(LangError::new(format!(
+                    "assembly verification: instruction {pc}: function falls off end without RET"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// 在执行前静态验证 Luck-ASM 程序。
 ///
-/// 检查标签/函数唯一性与目标、函数参数个数、内建
+/// 检查标签/函数唯一性与目标、函数参数个数、调用参数个数、内建
 /// 名称与固定参数个数、字段/区域/快照/μ 引用、字段长度
-/// 一致性和区域边界。这有意保持结构性：诸如
-/// `DET_N` 等动态尺寸指令的栈效果仍依赖
-/// 运行时维数，由 VM 检查。
+/// 一致性、区域边界、全局/局部变量作用域，以及控制流上的
+/// 栈深度与函数返回纪律。诸如 `DET_N`/`DOT_N` 等动态尺寸
+/// 指令的精确额外弹出数量仍由 VM 在运行时检查。
 #[derive(Clone, Debug, Default)]
 pub struct AsmReport {
     pub instructions: usize,
@@ -1322,7 +1594,7 @@ pub struct AsmReport {
 
 pub fn verify_asm(instrs: &[AsmInstr]) -> Result<AsmReport, LangError> {
     let verr = |pc: usize, msg: String| LangError::new(format!("assembly verification: instruction {pc}: {msg}"));
-    let mut labels: BTreeSet<String> = BTreeSet::new();
+    let mut labels: BTreeMap<String, usize> = BTreeMap::new();
     let mut funcs: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut fields: BTreeMap<String, usize> = BTreeMap::new();
     let mut regions: BTreeMap<String, Vec<usize>> = BTreeMap::new();
@@ -1337,7 +1609,7 @@ pub fn verify_asm(instrs: &[AsmInstr]) -> Result<AsmReport, LangError> {
                 if !is_asm_ident(name) {
                     return Err(verr(pc, format!("invalid label name {name:?}")));
                 }
-                if !labels.insert(name.clone()) {
+                if labels.insert(name.clone(), pc).is_some() {
                     return Err(verr(pc, format!("duplicate label {name:?}")));
                 }
             }
@@ -1428,7 +1700,7 @@ pub fn verify_asm(instrs: &[AsmInstr]) -> Result<AsmReport, LangError> {
     for (pc, ins) in instrs.iter().enumerate() {
         match ins {
             AsmInstr::Jmp(label) | AsmInstr::Jz(label) | AsmInstr::Jnz(label) => {
-                if !labels.contains(label) {
+                if !labels.contains_key(label) {
                     return Err(verr(pc, format!("jump to unknown label {label:?}")));
                 }
             }
@@ -1532,13 +1804,118 @@ pub fn verify_asm(instrs: &[AsmInstr]) -> Result<AsmReport, LangError> {
         }
     }
 
+    // 检查全局变量读取：必须存在同名的 STORE_GLOBAL 赋值。
+    let mut global_stores: BTreeSet<String> = BTreeSet::new();
+    for ins in instrs {
+        if let AsmInstr::StoreGlobal(name) = ins {
+            global_stores.insert(name.clone());
+        }
+    }
+    for (pc, ins) in instrs.iter().enumerate() {
+        if let AsmInstr::LoadGlobal(name) = ins {
+            if !global_stores.contains(name) {
+                return Err(verr(pc, format!(
+                    "LOAD_GLOBAL references variable {name:?} that is never assigned by STORE_GLOBAL"
+                )));
+            }
+        }
+    }
+
+    // 每个 FUNC 定义从其指令开始到下一条 FUNC（或程序末尾）为止。
+    let func_starts: Vec<usize> = instrs
+        .iter()
+        .enumerate()
+        .filter_map(|(pc, ins)| matches!(ins, AsmInstr::Func(..)).then_some(pc))
+        .collect();
+    let mut pc_to_func: Vec<Option<usize>> = vec![None; instrs.len()];
+    let mut func_ranges: Vec<(usize, usize)> = Vec::with_capacity(func_starts.len());
+    for (i, &start) in func_starts.iter().enumerate() {
+        let end = func_starts.get(i + 1).copied().unwrap_or(instrs.len());
+        func_ranges.push((start, end));
+        for slot in &mut pc_to_func[start..end] {
+            *slot = Some(i);
+        }
+    }
+    let mut func_locals: Vec<BTreeSet<String>> = Vec::with_capacity(func_ranges.len());
+    for &(start, end) in &func_ranges {
+        let mut allowed: BTreeSet<String> = BTreeSet::new();
+        for ins in &instrs[start..end] {
+            match ins {
+                AsmInstr::Func(_, params) => {
+                    for p in params {
+                        allowed.insert(p.clone());
+                    }
+                }
+                AsmInstr::StoreLocal(name) => {
+                    allowed.insert(name.clone());
+                }
+                _ => {}
+            }
+        }
+        func_locals.push(allowed);
+    }
+    for (pc, ins) in instrs.iter().enumerate() {
+        match ins {
+            AsmInstr::StoreLocal(_) => {
+                if pc_to_func[pc].is_none() {
+                    return Err(verr(pc, "STORE_LOCAL outside function".to_string()));
+                }
+            }
+            AsmInstr::LoadLocal(name) => {
+                let Some(idx) = pc_to_func[pc] else {
+                    return Err(verr(pc, "LOAD_LOCAL outside function".to_string()));
+                };
+                if !func_locals[idx].contains(name) {
+                    return Err(verr(pc, format!(
+                        "LOAD_LOCAL references local variable {name:?} not declared by a parameter or STORE_LOCAL"
+                    )));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut func_ranges_by_name: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    for (i, &start) in func_starts.iter().enumerate() {
+        if let AsmInstr::Func(name, _) = &instrs[start] {
+            func_ranges_by_name.insert(name.clone(), func_ranges[i]);
+        }
+    }
+    let mut func_entries: Vec<String> = Vec::new();
     for name in funcs.keys() {
         let fn_label = format!("fn_{name}");
-        if !labels.contains(&fn_label) && !labels.contains(name) {
+        let entry = labels
+            .get(&fn_label)
+            .or_else(|| labels.get(name))
+            .copied()
+            .ok_or_else(|| {
+                LangError::new(format!(
+                    "assembly verification: function {name:?} has no entry label {fn_label:?}"
+                ))
+            })?;
+        let (lo, hi) = *func_ranges_by_name.get(name).ok_or_else(|| {
+            LangError::new(format!(
+                "assembly verification: function {name:?} has no FUNC declaration range"
+            ))
+        })?;
+        if entry < lo || entry >= hi {
             return Err(LangError::new(format!(
-                "assembly verification: function {name:?} has no entry label {fn_label:?}"
+                "assembly verification: function {name:?} entry label {fn_label:?} is outside its FUNC definition"
             )));
         }
+        func_entries.push(name.clone());
+    }
+
+    analyze_stack(instrs, &labels, 0, None)?;
+    for name in func_entries {
+        let fn_label = format!("fn_{name}");
+        let entry = labels
+            .get(&fn_label)
+            .or_else(|| labels.get(&name))
+            .copied()
+            .unwrap_or(0);
+        let (lo, hi) = func_ranges_by_name[&name];
+        analyze_stack(instrs, &labels, entry, Some((&name, lo, hi)))?;
     }
 
     Ok(AsmReport {

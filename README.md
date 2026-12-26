@@ -120,7 +120,7 @@ During development you can use `cargo run -- <command> ...` or
 | `check <file.luck> [--json]` | run static analysis and show the optimized plan |
 | `compile <file.luck> [--target plan\|asm] [--json] [-o <file>]` | emit optimized Luck plan or Luck-ASM |
 | `run-asm <file.asm> [--json] [--no-summary]` | assemble, verify, and execute Luck-ASM |
-| `verify-asm <file.asm> [--json]` | statically verify labels, calls, builtin arities, and field/region/mu/snapshot references |
+| `verify-asm <file.asm> [--json]` | statically verify labels, calls, builtin arities, scopes, field/region/mu/snapshot references, control-flow stack depths, and function returns |
 | `asm-opt <file.asm> [-o <file>]` | verify, apply the semantics-preserving Luck-ASM peephole optimizer, verify again, and emit assembly |
 | `fmt <file.luck> [--write\|--check]` | canonical formatter / round-trip check |
 | `bench <file.luck> [--iterations N] [--json]` | benchmark the optimized Luck-ASM kernel (compile/run timings, steps, outputs) |
@@ -391,13 +391,16 @@ unchanged by the optimizer.
 At the Luck-ASM layer, `optimize_asm` (used by `compile_program` and exposed
 by `asm-opt`) performs only semantics-preserving peephole rewrites on small
 exact numeric constants (64-bit folded-value budget), folds adjacent unary/binary
-arithmetic, comparisons, and logical `NOT`/`AND`/`OR`, and removes a `JMP`
-whose target is the immediately following label. It never reorders, merges, or
-drops field controls, phase operations, calls, I/O, assertions, or operations
-that can error (division by zero, huge powers, domain errors). Because folding
-is capped at 64 bits, a large intermediate such as `2 ** 1000` is never hidden
-from `VmConfig::max_value_bits`; the VM reports the resource-limit error
-exactly as in the unoptimized program.
+arithmetic, comparisons, logical `NOT`/`AND`/`OR`, and constant `JZ`/`JNZ`
+branches whose condition fits that budget, and removes a `JMP` whose target is
+the immediately following label. It never reorders, merges, or drops field
+controls, phase operations, calls, I/O, assertions, or operations that can
+error (division by zero, huge powers, domain errors). Because folding is capped
+at 64 bits, a large intermediate such as `2 ** 1000` or a huge constant branch
+condition is never hidden from `VmConfig::max_value_bits`; the VM reports the
+resource-limit error exactly as in the unoptimized program. `compile_program`
+verifies its optimized output before returning it, so a compiler bug cannot
+produce unchecked assembly silently.
 
 ## Luck-ASM backend
 
@@ -413,9 +416,20 @@ The assembler accepts `LABEL name`, `name:`, and inline labels such as
 declared builtin names/arities, field length agreement, region bounds, and all
 field/region/mu/snapshot references. It also rejects duplicate `KAPPA`
 declarations and `ASSERT_FIELD` value-count mismatches. The parser enforces
-each instruction's operand count and rejects extra trailing tokens. The
-verifier is structural: dynamically sized stack effects such as `DET_N` are
-also checked at runtime by the VM.
+each instruction's operand count and rejects extra trailing tokens.
+
+Stack and scope verification is control-flow sensitive: every reachable path is
+checked for fixed stack underflow, conditional/`CALL`/`BUILTIN` operand depth,
+inconsistent stack depths at merged labels, an empty stack at `HALT`, and exactly
+one return value at `RET`. Functions may only fall through to `RET` (not `HALT`
+or past their `FUNC` definition), and main control flow may not enter a function
+definition. `STORE_LOCAL`/`LOAD_LOCAL` are rejected outside functions, and every
+`LOAD_LOCAL` must name a parameter or a local assigned by `STORE_LOCAL`; every
+`LOAD_GLOBAL` must have a matching `STORE_GLOBAL` assignment somewhere in the
+program. Dynamically sized `DET_N`/`DOT_N` stack effects depend on a runtime
+dimension: the verifier requires the dimension value to be present, conservatively
+treats the resulting depth as unknown, and the VM still performs the exact
+dimension/stack checks at runtime.
 
 The ISA includes:
 
@@ -538,3 +552,7 @@ HALT
 - Modules flatten to qualified names at analysis/compile time; there is no
   package registry, visibility system, or mutually recursive cross-file type
   system. Imports are plain file inclusion with cycle detection.
+
+## License
+
+Released under the [MIT License](LICENSE).
