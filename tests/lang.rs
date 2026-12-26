@@ -2409,3 +2409,13 @@ fn knowledge_hull_flux_bias_bands_dictionary_and_boundary_average() {
     assert!(run_source("let a = hull_average([])\n").is_err());
     assert!(run_source("let b = hull_band(9, 3)\n").is_err());
 }
+
+#[test]
+fn knowledge_hull_band_graph_spectrum_gap_and_rigidity() {
+    let src = "assert hull_band_graph(0, 0, 0) == 1\nassert hull_band_graph(1, 2, 2) == 0\nassert hull_band_graph(2, 2, 1) == 1\nassert hull_children_sum(7, 3) == 10\nassert hull_child_phase_le_two(3/10, 6/10, 0) == 1\nassert hull_gap(3) == 1/8\nassert hull_threshold_live(1/16, 3, 1) == 1\nlet sp = hull_spectrum([1, 0, 1/2, 0])\nassert sp.mean == 3/8\nassert hull_spectrum_equal([1, 0, 1/2, 0], [0, 1/2, 0, 1]) == 1\nassert hull_rigidity([0, 0]) == 0\nassert hull_rigidity([1, 1]) == 1\nassert hull_rigidity([1, 0]) == 2\nprint hull_gap(2)\n";
+    let res = run(src);
+    assert!(res.outputs.join("\n").contains("0.25"));
+    assert!(run_source("let x = hull_band_graph(3, 0, 0)\n").is_err());
+    assert!(run_source("let x = hull_threshold_live(1/2, 3, 1)\n").is_err());
+    assert!(run_source("let x = hull_spectrum([])\n").is_err());
+}

@@ -18,6 +18,7 @@
 
 let TOKS = []
 let KINDS = []
+let BRACE_END = []
 # 边界表：token 类别（0 ident,1 num,2 string,3 ==,4 !=,5 <,6 <=,7 >,8 >=,
 # 9 +,10 -,11 *,12 /,13 %%,14 (,15 ),16 [,17 ],18 {,19 },20 ,,21 .,22 =,23 其他）
 let PREC_K = [0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 3, 3, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
@@ -573,21 +574,18 @@ fn gen_while() {
 }
 
 fn skip_fn() {
+  # 边界表：括号配对一次算好（BRACE_END），函数体跳过 O(1) 查表。
   set POS = POS + 1
-  while POS < len(TOKS) and TOKS[POS] != "{" {
+  while POS < len(TOKS) and KINDS[POS] != 18 {
     set POS = POS + 1
   }
-  set POS = POS + 1
-  let depth = 1
-  while depth > 0 and POS < len(TOKS) {
-    let tk = TOKS[POS]
-    if tk == "{" {
-      set depth = depth + 1
+  if POS < len(TOKS) {
+    let close = BRACE_END[POS]
+    if close >= 0 {
+      set POS = close + 1
+    } else {
+      set POS = len(TOKS)
     }
-    else if tk == "}" {
-      set depth = depth - 1
-    }
-    set POS = POS + 1
   }
 }
 
@@ -724,16 +722,11 @@ fn scan_fn() {
   let _c81 = expect(")")
   let _c82 = expect("{")
   let start = POS - 1
-  let depth = 1
-  while depth > 0 and POS < len(TOKS) {
-    let tk = TOKS[POS]
-    if tk == "{" {
-      set depth = depth + 1
-    }
-    else if tk == "}" {
-      set depth = depth - 1
-    }
-    set POS = POS + 1
+  let close = BRACE_END[start]
+  if close >= 0 {
+    set POS = close + 1
+  } else {
+    set POS = len(TOKS)
   }
   let end = POS - 1
   set FN_NAMES = append(FN_NAMES, name)
@@ -748,15 +741,16 @@ fn pre_scan() {
   let depth = 0
   while POS < len(TOKS) {
     let t = TOKS[POS]
-    if t == "{" {
+    let kd = KINDS[POS]
+    if kd == 18 {
       set depth = depth + 1
       set POS = POS + 1
     }
-    else if t == "}" {
+    else if kd == 19 {
       set depth = depth - 1
       set POS = POS + 1
     }
-    else if t == "fn" and depth == 0 {
+    else if kd == 0 and t == "fn" and depth == 0 {
       let _c83 = scan_fn()
     }
     else {
@@ -769,14 +763,15 @@ fn gen_program() {
   set POS = 0
   let depth = 0
   while POS < len(TOKS) {
-    if TOKS[POS] == "fn" and depth == 0 {
+    let kd = KINDS[POS]
+    if kd == 0 and TOKS[POS] == "fn" and depth == 0 {
       let _c84 = skip_fn()
     }
-    else if TOKS[POS] == "{" {
+    else if kd == 18 {
       set depth = depth + 1
       set POS = POS + 1
     }
-    else if TOKS[POS] == "}" {
+    else if kd == 19 {
       set depth = depth - 1
       set POS = POS + 1
     }
@@ -831,6 +826,7 @@ fn gen_functions() {
 # ── 编译入口 ────────────────────────────────────────────────────────────────
 fn compile(src) {
   set TOKS = tokenize(src)
+  set BRACE_END = brace_pairs(TOKS)
   set POS = 0
   set LABELS = 0
   set OUTLINES = []

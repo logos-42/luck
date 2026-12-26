@@ -758,6 +758,44 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
             let j = scan_run(&text, start, &stops, false);
             Ok(Value::Number(Fraction::from_i128(j as i128)))
         }
+        "brace_pairs" => {
+            expect_args(&args, 1, name)?;
+            let toks = match &args[0] {
+                Value::Array(a) => a,
+                other => {
+                    return Err(format!(
+                        "brace_pairs requires an array of token strings, got {}",
+                        other.type_name()
+                    ))
+                }
+            };
+            let mut ends: Vec<i128> = vec![-1; toks.len()];
+            let mut stack: Vec<usize> = Vec::new();
+            for (i, t) in toks.iter().enumerate() {
+                let text = match t {
+                    Value::String(t) => t.as_str(),
+                    other => {
+                        return Err(format!(
+                            "brace_pairs expects token strings, got {} at index {i}",
+                            other.type_name()
+                        ))
+                    }
+                };
+                if text == "{" {
+                    stack.push(i);
+                } else if text == "}" {
+                    if let Some(open) = stack.pop() {
+                        ends[open] = i as i128;
+                    }
+                }
+            }
+            // 未闭合的开括号保持 -1（调用方视为扫到文件尾）
+            Ok(Value::array(
+                ends.into_iter()
+                    .map(|x| Value::Number(Fraction::from_i128(x)))
+                    .collect(),
+            ))
+        }
         "next_token" => {
             expect_args(&args, 2, name)?;
             let text = match &args[0] {

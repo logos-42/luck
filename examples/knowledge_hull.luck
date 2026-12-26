@@ -71,3 +71,46 @@ assert hull_average([0, 0, 0, 0]) == 0
 assert hull_average([1, 0]) == 1/2
 
 print "知识凸包通过"
+
+# ── 凸包 5-10 新律（PhaseBandGraph / PhaseSpectrumHull / PhaseTransitionAlgebra /
+# PhaseMaximumPrinciple / HullOverview）──
+# 两支和 = 父能量；三带转移图：D→(D,D)，M→至少一活且非(H,H)，H→两支活且至少一支 H
+assert hull_children_sum(7, 3) == 10
+assert hull_band_graph(0, 0, 0) == 1
+assert hull_band_graph(0, 1, 0) == 0
+assert hull_band_graph(1, 1, 1) == 1
+assert hull_band_graph(1, 2, 1) == 1
+assert hull_band_graph(1, 2, 2) == 0
+assert hull_band_graph(1, 0, 0) == 0
+assert hull_band_graph(2, 2, 1) == 1
+assert hull_band_graph(2, 2, 2) == 1
+assert hull_band_graph(2, 2, 0) == 0
+assert hull_band_graph(2, 1, 1) == 0
+# 子相位 <= 2 * 父相位（0.6 <= 2*0.3）
+assert hull_child_phase_le_two(3/10, 6/10, 0) == 1
+assert hull_child_phase_le_two(3/10, 7/10, 0) == 0
+# 相位间隙：活相位 >= 2^-k；阈值低于间隙时阈值判定 = 活性判定
+assert hull_gap(3) == 1/8
+assert hull_gap(0) == 1
+assert hull_threshold_live(1/16, 3, 1) == 1
+assert hull_threshold_live(1/16, 3, 0) == 1
+# 边界谱（多重集）：相同谱 => 相同父相位；母相位 = 谱的平均 = 边界平均
+let sp1 = hull_spectrum([1, 0, 1/2, 0])
+let sp2 = hull_spectrum([0, 1/2, 0, 1])
+assert sp1.len == 4
+assert sp1.sum == 3/2
+assert sp1.mean == 3/8
+assert sp1.min == 0
+assert sp1.max == 1
+assert hull_spectrum_equal([1, 0, 1/2, 0], [0, 1/2, 0, 1]) == 1
+assert hull_spectrum_equal([1, 0], [0, 0]) == 0
+assert sp1.mean == hull_average([1, 0, 1/2, 0])
+# 最大/最小原理与刚性：边界全 0 => 父 0；边界全 1 => 父 1
+assert hull_rigidity([0, 0, 0, 0]) == 0
+assert hull_rigidity([1, 1, 1, 1]) == 1
+assert hull_rigidity([1, 0, 1, 1]) == 2
+# 三带分裂（PhaseBandGraph）：p=3/8 中间带，两支和为 2p=3/4，不能两支都 >1/2
+assert hull_phase(3, 3) == 3/8
+assert hull_phase(2, 2) == 1/2
+assert hull_phase(3, 2) == 3/4
+print "知识凸包十块通过"

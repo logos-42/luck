@@ -17,10 +17,12 @@ use std::collections::BTreeMap;
 /// 本模块内建函数固定参数个数。
 pub fn arity(name: &str) -> Option<usize> {
     match name {
-        "hull_average" => Some(1),
+        "hull_average" | "hull_spectrum" | "hull_rigidity" | "hull_gap" => Some(1),
         "hull_state" | "hull_dictionary" | "hull_band" | "hull_flux" | "hull_bias"
-        | "hull_higher" | "hull_forced" | "hull_phase" => Some(2),
-        "hull_flux_cell" => Some(3),
+        | "hull_higher" | "hull_forced" | "hull_phase" | "hull_children_sum"
+        | "hull_spectrum_equal" => Some(2),
+        "hull_flux_cell" | "hull_band_graph" | "hull_threshold_live"
+        | "hull_child_phase_le_two" => Some(3),
         _ => None,
     }
 }
@@ -107,6 +109,45 @@ fn state_fields(et: i128, ef: i128) -> Result<BTreeMap<String, Value>, String> {
         num(if energy == 0 { 1 } else { 0 }),
     );
     Ok(m)
+}
+
+fn nums_array(v: &Value, what: &str) -> Result<Vec<Fraction>, String> {
+    let xs = match v {
+        Value::Array(a) => a,
+        other => {
+            return Err(format!(
+                "{what} requires an array of numbers, got {}",
+                other.type_name()
+            ))
+        }
+    };
+    let mut out = Vec::with_capacity(xs.len());
+    for x in xs.iter() {
+        out.push(signed_num(x, what)?);
+    }
+    Ok(out)
+}
+
+fn sorted_nums(mut v: Vec<Fraction>) -> Vec<Fraction> {
+    v.sort_by(|a, b| {
+        let d = a.clone() - b.clone();
+        if d.is_zero() {
+            std::cmp::Ordering::Equal
+        } else if d.is_negative() {
+            std::cmp::Ordering::Less
+        } else {
+            std::cmp::Ordering::Greater
+        }
+    });
+    v
+}
+
+fn band_ok(b: i128) -> Result<i128, String> {
+    if (0..=2).contains(&b) {
+        Ok(b)
+    } else {
+        Err(format!("band must be 0, 1 or 2, got {b}"))
+    }
 }
 
 pub fn call(name: &str, args: Vec<Value>) -> Result<Value, String> {
@@ -232,6 +273,145 @@ pub fn call(name: &str, args: Vec<Value>) -> Result<Value, String> {
             let ff = signed_num(&args[2], "hull_flux_cell false-child flux")?;
             // 闭 1-形式残差 = f_parent − f_true − f_false（应为 0）
             Ok(Value::Number(fp - ft - ff))
+        }
+        "hull_band_graph" => {
+            expect_args(&args, 3, name)?;
+            let pb = band_ok(nonneg_int(&args[0], "hull_band_graph parent band")?)?;
+            let tb = band_ok(nonneg_int(&args[1], "hull_band_graph true child band")?)?;
+            let fb = band_ok(nonneg_int(&args[2], "hull_band_graph false child band")?)?;
+            // 三带转移图（PhaseBandGraph）：D→(D,D)；M→至少一活且不能(H,H)；
+            // H→两支都活且至少一支 H。
+            let ok = match pb {
+                0 => tb == 0 && fb == 0,
+                1 => (tb != 0 || fb != 0) && !(tb == 2 && fb == 2),
+                _ => tb != 0 && fb != 0 && (tb == 2 || fb == 2),
+            };
+            Ok(num(if ok { 1 } else { 0 }))
+        }
+        "hull_children_sum" => {
+            expect_args(&args, 2, name)?;
+            let et = nonneg_int(&args[0], "hull_children_sum e_true")?;
+            let ef = nonneg_int(&args[1], "hull_children_sum e_false")?;
+            Ok(num(
+                et.checked_add(ef)
+                    .ok_or_else(|| "hull_children_sum: overflow".to_string())?,
+            ))
+        }
+        "hull_child_phase_le_two" => {
+            // 相位(hull 9)：子相位 <= 2*父相位。父尺度 k_parent，子尺度 k_parent-1 时
+            // 等价于 e_child <= e_parent；这里直接按相位有理数检验。
+            expect_args(&args, 3, name)?;
+            let p_parent = signed_num(&args[0], "hull_child_phase_le_two p_parent")?;
+            let p_child = signed_num(&args[1], "hull_child_phase_le_two p_child")?;
+            let _ = &args[2];
+            let two = Fraction::from_i128(2);
+            Ok(num(if two * p_parent - p_child >= Fraction::zero() {
+                1
+            } else {
+                0
+            }))
+        }
+        "hull_gap" => {
+            expect_args(&args, 1, name)?;
+            let k = nonneg_int(&args[0], "hull_gap scale k")?;
+            if k > 120 {
+                return Err(format!("hull_gap: scale k={k} exceeds supported maximum 120"));
+            }
+            Ok(Value::Number(Fraction::new(1, 1i128 << k)?))
+        }
+        "hull_threshold_live" => {
+            // 相位间隙（hull 7）：0 <= t < 2^-k 时，t < p 等价于 p > 0（活）。
+            expect_args(&args, 3, name)?;
+            let t = signed_num(&args[0], "hull_threshold_live threshold")?;
+            if t.is_negative() {
+                return Err("hull_threshold_live: threshold must be >= 0".to_string());
+            }
+            let k = nonneg_int(&args[1], "hull_threshold_live scale k")?;
+            if k > 120 {
+                return Err(format!("hull_threshold_live: scale k={k} exceeds supported maximum 120"));
+            }
+            let gap = Fraction::new(1, 1i128 << k)?;
+            if t >= gap {
+                return Err(format!(
+                    "hull_threshold_live: threshold t={} must be < 2^-{k}",
+                    t.display_exact()
+                ));
+            }
+            let e = nonneg_int(&args[2], "hull_threshold_live energy")?;
+            let volume = 1i128 << k;
+            if e > volume {
+                return Err(format!(
+                    "hull_threshold_live: energy e={e} exceeds cell volume 2^{k}={volume}"
+                ));
+            }
+            let p = Fraction::new(e, volume)?;
+            let lhs = t < p;
+            let rhs = e > 0;
+            Ok(num(if lhs == rhs { 1 } else { 0 }))
+        }
+        "hull_rigidity" => {
+            // 最大/最小原理 + 刚性：边界表全 0 => 父 0；全 1 => 父 1；其余混合。
+            expect_args(&args, 1, name)?;
+            let xs = nums_array(&args[0], "hull_rigidity")?;
+            if xs.is_empty() {
+                return Err("hull_rigidity requires a nonempty boundary table".to_string());
+            }
+            let all_zero = xs.iter().all(|x| x.is_zero());
+            let one = Fraction::from_i128(1);
+            let all_one = xs.iter().all(|x| *x == one);
+            Ok(num(if all_zero {
+                0
+            } else if all_one {
+                1
+            } else {
+                2
+            }))
+        }
+        "hull_spectrum" => {
+            expect_args(&args, 1, name)?;
+            let xs = nums_array(&args[0], "hull_spectrum")?;
+            if xs.is_empty() {
+                return Err("hull_spectrum requires a nonempty boundary table".to_string());
+            }
+            let count = xs.len();
+            let mut sum = Fraction::zero();
+            let mut min = xs[0].clone();
+            let mut max = xs[0].clone();
+            for x in &xs {
+                sum = sum + x.clone();
+                if *x < min {
+                    min = x.clone();
+                }
+                if *x > max {
+                    max = x.clone();
+                }
+            }
+            let len_f = Fraction::from_i128(count as i128);
+            let mean = sum.checked_div(&len_f)?;
+            let sorted = sorted_nums(xs);
+            let mut m = BTreeMap::new();
+            m.insert("len".to_string(), num(count as i128));
+            m.insert("sum".to_string(), Value::Number(sum));
+            m.insert("mean".to_string(), Value::Number(mean));
+            m.insert("min".to_string(), Value::Number(min));
+            m.insert("max".to_string(), Value::Number(max));
+            m.insert(
+                "sorted".to_string(),
+                Value::array(
+                    sorted
+                        .into_iter()
+                        .map(Value::Number)
+                        .collect(),
+                ),
+            );
+            Ok(Value::Struct("hull_spectrum".to_string(), m))
+        }
+        "hull_spectrum_equal" => {
+            // 相位谱（多重集）相同 => 父相位相同（同频归并）。
+            expect_args(&args, 2, name)?;
+            let a = sorted_nums(nums_array(&args[0], "hull_spectrum_equal a")?);
+            let b = sorted_nums(nums_array(&args[1], "hull_spectrum_equal b")?);
+            Ok(num(if a == b { 1 } else { 0 }))
         }
         "hull_average" => {
             expect_args(&args, 1, name)?;

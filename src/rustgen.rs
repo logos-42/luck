@@ -371,7 +371,7 @@ impl Gen {
                     }
                     "len" | "append" | "str" | "slice" | "index_of" | "ord" | "chr"
                     | "scan_span" | "scan_until" | "env" | "read_file" | "write_file"
-                    | "file_exists" | "to_string" | "char_class" | "char_class_at" | "next_token" => {
+                    | "file_exists" | "to_string" | "char_class" | "char_class_at" | "next_token" | "brace_pairs" => {
                         Ok(format!("bi_{}({})", name, parts.join(", ")))
                     }
                     other => Err(format!("native backend: builtin {other:?} unsupported at line {l}")),
@@ -1124,6 +1124,29 @@ fn bi_next_token(sv: V, start: V) -> V {
         _ => 23,
     };
     V::arr(vec![V::I((i + 1) as i128), V::s(c1), V::I(kd)])
+}
+
+fn bi_brace_pairs(toks: V) -> V {
+    let arr = match &toks {
+        V::A(a) => a.clone(),
+        other => panic!("brace_pairs requires an array, got {}", type_of(other)),
+    };
+    let mut ends: Vec<i128> = vec![-1; arr.len()];
+    let mut stack: Vec<usize> = Vec::new();
+    for (i, t) in arr.iter().enumerate() {
+        let text = match t {
+            V::S(sd) => sd.text.as_str(),
+            other => panic!("brace_pairs expects token strings, got {}", type_of(other)),
+        };
+        if text == "{" {
+            stack.push(i);
+        } else if text == "}" {
+            if let Some(open) = stack.pop() {
+                ends[open] = i as i128;
+            }
+        }
+    }
+    V::arr(ends.into_iter().map(V::I).collect())
 }
 
 fn bi_env(name: V) -> V {
