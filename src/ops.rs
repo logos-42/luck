@@ -774,6 +774,35 @@ fn tokenize_all_values_seq(text: &crate::value::StrData) -> (Vec<Value>, Vec<Val
     (toks, kinds, braces)
 }
 
+fn fnv_hex(text: &str) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in text.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    let mut h2: u64 = 0x84222325cbf29ce4;
+    for b in text.as_bytes().iter().rev() {
+        h2 ^= *b as u64;
+        h2 = h2.wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}{h2:016x}")
+}
+
+fn fn_key_for(toks: &[Value], start: usize, end: usize, sig: &str) -> String {
+    let mut buf = String::new();
+    buf.push_str(sig);
+    buf.push('\u{1f}');
+    let e = end.min(toks.len());
+    let s0 = start.min(e);
+    for idx in s0..e {
+        if let Value::String(t) = &toks[idx] {
+            buf.push_str(t.as_str());
+        }
+        buf.push('\u{1e}');
+    }
+    format!("fnv1:{}", fnv_hex(&buf))
+}
+
 pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
     if crate::phase::is_builtin(name) {
         return crate::phase::call(name, args);
@@ -989,18 +1018,285 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
                     ))
                 }
             };
-            // FNV-1a 64-bit 扩展成 16 位十六进制（内容寻址缓存键，不依赖第三方 crate）
-            let mut h: u64 = 0xcbf29ce484222325;
-            for b in text.as_bytes() {
-                h ^= *b as u64;
-                h = h.wrapping_mul(0x100000001b3);
+            Ok(Value::string(fnv_hex(&text)))
+        }
+        "cache_get" => {
+            expect_args(&args, 1, name)?;
+            let text = match &args[0] {
+                Value::String(t) => t.as_str().to_string(),
+                other => {
+                    return Err(format!(
+                        "cache_get requires a string, got {}",
+                        other.type_name()
+                    ))
+                }
+            };
+            if std::env::var("LUCK_CACHE").unwrap_or_default() != "1" {
+                Ok(Value::string(String::new()))
+            } else {
+                let path = format!("lucky/hull_v1_{}.lasm", fnv_hex(&text));
+                Ok(Value::string(
+                    std::fs::read_to_string(&path).unwrap_or_default(),
+                ))
             }
-            let mut h2: u64 = 0x84222325cbf29ce4;
-            for b in text.as_bytes().iter().rev() {
-                h2 ^= *b as u64;
-                h2 = h2.wrapping_mul(0x100000001b3);
+        }
+        "split_str" => {
+            expect_args(&args, 2, name)?;
+            let text = match &args[0] {
+                Value::String(t) => t.as_str().to_string(),
+                other => return Err(format!("split_str requires a string, got {}", other.type_name())),
+            };
+            let sep = match &args[1] {
+                Value::String(t) => t.as_str().to_string(),
+                other => return Err(format!("split_str separator must be a string, got {}", other.type_name())),
+            };
+            let parts: Vec<Value> = if sep.is_empty() {
+                vec![Value::string(text)]
+            } else {
+                text.split(&sep).map(|p| Value::string(p.to_string())).collect()
+            };
+            Ok(Value::array(parts))
+        }
+        "fn_span_key" => {
+            expect_args(&args, 4, name)?;
+            let toks = match &args[0] {
+                Value::Array(a) => a.clone(),
+                other => return Err(format!("fn_span_key requires token array, got {}", other.type_name())),
+            };
+            let start = match &args[1] {
+                Value::Number(n) => n.to_nonneg_integer(usize::MAX)?,
+                other => return Err(format!("fn_span_key start must be number, got {}", other.type_name())),
+            };
+            let end = match &args[2] {
+                Value::Number(n) => n.to_nonneg_integer(usize::MAX)?,
+                other => return Err(format!("fn_span_key end must be number, got {}", other.type_name())),
+            };
+            let extra = match &args[3] {
+                Value::String(t) => t.as_str().to_string(),
+                other => return Err(format!("fn_span_key extra must be string, got {}", other.type_name())),
+            };
+            let mut buf = String::new();
+            buf.push_str(&extra);
+            buf.push('\u{1f}');
+            let e = end.min(toks.len());
+            let st = start.min(e);
+            for idx in st..e {
+                if let Value::String(t) = &toks[idx] {
+                    buf.push_str(t.as_str());
+                }
+                buf.push('\u{1e}');
             }
-            Ok(Value::string(format!("{h:016x}{h2:016x}")))
+            Ok(Value::string(fnv_hex(&buf)))
+        }
+        "cache_get_many" => {
+            expect_args(&args, 1, name)?;
+            let keys: Vec<String> = match &args[0] {
+                Value::Array(a) => {
+                    let mut v = Vec::with_capacity(a.len());
+                    for x in a.iter() {
+                        match x {
+                            Value::String(t) => v.push(t.as_str().to_string()),
+                            other => return Err(format!("cache_get_many keys must be strings, got {}", other.type_name())),
+                        }
+                    }
+                    v
+                }
+                other => return Err(format!("cache_get_many requires array, got {}", other.type_name())),
+            };
+            if std::env::var("LUCK_CACHE").unwrap_or_default() != "1" {
+                return Ok(Value::array(
+                    keys.iter().map(|_| Value::string(String::new())).collect(),
+                ));
+            }
+            let mut out: Vec<String> = vec![String::new(); keys.len()];
+            if keys.len() <= 1 {
+                for (i, k) in keys.iter().enumerate() {
+                    let path = format!("lucky/hull_v1_{}.lasm", fnv_hex(k));
+                    out[i] = std::fs::read_to_string(&path).unwrap_or_default();
+                }
+            } else {
+                let per_thread = ((keys.len() + 3) / 4).max(1);
+                std::thread::scope(|scope| {
+                    let mut handles = Vec::new();
+                    for chunk in keys.chunks(per_thread) {
+                        let owned: Vec<String> = chunk.to_vec();
+                        handles.push(scope.spawn(move || {
+                            owned
+                                .iter()
+                                .map(|k| {
+                                    let path = format!("lucky/hull_v1_{}.lasm", fnv_hex(k));
+                                    std::fs::read_to_string(&path).unwrap_or_default()
+                                })
+                                .collect::<Vec<String>>()
+                        }));
+                    }
+                    for h in handles {
+                        if let Ok(part) = h.join() {
+                            for (j, v) in part.into_iter().enumerate() {
+                                let _ = j;
+                                out.push(v);
+                            }
+                        }
+                    }
+                });
+                // threads appended after the initial empty vector; take the appended tail
+                out = out.into_iter().skip(keys.len()).collect();
+                if out.len() < keys.len() {
+                    out.resize(keys.len(), String::new());
+                }
+            }
+            Ok(Value::array(
+                out.into_iter().map(Value::string).collect(),
+            ))
+        }
+        "fn_cache_blocks" => {
+            expect_args(&args, 5, name)?;
+            let toks = match &args[0] {
+                Value::Array(a) => a.clone(),
+                other => return Err(format!("fn_cache_blocks toks must be array, got {}", other.type_name())),
+            };
+            let names = match &args[1] {
+                Value::Array(a) => a.clone(),
+                other => return Err(format!("fn_cache_blocks names must be array, got {}", other.type_name())),
+            };
+            let params = match &args[2] {
+                Value::Array(a) => a.clone(),
+                other => return Err(format!("fn_cache_blocks params must be array, got {}", other.type_name())),
+            };
+            let starts = match &args[3] {
+                Value::Array(a) => a.clone(),
+                other => return Err(format!("fn_cache_blocks starts must be array, got {}", other.type_name())),
+            };
+            let ends = match &args[4] {
+                Value::Array(a) => a.clone(),
+                other => return Err(format!("fn_cache_blocks ends must be array, got {}", other.type_name())),
+            };
+            let n = names.len();
+            let enabled = std::env::var("LUCK_CACHE").unwrap_or_default() == "1";
+            if !enabled {
+                return Ok(Value::array(vec![Value::string(String::new()); n]));
+            }
+            let keys: Vec<String> = (0..n)
+                .map(|i| {
+                    let mut sig = String::from("FUNC ");
+                    if let Value::String(t) = &names[i] {
+                        sig.push_str(t.as_str());
+                    }
+                    if let Some(Value::Array(ps)) = params.get(i) {
+                        for p in ps.iter() {
+                            if let Value::String(t) = p {
+                                sig.push(' ');
+                                sig.push_str(t.as_str());
+                            }
+                        }
+                    }
+                    let st = match starts.get(i) {
+                        Some(Value::Number(x)) => x.to_nonneg_integer(usize::MAX).unwrap_or(0),
+                        _ => 0,
+                    };
+                    let en = match ends.get(i) {
+                        Some(Value::Number(x)) => x.to_nonneg_integer(usize::MAX).unwrap_or(0),
+                        _ => 0,
+                    };
+                    fn_key_for(&toks, st, en, &sig)
+                })
+                .collect();
+            let per_thread = ((n + 3) / 4).max(1);
+            let mut collected: Vec<String> = Vec::new();
+            std::thread::scope(|scope| {
+                let mut handles = Vec::new();
+                for chunk in keys.chunks(per_thread) {
+                    let owned: Vec<String> = chunk.to_vec();
+                    handles.push(scope.spawn(move || {
+                        owned
+                            .iter()
+                            .map(|k| {
+                                let path = format!("lucky/hull_v1_{}.lasm", fnv_hex(k));
+                                std::fs::read_to_string(&path).unwrap_or_default()
+                            })
+                            .collect::<Vec<String>>()
+                    }));
+                }
+                for h in handles {
+                    if let Ok(part) = h.join() {
+                        collected.extend(part);
+                    }
+                }
+            });
+            collected.resize(n, String::new());
+            Ok(Value::array(collected.into_iter().map(Value::string).collect()))
+        }
+        "fn_cache_save" => {
+            expect_args(&args, 6, name)?;
+            let toks = match &args[0] {
+                Value::Array(a) => a.clone(),
+                other => return Err(format!("fn_cache_save toks must be array, got {}", other.type_name())),
+            };
+            let name_s = match &args[1] {
+                Value::String(t) => t.as_str().to_string(),
+                other => return Err(format!("fn_cache_save name must be string, got {}", other.type_name())),
+            };
+            let params = match &args[2] {
+                Value::Array(a) => a.clone(),
+                other => return Err(format!("fn_cache_save params must be array, got {}", other.type_name())),
+            };
+            let st = match &args[3] {
+                Value::Number(x) => x.to_nonneg_integer(usize::MAX)?,
+                other => return Err(format!("fn_cache_save start must be number, got {}", other.type_name())),
+            };
+            let en = match &args[4] {
+                Value::Number(x) => x.to_nonneg_integer(usize::MAX)?,
+                other => return Err(format!("fn_cache_save end must be number, got {}", other.type_name())),
+            };
+            let block = match &args[5] {
+                Value::String(t) => t.as_str().to_string(),
+                other => return Err(format!("fn_cache_save block must be string, got {}", other.type_name())),
+            };
+            if std::env::var("LUCK_CACHE").unwrap_or_default() != "1" {
+                return Ok(Value::Number(Fraction::from_i128(0)));
+            }
+            let mut sig = String::from("FUNC ");
+            sig.push_str(&name_s);
+            for p in params.iter() {
+                if let Value::String(t) = p {
+                    sig.push(' ');
+                    sig.push_str(t.as_str());
+                }
+            }
+            let key = fn_key_for(&toks, st, en, &sig);
+            let _ = std::fs::create_dir_all("lucky");
+            let path = format!("lucky/hull_v1_{}.lasm", fnv_hex(&key));
+            let ok = std::fs::write(&path, block).is_ok();
+            Ok(Value::Number(Fraction::from_i128(if ok { 1 } else { 0 })))
+        }
+        "cache_put" => {
+            expect_args(&args, 2, name)?;
+            let text = match &args[0] {
+                Value::String(t) => t.as_str().to_string(),
+                other => {
+                    return Err(format!(
+                        "cache_put requires a string key, got {}",
+                        other.type_name()
+                    ))
+                }
+            };
+            let body = match &args[1] {
+                Value::String(t) => t.as_str().to_string(),
+                other => {
+                    return Err(format!(
+                        "cache_put requires a string body, got {}",
+                        other.type_name()
+                    ))
+                }
+            };
+            if std::env::var("LUCK_CACHE").unwrap_or_default() != "1" {
+                Ok(Value::Number(Fraction::from_i128(0)))
+            } else {
+                let _ = std::fs::create_dir_all("lucky");
+                let path = format!("lucky/hull_v1_{}.lasm", fnv_hex(&text));
+                let ok = std::fs::write(&path, body).is_ok();
+                Ok(Value::Number(Fraction::from_i128(if ok { 1 } else { 0 })))
+            }
         }
         "tokenize_all" => {
             expect_args(&args, 1, name)?;

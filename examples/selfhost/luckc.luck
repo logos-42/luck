@@ -19,6 +19,7 @@
 let TOKS = []
 let KINDS = []
 let BRACE_END = []
+let CUR_FN = ""
 # 边界表：token 类别（0 ident,1 num,2 string,3 ==,4 !=,5 <,6 <=,7 >,8 >=,
 # 9 +,10 -,11 *,12 /,13 %%,14 (,15 ),16 [,17 ],18 {,19 },20 ,,21 .,22 =,23 其他）
 let PREC_K = [0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 3, 3, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
@@ -120,7 +121,10 @@ fn join_lines(lines) {
 
 fn new_label(prefix) {
   set LABELS = LABELS + 1
-  return prefix + str(LABELS)
+  if CUR_FN == "" {
+    return prefix + "_" + str(LABELS)
+  }
+  return prefix + "_" + CUR_FN + "_" + str(LABELS)
 }
 
 fn load_var(name) {
@@ -746,53 +750,71 @@ fn gen_program() {
 }
 
 fn gen_functions() {
+  # 函数边界内容寻址缓存（原生多核预取）：键 = 函数 token 跨度哈希 + 签名。
+  let cache_on = env("LUCK_CACHE")
+  let blocks = fn_cache_blocks(TOKS, FN_NAMES, FN_PARAMS, FN_BODY_START, FN_BODY_END)
   let k = 0
   while k < len(FN_NAMES) {
     let name = FN_NAMES[k]
     let params = FN_PARAMS[k]
     let start = FN_BODY_START[k]
     let end = FN_BODY_END[k]
-    set IN_FN = 1
-    set LOCALS = []
-    let p = 0
-    while p < len(params) {
-      set LOCALS = append(LOCALS, params[p])
-      set p = p + 1
-    }
+    set CUR_FN = name
     let sig = "FUNC " + name
     let ip = 0
     while ip < len(params) {
       set sig = sig + " " + params[ip]
       set ip = ip + 1
     }
-    set OUTLINES = append(OUTLINES, sig)
-    set OUTLINES = append(OUTLINES, "LABEL fn_" + name)
-    set POS = start + 1
-    while POS < end {
-      let before = POS
-      let _c88 = gen_stmt()
-      if POS == before {
-        set POS = POS + 1
+    let cached = blocks[k]
+    if cached != "" {
+      let cl = split_str(cached, "\n")
+      let ci = 0
+      while ci < len(cl) {
+        set OUTLINES = append(OUTLINES, cl[ci])
+        set ci = ci + 1
       }
     }
-    set OUTLINES = append(OUTLINES, "PUSH 0")
-    set OUTLINES = append(OUTLINES, "RET")
+    else {
+      let obefore = len(OUTLINES)
+      set LABELS = 0
+      set IN_FN = 1
+      set LOCALS = []
+      let p = 0
+      while p < len(params) {
+        set LOCALS = append(LOCALS, params[p])
+        set p = p + 1
+      }
+      set OUTLINES = append(OUTLINES, sig)
+      set OUTLINES = append(OUTLINES, "LABEL fn_" + name)
+      set POS = start + 1
+      while POS < end {
+        let before = POS
+        let _c88 = gen_stmt()
+        if POS == before {
+          set POS = POS + 1
+        }
+      }
+      set OUTLINES = append(OUTLINES, "PUSH 0")
+      set OUTLINES = append(OUTLINES, "RET")
+      if cache_on == "1" {
+        let blk = join_str(slice(OUTLINES, obefore, len(OUTLINES)), "\n")
+        let _sf = fn_cache_save(TOKS, name, params, start, end, blk)
+      }
+    }
     set IN_FN = 0
     set LOCALS = []
     set k = k + 1
   }
+  set CUR_FN = ""
 }
 
 # ── 编译入口 ────────────────────────────────────────────────────────────────
 fn compile(src) {
-  # 内容寻址缓存（LUCK_CACHE=1 时启用）：源串哈希作为边界键，命中直接返回缓存 asm。
-  let cache_on = env("LUCK_CACHE")
-  let cpath = ""
-  if cache_on == "1" {
-    set cpath = "lucky/hull_v1_" + hash_str(src) + ".lasm"
-    if file_exists(cpath) == 1 {
-      return read_file(cpath)
-    }
+  # 内容寻址缓存（原生 builtin 内部判断 LUCK_CACHE=1，不在热路径展开哈希/路径）
+  let cached = cache_get(src)
+  if cached != "" {
+    return cached
   }
   set TOKS = tokenize(src)
   set POS = 0
@@ -806,15 +828,14 @@ fn compile(src) {
   set FN_BODY_START = []
   set FN_BODY_END = []
   set IN_FN = 0
+  set CUR_FN = ""
   set LOCALS = []
   let _c91 = pre_scan()
   let _c92 = gen_program()
   set OUTLINES = append(OUTLINES, "HALT")
   let _c94 = gen_functions()
   let res = join_lines(OUTLINES)
-  if cache_on == "1" {
-    let _cw = write_file(cpath, res)
-  }
+  let _cp = cache_put(src, res)
   return res
 }
 

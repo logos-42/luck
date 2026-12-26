@@ -685,6 +685,7 @@ pub fn builtin_arity(name: &str) -> Option<usize> {
         |        "len" | "type" | "str" | "to_string" | "keys" | "sum" | "mean"
         | "read_file" | "file_exists" | "env" | "chr"
         | "ord" | "char_class" | "brace_pairs" | "tokenize_all" | "hash_str"
+        | "cache_get" | "cache_get_many"
         | "is_number" | "is_string" | "is_array" | "is_struct" | "is_tensor"
         | "is_phase" | "is_section" | "is_finite" | "is_nan" | "all_finite"
         | "phase_direction" | "phase_turns" | "phase_amplitude"
@@ -696,7 +697,8 @@ pub fn builtin_arity(name: &str) -> Option<usize> {
         | "tensor_norm" | "char_poly" | "cayley_hamilton_residual" | "eigen_sym"
         | "mass_spectrum" | "kinetic_energy" => Some(1),
         "min" | "max" | "pow" | "pass3" | "capacity" | "min_depth" | "gordon_tt"
-        | "write_file" | "char_class_at" | "next_token" | "join_str" | "in_list"
+        | "write_file" | "char_class_at" | "next_token" | "join_str" | "in_list" | "cache_put"
+        | "split_str"
         | "atan2" | "complex" | "polar" | "gamma" | "rapidity" | "gordon_tx"
         | "gordon_det" | "norm2"
         | "section" | "phase_combine" | "get" | "has_field" | "append" | "concat"
@@ -704,6 +706,9 @@ pub fn builtin_arity(name: &str) -> Option<usize> {
         | "tensor_scale" | "matmul" | "outer" | "tensor_reshape"
         | "phase_projection" | "phase_rotate" | "assert_len" | "assert_shape"
         | "tensor_permute" | "tensor_dot" | "heat_step" => Some(2),
+        "fn_span_key" => Some(4),
+        "fn_cache_blocks" => Some(5),
+        "fn_cache_save" => Some(6),
         "proper_time" | "flow_deviation" | "defect_mu" | "freq_depth"
         | "newtonian_phi" | "escape_velocity" | "orbital_velocity"
         | "schwarzschild_radius" | "norm3"

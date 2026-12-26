@@ -158,7 +158,7 @@ impl Gen {
         for st in &f.body {
             out.push_str(&self.indent_stmt(st, 2)?);
         }
-        out.push_str("        return V::I(0);\n    }\n");
+        out.push_str("        return vi(0);\n    }\n");
         self.in_fn = false;
         Ok(out)
     }
@@ -304,7 +304,7 @@ impl Gen {
                     .display_exact()
                     .parse()
                     .map_err(|_| format!("native backend: integer out of i128 range at line {line}"))?;
-                Ok(format!("V::I({v}i128)"))
+                Ok(format!("vi({v}i128)"))
             }
             Expr::String(s, _) => Ok(self.lit(s)),
             Expr::Array(items, _) => {
@@ -351,8 +351,8 @@ impl Gen {
                     ));
                     return Ok(block);
                 }
-                if args.len() > 4 {
-                    return Err(format!("native backend: builtin {name} with >4 args unsupported"));
+                if args.len() > 8 {
+                    return Err(format!("native backend: builtin {name} with >8 args unsupported"));
                 }
                 let mut parts = Vec::new();
                 for a in args {
@@ -371,7 +371,7 @@ impl Gen {
                     }
                     "len" | "append" | "str" | "slice" | "index_of" | "ord" | "chr"
                     | "scan_span" | "scan_until" | "env" | "read_file" | "write_file"
-                    | "file_exists" | "to_string" | "char_class" | "char_class_at" | "next_token" | "brace_pairs" | "join_str" | "in_list" | "tokenize_all" | "hash_str" => {
+                    | "file_exists" | "to_string" | "char_class" | "char_class_at" | "next_token" | "brace_pairs" | "join_str" | "in_list" | "tokenize_all" | "hash_str" | "cache_get" | "cache_put" | "split_str" | "fn_span_key" | "cache_get_many" | "fn_cache_blocks" | "fn_cache_save" => {
                         Ok(format!("bi_{}({})", name, parts.join(", ")))
                     }
                     other => Err(format!("native backend: builtin {other:?} unsupported at line {l}")),
@@ -527,13 +527,31 @@ const PRELUDE: &str = r#"#![allow(unused, non_snake_case, non_fmt_panics)]
 use std::rc::Rc;
 use std::cell::RefCell;
 use std::cmp::Ordering;
+use std::convert::TryFrom;
 
 #[derive(Clone)]
 pub enum V {
-    I(i128),
+    I(i64),
+    Big(Box<i128>),
     S(Rc<Sd>),
     A(Rc<Vec<V>>),
     Nil,
+}
+
+fn vi(n: i128) -> V {
+    if let Ok(x) = i64::try_from(n) {
+        V::I(x)
+    } else {
+        V::Big(Box::new(n))
+    }
+}
+
+fn num_i(v: &V) -> Option<i128> {
+    match v {
+        V::I(n) => Some(*n as i128),
+        V::Big(n) => Some(**n),
+        _ => None,
+    }
 }
 
 thread_local! {
@@ -693,7 +711,8 @@ impl V {
     }
     fn as_i(&self) -> i128 {
         match self {
-            V::I(n) => *n,
+            V::I(n) => *n as i128,
+            V::Big(n) => **n,
             other => panic!("expected number, got {}", type_of(other)),
         }
     }
@@ -701,7 +720,7 @@ impl V {
 
 fn type_of(v: &V) -> &'static str {
     match v {
-        V::I(_) => "number",
+        V::I(_) | V::Big(_) => "number",
         V::S(_) => "string",
         V::A(_) => "array",
         V::Nil => "nil",
@@ -711,6 +730,7 @@ fn type_of(v: &V) -> &'static str {
 fn truthy(v: &V) -> bool {
     match v {
         V::I(n) => *n != 0,
+        V::Big(n) => **n != 0,
         V::S(s) => !s.text.is_empty(),
         V::A(a) => !a.is_empty(),
         V::Nil => false,
@@ -720,6 +740,7 @@ fn truthy(v: &V) -> bool {
 fn disp(v: &V) -> String {
     match v {
         V::I(n) => n.to_string(),
+        V::Big(n) => n.to_string(),
         V::S(s) => s.text.clone(),
         V::A(_) => "[array]".to_string(),
         V::Nil => "[nil]".to_string(),
@@ -727,8 +748,10 @@ fn disp(v: &V) -> String {
 }
 
 fn add_v(a: V, b: V) -> V {
+    if let (Some(x), Some(y)) = (num_i(&a), num_i(&b)) {
+        return vi(x + y);
+    }
     match (a, b) {
-        (V::I(x), V::I(y)) => V::I(x + y),
         (V::S(mut x), V::S(y)) => {
             if Rc::strong_count(&x) == 1 {
                 if let Some(sd) = Rc::get_mut(&mut x) {
@@ -751,50 +774,52 @@ fn add_v(a: V, b: V) -> V {
 }
 
 fn sub_v(a: V, b: V) -> V {
-    match (&a, &b) {
-        (V::I(x), V::I(y)) => V::I(x - y),
-        _ => panic!("cannot subtract {} and {}", type_of(&a), type_of(&b)),
+    if let (Some(x), Some(y)) = (num_i(&a), num_i(&b)) {
+        return vi(x - y);
     }
+    panic!("cannot subtract {} and {}", type_of(&a), type_of(&b));
 }
 
 fn mul_v(a: V, b: V) -> V {
-    match (&a, &b) {
-        (V::I(x), V::I(y)) => V::I(x * y),
-        _ => panic!("cannot multiply {} and {}", type_of(&a), type_of(&b)),
+    if let (Some(x), Some(y)) = (num_i(&a), num_i(&b)) {
+        return vi(x * y);
     }
+    panic!("cannot multiply {} and {}", type_of(&a), type_of(&b));
 }
 
 fn div_v(a: V, b: V) -> V {
-    match (&a, &b) {
-        (V::I(x), V::I(y)) => V::I(x / y),
-        _ => panic!("cannot divide {} by {}", type_of(&a), type_of(&b)),
+    if let (Some(x), Some(y)) = (num_i(&a), num_i(&b)) {
+        return vi(x / y);
     }
+    panic!("cannot divide {} by {}", type_of(&a), type_of(&b));
 }
 
 fn mod_v(a: V, b: V) -> V {
-    match (&a, &b) {
-        (V::I(x), V::I(y)) => V::I(x % y),
-        _ => panic!("cannot modulo {} by {}", type_of(&a), type_of(&b)),
+    if let (Some(x), Some(y)) = (num_i(&a), num_i(&b)) {
+        return vi(x % y);
     }
+    panic!("cannot modulo {} by {}", type_of(&a), type_of(&b));
 }
 
 fn pow_v(a: V, b: V) -> V {
-    match (&a, &b) {
-        (V::I(x), V::I(y)) => V::I(x.pow(*y as u32)),
-        _ => panic!("pow needs integers"),
+    if let (Some(x), Some(y)) = (num_i(&a), num_i(&b)) {
+        return vi(x.pow(y as u32));
     }
+    panic!("pow needs integers");
 }
 
 fn neg_v(a: V) -> V {
-    match a {
-        V::I(x) => V::I(-x),
-        other => panic!("cannot negate {}", type_of(&other)),
+    if let Some(x) = num_i(&a) {
+        return vi(-x);
     }
+    panic!("cannot negate {}", type_of(&a));
 }
 
 fn eq_v(a: &V, b: &V) -> bool {
+    if let (Some(x), Some(y)) = (num_i(a), num_i(b)) {
+        return x == y;
+    }
     match (a, b) {
-        (V::I(x), V::I(y)) => x == y,
         (V::S(x), V::S(y)) => x.text == y.text,
         (V::A(x), V::A(y)) => {
             x.len() == y.len() && x.iter().zip(y.iter()).all(|(p, q)| eq_v(p, q))
@@ -808,8 +833,10 @@ fn ne_v(a: &V, b: &V) -> bool {
 }
 
 fn ord_v(a: &V, b: &V) -> Ordering {
+    if let (Some(x), Some(y)) = (num_i(a), num_i(b)) {
+        return x.cmp(&y);
+    }
     match (a, b) {
-        (V::I(x), V::I(y)) => x.cmp(y),
         (V::S(x), V::S(y)) => x.text.cmp(&y.text),
         _ => panic!("values are not comparable"),
     }
@@ -829,13 +856,14 @@ fn ge_v(a: &V, b: &V) -> bool {
 }
 
 fn index_v(target: V, index: V) -> V {
-    match (&target, &index) {
-        (V::A(a), V::I(i)) => a
-            .get(*i as usize)
+    let idx_i = num_i(&index);
+    match (&target, idx_i) {
+        (V::A(a), Some(ii)) => a
+            .get(ii as usize)
             .cloned()
-            .unwrap_or_else(|| panic!("array index {} out of bounds", i)),
-        (V::S(s), V::I(i)) => {
-            let i = *i as usize;
+            .unwrap_or_else(|| panic!("array index {} out of bounds", ii)),
+        (V::S(s), Some(ii)) => {
+            let i = ii as usize;
             if s.ascii {
                 if i >= s.text.len() {
                     panic!("string index {} out of bounds", i);
@@ -860,8 +888,11 @@ fn append_self(slot: &mut V, elem: V) {
 }
 
 fn add_self(slot: &mut V, rhs: V) {
+    if let (Some(x), Some(y)) = (num_i(slot), num_i(&rhs)) {
+        *slot = vi(x + y);
+        return;
+    }
     match (slot, rhs) {
-        (V::I(x), V::I(y)) => *x += y,
         (V::S(cur), V::S(y)) => Rc::make_mut(cur).text.push_str(&y.text),
         (slot @ V::A(_), V::A(y)) => {
             if let V::A(a) = slot {
@@ -875,8 +906,8 @@ fn add_self(slot: &mut V, rhs: V) {
 
 fn bi_len(v: V) -> V {
     match v {
-        V::S(s) => V::I(s.clen() as i128),
-        V::A(a) => V::I(a.len() as i128),
+        V::S(s) => vi(s.clen() as i128),
+        V::A(a) => vi(a.len() as i128),
         other => panic!("len is not defined for {}", type_of(&other)),
     }
 }
@@ -914,18 +945,18 @@ fn bi_index_of(hay: V, needle: V) -> V {
     match (&hay, &needle) {
         (V::A(a), n) => {
             let idx = a.iter().position(|v| eq_v(v, n)).map(|i| i as i128).unwrap_or(-1);
-            V::I(idx)
+            vi(idx as i128)
         }
         (V::S(s), V::S(n)) => {
             if n.text.is_empty() {
-                return V::I(0);
+                return vi(0);
             }
             let idx = s
                 .text
                 .find(&n.text)
                 .map(|b| s.text[..b].chars().count() as i128)
                 .unwrap_or(-1);
-            V::I(idx)
+            vi(idx as i128)
         }
         _ => panic!("index_of requires an array or string"),
     }
@@ -953,7 +984,7 @@ fn bi_char_class(v: V) -> V {
     match v {
         V::S(s) => {
             let cls = s.text.chars().next().map(cc_of).unwrap_or(0);
-            V::I(cls)
+            vi(cls as i128)
         }
         other => panic!("char_class requires a string, got {}", type_of(&other)),
     }
@@ -965,10 +996,10 @@ fn bi_char_class_at(t: V, i: V) -> V {
         V::S(s) => {
             if s.ascii {
                 let cls = s.text.as_bytes().get(idx).map(|b| cc_of(*b as char)).unwrap_or(0);
-                V::I(cls)
+                vi(cls as i128)
             } else {
                 let cls = s.char_at(idx).map(cc_of).unwrap_or(0);
-                V::I(cls)
+                vi(cls as i128)
             }
         }
         other => panic!("char_class_at requires a string, got {}", type_of(&other)),
@@ -983,10 +1014,10 @@ fn ord_index(t: &V, i: &V) -> V {
                 if idx >= s.text.len() {
                     panic!("string index {} out of bounds", idx);
                 }
-                V::I(s.text.as_bytes()[idx] as i128)
+                vi(s.text.as_bytes()[idx] as i128)
             } else {
                 match s.char_at(idx) {
-                    Some(c) => V::I(c as i128),
+                    Some(c) => vi(c as i128),
                     None => panic!("string index {} out of bounds", idx),
                 }
             }
@@ -1003,7 +1034,7 @@ fn bi_ord(v: V) -> V {
             if it.next().is_some() {
                 panic!("ord requires a one-character string");
             }
-            V::I(c as i128)
+            vi(c as i128)
         }
         other => panic!("ord requires a string, got {}", type_of(&other)),
     }
@@ -1017,13 +1048,13 @@ fn bi_chr(n: V) -> V {
 }
 fn bi_scan_span(s: V, start: V, set: V) -> V {
     match (&s, &set) {
-        (V::S(t), V::S(c)) => V::I(t.scan(start.as_i() as usize, c, true) as i128),
+        (V::S(t), V::S(c)) => vi(t.scan(start.as_i() as usize, c, true) as i128),
         _ => panic!("scan_span requires strings"),
     }
 }
 fn bi_scan_until(s: V, start: V, set: V) -> V {
     match (&s, &set) {
-        (V::S(t), V::S(c)) => V::I(t.scan(start.as_i() as usize, c, false) as i128),
+        (V::S(t), V::S(c)) => vi(t.scan(start.as_i() as usize, c, false) as i128),
         _ => panic!("scan_until requires strings"),
     }
 }
@@ -1036,7 +1067,7 @@ fn bi_next_token(sv: V, start: V) -> V {
     let mut i = (start.as_i() as usize).min(n);
     loop {
         if i >= n {
-            return V::arr(vec![V::I(n as i128), V::s_raw(""), V::I(23)]);
+            return V::arr(vec![vi(n as i128), V::s_raw(""), vi(23)]);
         }
         let cl = s.char_at(i).map(cc_of).unwrap_or(0);
         if cl == 0 {
@@ -1047,7 +1078,7 @@ fn bi_next_token(sv: V, start: V) -> V {
             if i + 1 < n && s.char_at(i + 1).map(cc_of) == Some(4) {
                 i = s.scan_str(i, "\n", false);
             } else {
-                return V::arr(vec![V::I((i + 1) as i128), V::s_raw("/"), V::I(12)]);
+                return V::arr(vec![vi((i + 1) as i128), V::s_raw("/"), vi(12)]);
             }
         } else {
             break;
@@ -1061,17 +1092,17 @@ fn bi_next_token(sv: V, start: V) -> V {
             true,
         );
         return V::arr(vec![
-            V::I(j as i128),
+            vi(j as i128),
             V::s(s.slice_chars(i, j)),
-            V::I(0),
+            vi(0),
         ]);
     }
     if cl == 2 {
         let j = s.scan_str(i, "0123456789", true);
         return V::arr(vec![
-            V::I(j as i128),
+            vi(j as i128),
             V::s(s.slice_chars(i, j)),
-            V::I(1),
+            vi(1),
         ]);
     }
     if cl == 3 {
@@ -1093,7 +1124,7 @@ fn bi_next_token(sv: V, start: V) -> V {
             }
         }
         t.push('"');
-        return V::arr(vec![V::I((j + 1) as i128), V::s(t), V::I(2)]);
+        return V::arr(vec![vi((j + 1) as i128), V::s(t), vi(2)]);
     }
     let c1 = s.char_at(i).map(|c| c.to_string()).unwrap_or_default();
     if i + 1 < n {
@@ -1107,7 +1138,7 @@ fn bi_next_token(sv: V, start: V) -> V {
             _ => None,
         };
         if let Some(kd) = two_kind {
-            return V::arr(vec![V::I((i + 2) as i128), V::s(two), V::I(kd)]);
+            return V::arr(vec![vi((i + 2) as i128), V::s(two), vi(kd)]);
         }
     }
     let kd = match c1.as_str() {
@@ -1129,7 +1160,7 @@ fn bi_next_token(sv: V, start: V) -> V {
         "=" => 22,
         _ => 23,
     };
-    V::arr(vec![V::I((i + 1) as i128), V::s(c1), V::I(kd)])
+    V::arr(vec![vi((i + 1) as i128), V::s(c1), vi(kd)])
 }
 
 fn bi_in_list(arr: V, needle: V) -> V {
@@ -1138,7 +1169,7 @@ fn bi_in_list(arr: V, needle: V) -> V {
         other => panic!("in_list requires an array, got {}", type_of(other)),
     };
     let found = items.iter().any(|v| eq_v(v, &needle));
-    V::I(if found { 1 } else { 0 })
+    vi(if found { 1 } else { 0 })
 }
 
 fn bi_join_str(items: V, sep: V) -> V {
@@ -1291,14 +1322,198 @@ fn tokenize_all_sd(sv: &Sd) -> V {
         }
         ends.push(-1);
         toks.push(V::s(tok));
-        kinds.push(V::I(kd));
+        kinds.push(vi(kd));
         i = next;
     }
     V::arr(vec![
         V::arr(toks),
         V::arr(kinds),
-        V::arr(ends.into_iter().map(V::I).collect()),
+        V::arr(ends.into_iter().map(|x| vi(x as i128)).collect()),
     ])
+}
+
+fn bi_split_str(sv: V, sep: V) -> V {
+    let text = match &sv {
+        V::S(s) => s.text.clone(),
+        other => panic!("split_str requires a string, got {}", type_of(other)),
+    };
+    let sep_s = match &sep {
+        V::S(s) => s.text.clone(),
+        other => panic!("split_str separator must be a string, got {}", type_of(other)),
+    };
+    if sep_s.is_empty() {
+        return V::arr(vec![V::s_raw(&text)]);
+    }
+    let parts: Vec<V> = text.split(&sep_s).map(|p| V::s_raw(p)).collect();
+    V::arr(parts)
+}
+
+fn bi_fn_span_key(toks: V, start: V, end: V, extra: V) -> V {
+    let arr = match &toks {
+        V::A(a) => a.clone(),
+        other => panic!("fn_span_key requires token array, got {}", type_of(other)),
+    };
+    let st = start.as_i() as usize;
+    let en = end.as_i() as usize;
+    let extra_s = match &extra {
+        V::S(s) => s.text.clone(),
+        other => panic!("fn_span_key extra must be a string, got {}", type_of(other)),
+    };
+    let mut buf = String::new();
+    buf.push_str(&extra_s);
+    buf.push('\u{1f}');
+    let e = en.min(arr.len());
+    let s0 = st.min(e);
+    for idx in s0..e {
+        if let V::S(t) = &arr[idx] {
+            buf.push_str(&t.text);
+        }
+        buf.push('\u{1e}');
+    }
+    V::s(fnv_hex_str(&buf))
+}
+
+fn bi_cache_get_many(keys: V) -> V {
+    let arr = match &keys {
+        V::A(a) => a.clone(),
+        other => panic!("cache_get_many requires an array, got {}", type_of(other)),
+    };
+    let enabled = std::env::var("LUCK_CACHE").unwrap_or_default() == "1";
+    let mut out: Vec<V> = Vec::with_capacity(arr.len());
+    for k in arr.iter() {
+        if !enabled {
+            out.push(V::s_raw(""));
+            continue;
+        }
+        match k {
+            V::S(t) => {
+                let path = format!("lucky/hull_v1_{}.lasm", fnv_hex_str(&t.text));
+                out.push(V::s(std::fs::read_to_string(&path).unwrap_or_default()));
+            }
+            _ => out.push(V::s_raw("")),
+        }
+    }
+    V::arr(out)
+}
+
+fn fn_key_for_native(toks: &[V], start: usize, end: usize, sig: &str) -> String {
+    let mut buf = String::new();
+    buf.push_str(sig);
+    buf.push('\u{1f}');
+    let e = end.min(toks.len());
+    let s0 = start.min(e);
+    for idx in s0..e {
+        if let V::S(t) = &toks[idx] {
+            buf.push_str(&t.text);
+        }
+        buf.push('\u{1e}');
+    }
+    format!("fnv1:{}", fnv_hex_str(&buf))
+}
+
+fn bi_fn_cache_blocks(toks: V, names: V, params: V, starts: V, ends: V) -> V {
+    let toks_a = match &toks { V::A(a) => a.clone(), other => panic!("fn_cache_blocks toks must be array, got {}", type_of(other)) };
+    let names_a = match &names { V::A(a) => a.clone(), other => panic!("fn_cache_blocks names must be array, got {}", type_of(other)) };
+    let params_a = match &params { V::A(a) => a.clone(), other => panic!("fn_cache_blocks params must be array, got {}", type_of(other)) };
+    let starts_a = match &starts { V::A(a) => a.clone(), other => panic!("fn_cache_blocks starts must be array, got {}", type_of(other)) };
+    let ends_a = match &ends { V::A(a) => a.clone(), other => panic!("fn_cache_blocks ends must be array, got {}", type_of(other)) };
+    let n = names_a.len();
+    let enabled = std::env::var("LUCK_CACHE").unwrap_or_default() == "1";
+    let mut out: Vec<V> = Vec::with_capacity(n);
+    for i in 0..n {
+        if !enabled {
+            out.push(V::s_raw(""));
+            continue;
+        }
+        let name_s = match &names_a[i] { V::S(t) => t.text.clone(), _ => String::new() };
+        let mut sig = String::from("FUNC ");
+        sig.push_str(&name_s);
+        if let Some(psv) = params_a.get(i) {
+            if let V::A(ps) = psv {
+                for p in ps.iter() {
+                    if let V::S(t) = p {
+                        sig.push(' ');
+                        sig.push_str(&t.text);
+                    }
+                }
+            }
+        }
+        let st = match starts_a.get(i) { Some(V::I(x)) => *x as usize, Some(V::Big(x)) => **x as usize, _ => 0 };
+        let en = match ends_a.get(i) { Some(V::I(x)) => *x as usize, Some(V::Big(x)) => **x as usize, _ => 0 };
+        let key = fn_key_for_native(&toks_a, st, en, &sig);
+        let path = format!("lucky/hull_v1_{}.lasm", fnv_hex_str(&key));
+        out.push(V::s(std::fs::read_to_string(&path).unwrap_or_default()));
+    }
+    V::arr(out)
+}
+
+fn bi_fn_cache_save(toks: V, name: V, params: V, start: V, end: V, block: V) -> V {
+    let toks_a = match &toks { V::A(a) => a.clone(), other => panic!("fn_cache_save toks must be array, got {}", type_of(other)) };
+    let name_s = match &name { V::S(t) => t.text.clone(), other => panic!("fn_cache_save name must be string, got {}", type_of(other)) };
+    let params_a = match &params { V::A(a) => a.clone(), other => panic!("fn_cache_save params must be array, got {}", type_of(other)) };
+    let st = start.as_i() as usize;
+    let en = end.as_i() as usize;
+    let block_s = match &block { V::S(t) => t.text.clone(), other => panic!("fn_cache_save block must be string, got {}", type_of(other)) };
+    if std::env::var("LUCK_CACHE").unwrap_or_default() != "1" {
+        return V::I(0);
+    }
+    let mut sig = String::from("FUNC ");
+    sig.push_str(&name_s);
+    for p in params_a.iter() {
+        if let V::S(t) = p {
+            sig.push(' ');
+            sig.push_str(&t.text);
+        }
+    }
+    let key = fn_key_for_native(&toks_a, st, en, &sig);
+    let _ = std::fs::create_dir_all("lucky");
+    let path = format!("lucky/hull_v1_{}.lasm", fnv_hex_str(&key));
+    let ok = std::fs::write(&path, block_s).is_ok();
+    V::I(if ok { 1 } else { 0 })
+}
+
+fn fnv_hex_str(text: &str) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in text.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    let mut h2: u64 = 0x84222325cbf29ce4;
+    for b in text.as_bytes().iter().rev() {
+        h2 ^= *b as u64;
+        h2 = h2.wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}{h2:016x}")
+}
+
+fn bi_cache_get(sv: V) -> V {
+    let text = match &sv {
+        V::S(s) => s.text.clone(),
+        other => panic!("cache_get requires a string, got {}", type_of(other)),
+    };
+    if std::env::var("LUCK_CACHE").unwrap_or_default() != "1" {
+        return V::s_raw("");
+    }
+    let path = format!("lucky/hull_v1_{}.lasm", fnv_hex_str(&text));
+    V::s(std::fs::read_to_string(&path).unwrap_or_default())
+}
+
+fn bi_cache_put(sv: V, body: V) -> V {
+    let text = match &sv {
+        V::S(s) => s.text.clone(),
+        other => panic!("cache_put requires a string key, got {}", type_of(other)),
+    };
+    let body_text = match &body {
+        V::S(s) => s.text.clone(),
+        other => panic!("cache_put requires a string body, got {}", type_of(other)),
+    };
+    if std::env::var("LUCK_CACHE").unwrap_or_default() != "1" {
+        return V::I(0);
+    }
+    let _ = std::fs::create_dir_all("lucky");
+    let path = format!("lucky/hull_v1_{}.lasm", fnv_hex_str(&text));
+    let ok = std::fs::write(&path, body_text).is_ok();
+    vi(if ok { 1 } else { 0 })
 }
 
 fn bi_hash_str(sv: V) -> V {
@@ -1347,7 +1562,7 @@ fn bi_brace_pairs(toks: V) -> V {
             }
         }
     }
-    V::arr(ends.into_iter().map(V::I).collect())
+    V::arr(ends.into_iter().map(|x| vi(x as i128)).collect())
 }
 
 fn bi_env(name: V) -> V {
@@ -1358,7 +1573,7 @@ fn bi_env(name: V) -> V {
 }
 fn bi_file_exists(p: V) -> V {
     match p {
-        V::S(s) => V::I(if std::path::Path::new(&s.text).exists() { 1 } else { 0 }),
+        V::S(s) => vi(if std::path::Path::new(&s.text).exists() { 1 } else { 0 }),
         _ => panic!("file_exists requires a string"),
     }
 }
@@ -1374,7 +1589,7 @@ fn bi_read_file(p: V) -> V {
 fn bi_write_file(p: V, text: V) -> V {
     match (p, text) {
         (V::S(p), V::S(t)) => match std::fs::write(&p.text, &t.text) {
-            Ok(()) => V::I(t.text.len() as i128),
+            Ok(()) => vi(t.text.len() as i128),
             Err(e) => panic!("write_file {}: {e}", p.text),
         },
         _ => panic!("write_file requires strings"),
