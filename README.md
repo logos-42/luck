@@ -2,38 +2,37 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-Luck is a small Rust implementation of a **phase-vibration-rooted gravity-control
-and mathematical programming language**, with a verified stack-assembly backend.
-It has no third-party dependencies, and uses exact arbitrary-precision rationals
-alongside IEEE-754 floats and complex numbers.
+Luck is a **phase-vibration-rooted gravity-control and mathematical programming
+language** with a verified stack-assembly backend. It supports exact
+arbitrary-precision rationals, IEEE-754 floats, and complex numbers.
 
 It is a formal algebra and mathematical-programming language, **not** a hardware
 controller or an experimental report.
 
-## Build and run
+## Usage
 
-Requires Rust (stdlib only, no external crates).
+The command-line tool is `luck`, with the short alias `lk`. Both take the same
+commands. Run a program directly with:
 
 ```bash
-cargo build --release
-cargo test
-
-./target/release/luck run examples/program.luck
-./target/release/luck check examples/overlap.luck
-./target/release/luck compile examples/program.luck --target asm
-./target/release/luck run-asm examples/assembly_demo.asm
-./target/release/luck run examples/four_forces.luck
-./target/release/luck run-asm examples/forces_demo.asm
-./target/release/luck bench examples/program.luck --iterations 1000
+lk run examples/program.luck
+lk check examples/overlap.luck
+lk compile examples/program.luck --target asm
+lk run-asm examples/assembly_demo.asm
+lk run examples/four_forces.luck
+lk run-asm examples/forces_demo.asm
+lk bench examples/program.luck --iterations 1000
 ```
 
-### CLI
+Use `luck` anywhere in place of `lk`.
+
+### Commands
 
 | Command | Purpose |
 |---|---|
 | `run <file.luck> [--json] [--no-summary] [-v]` | execute a program |
 | `check <file.luck> [--json]` | static analysis and optimized plan |
-| `compile <file.luck> [--target plan\|asm] [--json] [--stats] [-o <file>]` | emit plan or Luck-ASM |
+| `compile <file.luck> [--target plan\|asm] [--json] [--stats] [-o <file>]` | compile to a plan or Luck-ASM |
 | `run-asm <file.asm>` | verify and execute Luck-ASM |
 | `verify-asm <file.asm>` | statically verify Luck-ASM |
 | `asm-opt <file.asm> [-o <file>]` | semantics-preserving ASM peephole optimizer |
@@ -71,6 +70,8 @@ assert mu m == 3/4
 assert rci m == 3
 ```
 
+Save it as `hello.luck` and run it with `lk run hello.luck`.
+
 ## Language overview
 
 - **Gravity-control statements**: `field`, `region`, `snapshot`, `mu`, `phase`,
@@ -79,7 +80,7 @@ assert rci m == 3
 - **Programming**: `let`/`set` (including `+= -= *= /= %= **=`), `if`/`else`,
   `while`, `for` ranges and iterables, `break`/`continue`, recursive functions,
   arrays, strings, structs, tensors, comments, and assertions.
-- **Modules**: Rust-style `module`, `pub`, `use`/`pub use`, glob imports,
+- **Modules**: `module`, `pub`, `use`/`pub use`, glob imports,
   `self`/`super`/`crate`, and `import "relative/file.luck"`.
 - **Numbers**: exact arbitrary-precision rationals, floats, complex numbers,
   transcendentals, and mixed arithmetic promotion.
@@ -100,7 +101,7 @@ Core phase-vibration relations:
   `energy_min`, `min_energy_budget`.
 
 Four-force sector layer (all four interactions as readout sectors of the single
-flow field `C`; both high-level builtins and Luck-ASM opcodes):
+flow field `C`; available as high-level builtins and Luck-ASM opcodes):
 
 - **Gravity = flow inhomogeneity**: `tidal_gradient(v1, v2, d) = (v2 - v1)/d`
   alongside the existing `flatten`/`energy`/`mu`/`gordon_*` layer.
@@ -146,18 +147,17 @@ For the underlying formulas and Lean references, see the source and comments in
 | `examples/pnp_optimizer.luck` | compile-time folding of P-NP finite-grid branch potentials and `ZMod` phases; dead-branch elimination |
 | `examples/forces_demo.asm` | hand-written Luck-ASM using the four-force sector opcodes |
 
+Run any example with `lk run <file>` or `lk run-asm <file.asm>`.
+
 ## Performance
 
-Run benchmarks in release mode:
-
 ```bash
-cargo build --release
-./target/release/luck bench examples/program.luck --iterations 1000
+lk bench examples/program.luck --iterations 1000
 ```
 
 The compiler and VM are deterministic, and exact arithmetic stays exact up to
-the configured `LUCK_MAX_VALUE_BITS` limit. Use `compile --stats` for per-stage
-compilation timings.
+the configured `LUCK_MAX_VALUE_BITS` limit. Use `lk compile <file> --stats` for
+per-stage compilation timings.
 
 ## Boundary
 

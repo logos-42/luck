@@ -2,36 +2,34 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-Luck 是一个小型 Rust 实现的**相位振动引力控制与数学编程语言**，带有可验证的
-栈式汇编后端。它不依赖任何第三方 crate，数值系统同时支持精确任意精度有理数、
-IEEE-754 浮点数和复数。
+Luck 是一个**相位振动引力控制与数学编程语言**，带有可验证的栈式汇编后端。
+数值系统支持精确任意精度有理数、IEEE-754 浮点数和复数。
 
 它是一个形式代数与数学编程语言，**不是**硬件控制器，也不是实验报告。
 
-## 构建与运行
+## 使用
 
-需要 Rust（仅标准库，无外部依赖）。
+命令行工具为 `luck`，也可简写为 `lk`，两者命令完全一致。直接运行示例：
 
 ```bash
-cargo build --release
-cargo test
-
-./target/release/luck run examples/program.luck
-./target/release/luck check examples/overlap.luck
-./target/release/luck compile examples/program.luck --target asm
-./target/release/luck run-asm examples/assembly_demo.asm
-./target/release/luck run examples/four_forces.luck
-./target/release/luck run-asm examples/forces_demo.asm
-./target/release/luck bench examples/program.luck --iterations 1000
+lk run examples/program.luck
+lk check examples/overlap.luck
+lk compile examples/program.luck --target asm
+lk run-asm examples/assembly_demo.asm
+lk run examples/four_forces.luck
+lk run-asm examples/forces_demo.asm
+lk bench examples/program.luck --iterations 1000
 ```
 
-### 命令行
+把上面的 `lk` 换成 `luck` 即可。
+
+### 命令
 
 | 命令 | 用途 |
 |---|---|
 | `run <file.luck> [--json] [--no-summary] [-v]` | 执行程序 |
 | `check <file.luck> [--json]` | 静态分析与优化后的计划 |
-| `compile <file.luck> [--target plan\|asm] [--json] [--stats] [-o <file>]` | 输出计划或 Luck-ASM |
+| `compile <file.luck> [--target plan\|asm] [--json] [--stats] [-o <file>]` | 编译为计划或 Luck-ASM |
 | `run-asm <file.asm>` | 验证并执行 Luck-ASM |
 | `verify-asm <file.asm>` | 静态验证 Luck-ASM |
 | `asm-opt <file.asm> [-o <file>]` | 保持语义的 ASM 窥孔优化 |
@@ -69,6 +67,8 @@ assert mu m == 3/4
 assert rci m == 3
 ```
 
+保存为 `hello.luck`，然后执行 `lk run hello.luck`。
+
 ## 语言概览
 
 - **引力控制语句**：`field`、`region`、`snapshot`、`mu`、`phase`、
@@ -77,7 +77,7 @@ assert rci m == 3
 - **通用编程**：`let`/`set`（含 `+= -= *= /= %= **=`）、`if`/`else`、
   `while`、范围与可迭代对象上的 `for`、`break`/`continue`、递归函数、
   数组、字符串、结构体、张量、注释与断言。
-- **模块系统**：类 Rust 的 `module`、`pub`、`use`/`pub use`、通配导入、
+- **模块系统**：`module`、`pub`、`use`/`pub use`、通配导入、
   `self`/`super`/`crate`，以及 `import "relative/file.luck"`。
 - **数值系统**：精确任意精度有理数、浮点数、复数、超越函数及其混合提升。
 - **数学能力**：几何、最高 32 阶行列式、任意秩张量、洛伦兹/Gordon 度规、
@@ -138,17 +138,16 @@ Luck-ASM 操作码同时可用）：
 | `examples/pnp_optimizer.luck` | P-NP 有限格点分支势与 `ZMod` 相位的编译期折叠与死分支消去 |
 | `examples/forces_demo.asm` | 手写 Luck-ASM：四力扇区操作码 |
 
+运行任意示例：`lk run <文件>` 或 `lk run-asm <文件.asm>`。
+
 ## 性能
 
-在 release 模式下运行基准测试：
-
 ```bash
-cargo build --release
-./target/release/luck bench examples/program.luck --iterations 1000
+lk bench examples/program.luck --iterations 1000
 ```
 
 编译器与 VM 是确定性的；在 `LUCK_MAX_VALUE_BITS` 限制内精确算术保持精确。
-使用 `compile --stats` 可查看编译各阶段耗时。
+使用 `lk compile <文件> --stats` 可查看编译各阶段耗时。
 
 ## 边界
 
