@@ -3,7 +3,7 @@ use std::fs;
 use std::path::Path;
 
 use luckin::analyzer::analyze;
-use luckin::asm::{parse_asm, render_asm, run_asm, run_asm_with_config, verify_asm, VmConfig};
+use luckin::asm::{optimize_asm, parse_asm, render_asm, run_asm, run_asm_with_config, verify_asm, VmConfig};
 use luckin::fraction::Fraction;
 use luckin::*;
 
@@ -377,7 +377,7 @@ fn json_output_is_valid_shape() {
     assert!(json.contains("\"flow\""));
     assert!(json.contains("\"laminar\": true"));
     assert!(json.contains("\"energy A = 0\""));
-    // Basic balanced-brace sanity check.
+    // 基本花括号配平检查。
     let opens = json.chars().filter(|c| *c == '{').count();
     let closes = json.chars().filter(|c| *c == '}').count();
     assert_eq!(opens, closes);
@@ -717,14 +717,14 @@ fn vm_fuel_stack_and_domain_errors() {
     assert!(run_source("assert det_n(33, 1) == 0\n").is_err());
     assert!(run_source("assert det_n(2, 1, 2, 3) == 0\n").is_err());
 
-    // Library-level checked division and domain errors must not panic.
+    // 库级受检除法与定义域错误不得触发 panic。
     assert!(Fraction::new(1, 2).unwrap().checked_div(&Fraction::zero()).is_err());
     let nan = Fraction::one() / Fraction::zero();
     assert!(nan.is_nan());
     assert!(Fraction::one().atanh().is_err());
     assert!(Fraction::from_i128(-1).atanh().is_err());
 
-    // Value-size limit bounds exact rational growth.
+    // 数值大小限制约束精确有理数的增长。
     let program = parse_source("assert 2 ** 1000 > 0\n").unwrap();
     let analysis = analyze(&program);
     let instrs = luckin::asm::compile_program(&program, &analysis).unwrap();
@@ -898,8 +898,8 @@ fn modules_imports_and_formatter_roundtrip() {
     let via_asm = run_asm_source(&asm).unwrap();
     assert_eq!(result.outputs, via_asm.outputs);
 
-    // Inline module syntax round-trips through the formatter and preserves
-    // semantics.
+    // 内联模块语法经格式化器往返后仍保持
+    // 语义不变。
     let inline = "module util {\n  let base = 2\n  fn twice(x) {\n    return x * 2\n  }\n  fn quad(x) {\n    return twice(twice(x)) + base\n  }\n}\nassert util.quad(3) == 14\nassert util.base == 2\nprint util.quad(2)\n";
     let program = parse_source(inline).unwrap();
     let formatted = luckin::ast::render_program(&program);
@@ -1006,16 +1006,16 @@ fn spectral_mass_hierarchy_and_spatial_flow() {
 
 #[test]
 fn spectral_and_flow_error_handling() {
-    // Non-square / non-matrix inputs.
+    // 非方阵/非矩阵输入。
     assert!(run_source("assert char_poly([1, 2, 3]) == 0\n").is_err());
     assert!(run_source("assert char_poly(tensor([2, 3], [1, 2, 3, 4, 5, 6])) == 0\n").is_err());
-    // eigen_sym requires symmetry and real entries.
+    // eigen_sym 要求对称且元素为实数。
     assert!(run_source("assert is_finite(eigen_sym([1, 2, 3, 4])) == 1\n").is_err());
     assert!(run_source("assert is_finite(eigen_sym([1, sqrt(-1), sqrt(-1), 1])) == 1\n").is_err());
-    // ring_mass_spectrum bounds.
+    // ring_mass_spectrum 边界。
     assert!(run_source("assert is_finite(ring_mass_spectrum(0, 1, 0)) == 1\n").is_err());
     assert!(run_source("assert is_finite(ring_mass_spectrum(2, 1, 1i)) == 1\n").is_err());
-    // mass_ladder bounds / advect_2d shape checks.
+    // mass_ladder 边界与 advect_2d 形状检查。
     assert!(run_source("assert len(mass_ladder(1, 2, 1025)) == 1025\n").is_err());
     assert!(run_source("assert len(advect_2d([1, 2, 3], [0, 0, 0], [0, 0, 0], 2, 2, 1)) == 4\n").is_err());
     assert!(run_source("assert len(advect_2d([1], [0], [0], 0, 1, 1)) == 1\n").is_err());
@@ -1024,8 +1024,7 @@ fn spectral_and_flow_error_handling() {
 
 #[test]
 fn assembly_verifier_labels_and_builtin_completeness() {
-    // Inline labels, loop, and BUILTIN dispatch (including det_n through the
-    // generic builtin path).
+    // 行内标签、循环与 BUILTIN 分发（包括通过通用路径调用 det_n）。
     let src = r#"
         FIELD flow 1 0 0
         REGION A 0 1
@@ -1058,13 +1057,13 @@ fn assembly_verifier_labels_and_builtin_completeness() {
     assert_eq!(res.fields["flow"], vec![f(1, 2), f(1, 2), f(0, 1)]);
     assert_eq!(res.steps, 2);
 
-    // Verify compiled assembly round-trips through the assembler.
+    // 验证编译后的汇编经汇编器往返一致。
     let compiled = compile_source("let x = mass_ladder(1, 2, 3)\nprint sum(x)\n", "asm").unwrap();
     let parsed = parse_asm(&compiled).unwrap();
     verify_asm(&parsed).unwrap();
     assert_eq!(render_asm(&parsed), compiled);
 
-    // Structural verification failures.
+    // 结构验证失败情形。
     assert!(verify_asm(&parse_asm("JMP missing\nHALT\n").unwrap()).is_err());
     assert!(verify_asm(&parse_asm("X: PUSH 1\nX: HALT\n").unwrap()).is_err());
     assert!(verify_asm(&parse_asm("CALL f 1\nHALT\n").unwrap()).is_err());
@@ -1075,7 +1074,252 @@ fn assembly_verifier_labels_and_builtin_completeness() {
     assert!(verify_asm(&parse_asm("FIELD a 1 2\nREGION R 0 2\nHALT\n").unwrap()).is_err());
     assert!(verify_asm(&parse_asm("LOAD_FIELD missing\nHALT\n").unwrap()).is_err());
     assert!(verify_asm(&parse_asm("PUSH_MU missing\nHALT\n").unwrap()).is_err());
-    // Library run path verifies before execution.
+    // 库级运行路径在执行前进行验证。
     let err = run_asm_source("LABEL a\nJMP nowhere\n").unwrap_err();
     assert!(err.message.contains("assembly verification"), "{err}");
+}
+
+#[test]
+fn pnp_phase_resonance_cycles_and_rolling() {
+    // 覆盖运动相位、谐振能量流、交点相互作用、绕行量、超球面旋转与离散相位。
+    let src = r#"
+        let p = motion_phase(2, 3)
+        assert p.translation == 1
+        assert p.spin == 1
+        assert p.chirality == 1
+        assert motion_phase(2, -3).chirality == -1
+        assert motion_phase(0, -1).translation == -1
+
+        let fs = guided_energy(1, 10, 3)
+        assert fs.clockwise == 13
+        assert fs.counter_clockwise == 7
+        assert fs.imbalance == 6
+        assert fs.polarity == 1
+        let fo = guided_energy(-1, 10, 3)
+        assert fo.clockwise == 7
+        assert fo.counter_clockwise == 13
+        assert fo.polarity == -1
+        assert flow_polarity(5, 5) == 0
+
+        let rs = resonance(2, 3, 10, 2)
+        assert rs.phase.chirality == 1
+        assert rs.flow.polarity == 1
+        assert rs.polarity == 1
+        assert rs.flow.imbalance == 4
+        let ro = resonance(2, -3, 10, 2)
+        assert ro.chirality == -1
+        assert ro.polarity == -1
+        assert ro.flow.imbalance == -4
+
+        let inter = circle_interaction(1, 0, 1, -1)
+        assert inter.net_clockwise == 2
+        assert inter.net_counter_clockwise == -1
+        assert inter.imbalance == 3
+        assert inter.polarity == 1
+        assert circle_interaction(1, 1, 0, 0).polarity == -1
+
+        assert winding([1, -1, 1, -1]) == 0
+        assert winding_harmony([1, -1, 1, -1]) == 1
+        assert winding([1, 1, -1]) == 1
+        assert winding_harmony([1, 1, -1]) == 0
+
+        assert plane_rotate(1/4, 1, 0) == [0, 1]
+        assert plane_rotate(1/2, 2, 3) == [-2, -3]
+        assert plane_rotate(3/4, 1, 0) == [0, -1]
+        let pt = hypersphere_step(1/4, [1, 0, 2])
+        assert pt == [0, 1, 2]
+        assert pt[0]*pt[0] + pt[1]*pt[1] + pt[2]*pt[2] == 5
+        assert is_finite(plane_rotate(1/8, 1, 0)) == 1
+
+        assert zmod(7, -1) == 6
+        assert zmod_phase(7, 3, 5) == 1
+        assert total_phase_at(7, [2, 3], 2) == 3
+        assert phase_resonant(7, [1, 2, 4]) == 1
+        assert phase_resonant(7, [1, 2, 0]) == 0
+        for t in 0..7 {
+            assert total_phase_at(7, [1, 2, 4], t) == 0
+            assert total_phase_at(7, [1, 2, 3], 7) == 0
+        }
+
+        assert cycle_phase(5, 2, 1) == 2
+        assert cycle_phase(5, 2, 0) == 3
+        assert cycle_phase(6, 4, 0) == 2
+        assert cycle_step(5, 4) == 0
+        for n in 2..9 {
+            let spec = cycle_phase_spectrum(n)
+            assert spec.length == n
+            assert spec.step_three == 3 % n
+            assert spec.closure_step == 0
+            assert spec.triangle_iff_three == 1
+            if n == 3 {
+                assert spec.triangle_phase_zero == 1
+            } else {
+                assert spec.triangle_phase_zero == 0
+            }
+        }
+
+        assert rolling_turns(2, 4, 3) == 3/2
+        assert rolling_contact(2, 4, 3, 3/2) == 1
+        assert rolling_contact(2, 4, 3, 2) == 0
+        assert rolling_turns(3, 1, 1/3) == 1
+        print winding([1, 1, -1])
+        print cycle_phase_spectrum(6).step_three
+    "#;
+    let res = run(src);
+    assert_eq!(res.outputs[0], "winding([1, 1, -1]) = 1");
+    assert_eq!(res.outputs[1], "cycle_phase_spectrum(6).step_three = 3");
+    let asm = compile_source(src, "asm").unwrap();
+    let parsed = parse_asm(&asm).unwrap();
+    verify_asm(&parsed).unwrap();
+    let via_asm = run_asm_source(&asm).unwrap();
+    assert_eq!(res.outputs, via_asm.outputs);
+}
+
+#[test]
+fn pnp_walsh_spectrum_and_factorized_mass() {
+    // 验证四种 NOR 谱恒等式、因子化展开求值一致、质量守恒与分支势。
+    let src = r#"
+        fn check_nor(a, b, c) {
+            let spectrum = nor_factor_spectrum(a, b, c)
+            let scale = nor_factor_scale(a, b, c)
+            for x in 0..2 {
+                for y in 0..2 {
+                    for z in 0..2 {
+                        let m = [x, y, z]
+                        assert spectrum_eval(spectrum, m) == scale * nor_holds(a, b, c, m)
+                    }
+                }
+            }
+        }
+        let c1 = check_nor(0, 0, 1)
+        let c2 = check_nor(0, 2, 0)
+        let c3 = check_nor(0, 1, 1)
+        let c4 = check_nor(0, 1, 2)
+        let c5 = check_nor(0, 0, 0)
+
+        assert walsh_char([0, 1], [1, 0]) == -1
+        assert walsh_char([0, 1], [1, 1]) == 1
+        assert walsh_char([0, 0, 1], [1, 0]) == 1
+
+        let clauses = [[0, 1, 2], [0, 1, 2], [0, 0, 1]]
+        let factors = nor_clause_factors(clauses)
+        assert factorized_spectrum_storage(factors) == 14
+        let expanded = factorized_spectrum_expand(factors)
+        assert len(expanded) == 5 * 5 * 4
+        for x in 0..2 {
+            for y in 0..2 {
+                for z in 0..2 {
+                    let m = [x, y, z]
+                    let factored = factorized_spectrum_eval(factors, m)
+                    assert factored == spectrum_eval(expanded, m)
+                    assert factored == spectrum_eval(nor_factor_spectrum(0, 1, 2), m) * spectrum_eval(nor_factor_spectrum(0, 1, 2), m) * spectrum_eval(nor_factor_spectrum(0, 0, 1), m)
+                }
+            }
+        }
+
+        let partial = [-1, -1, -1]
+        let mass = factorized_grid_mass(3, clauses, partial)
+        assert mass == 512
+        assert factorized_grid_frequency(3, clauses, partial) == 2
+        assert mass == spectrum_grid_mass(3, factors, partial)
+        assert factorized_grid_mass(3, [], partial) == 8
+        assert factorized_grid_mass(3, [], [0, -1, 1]) == 2
+
+        let s0 = factorized_mass_split(3, clauses, partial, 0)
+        assert s0.current == mass
+        assert s0.branch_true == 0
+        assert s0.branch_false == 512
+        assert s0.conserved == 1
+        let s1 = factorized_mass_split(3, clauses, partial, 1)
+        assert s1.conserved == 1
+        assert s1.branch_true == 512
+        assert s1.branch_false == 0
+
+        assert factorized_branch_potential(3, clauses, partial, 0, 1) == 0
+        assert factorized_branch_potential(3, clauses, partial, 0, 0) == 1
+        assert factorized_branch_potential(3, clauses, partial, 1, 1) == 1
+        assert factorized_branch_potential(3, clauses, partial, 1, 0) == 0
+
+        let pinned = [0, -1, 1]
+        assert factorized_grid_mass(3, clauses, pinned) == spectrum_grid_mass(3, factors, pinned)
+        assert factorized_grid_mass(3, clauses, pinned) == 256
+        print mass
+        print s1.branch_true
+    "#;
+    let res = run(src);
+    assert_eq!(res.outputs[0], "mass = 512");
+    assert_eq!(res.outputs[1], "s1.branch_true = 512");
+    let asm = compile_source(src, "asm").unwrap();
+    let parsed = parse_asm(&asm).unwrap();
+    verify_asm(&parsed).unwrap();
+    let via_asm = run_asm_source(&asm).unwrap();
+    assert_eq!(res.outputs, via_asm.outputs);
+}
+
+#[test]
+fn pnp_math_error_handling() {
+    // 严格参数域检查：拒绝非法手性、非正漂移、非整数模数与非 ±1 绕行符号。
+    assert!(run_source("assert guided_energy(0, 1, 2).polarity == 1\n").is_err());
+    assert!(run_source("assert resonance(1, 1, 0, 0).polarity == 1\n").is_err());
+    assert!(run_source("assert resonance(1, 1, 0, -1).polarity == -1\n").is_err());
+    assert!(run_source("assert winding([1, 0]) == 1\n").is_err());
+    assert!(run_source("assert winding_harmony([2, -2]) == 1\n").is_err());
+    assert!(run_source("assert zmod(0, 3) == 0\n").is_err());
+    assert!(run_source("assert zmod(7, 1/2) == 0\n").is_err());
+    assert!(run_source("assert zmod_phase(7, 3, -1) == 0\n").is_err());
+    assert!(run_source("assert cycle_phase(0, 1, 1) == 0\n").is_err());
+    assert!(run_source("assert cycle_phase(5, 1, 2) == 1\n").is_err());
+    assert!(run_source("assert cycle_phase_spectrum(1).length == 1\n").is_err());
+    assert!(run_source("assert rolling_turns(1, 0, 1) == 0\n").is_err());
+    assert!(run_source("assert len(hypersphere_step(1/4, [1])) == 1\n").is_err());
+    assert!(run_source("assert walsh_char([0], [2]) == 1\n").is_err());
+    assert!(run_source("assert spectrum_eval([SpectrumTerm { coefficient: 1 }], [0]) == 0\n").is_err());
+    assert!(run_source("assert spectrum_eval([SpectrumTerm { mask: [2], coefficient: 1 }], [0]) == 0\n").is_err());
+    assert!(run_source("assert nor_holds(0, 1, 2, [1, 0]) == 0\n").is_err());
+    assert!(run_source("assert factorized_grid_mass(2, [[0, 1, 2]], [-1, -1]) == 0\n").is_err());
+    assert!(run_source("assert factorized_grid_mass(2, [[0, 1, 2]], [0, 0]) == 0\n").is_err());
+    assert!(run_source("assert factorized_grid_frequency(3, [], [0, 1, 2]) == 0\n").is_err());
+    assert!(run_source("assert factorized_mass_split(3, [], [-1, -1, -1], 3).conserved == 1\n").is_err());
+    assert!(run_source("assert factorized_branch_potential(3, [], [0, -1, -1], 0, 1) == 1\n").is_err());
+    // 超过 16 个自由变量的枚举请求会被明确拒绝。
+    let many = "[-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1]";
+    let src = format!("assert factorized_grid_mass(17, [], {many}) == 0\n");
+    let err = run_source(&src).unwrap_err();
+    assert!(err.message.contains("at most 16 free variables"), "{err}");
+}
+
+#[test]
+fn asm_optimizer_semantics_and_safe_constant_folding() {
+    // 小常数折叠、行内标签与控制流保持；大幂运算不得被优化器吞掉。
+    let asm = "start: PUSH 2\nPUSH 3\nADD\nPUSH 5\nEQ\nASSERT_TRUE\nPUSH 0\nJZ done\nPUSH 99\nHALT\ndone: HALT\n";
+    let instrs = parse_asm(asm).unwrap();
+    verify_asm(&instrs).unwrap();
+    let opt = optimize_asm(&instrs);
+    verify_asm(&opt).unwrap();
+    assert!(opt.len() < instrs.len());
+    let orig = run_asm(&instrs).unwrap();
+    let res = run_asm(&opt).unwrap();
+    assert_eq!(orig.outputs, res.outputs);
+    assert!(res.outputs.is_empty());
+
+    let src = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/pnp_structures.luckin")).unwrap();
+    let asm = compile_source(&src, "asm").unwrap();
+    let parsed = parse_asm(&asm).unwrap();
+    let opt = optimize_asm(&parsed);
+    verify_asm(&opt).unwrap();
+    let a = run_asm(&parsed).unwrap();
+    let b = run_asm(&opt).unwrap();
+    assert_eq!(a.outputs, b.outputs);
+    assert_eq!(a.fields, b.fields);
+    assert_eq!(a.mus, b.mus);
+
+    // 2^1000 超过 64 位折叠阈值，必须保留 POW_OP 以便 VM 的值大小限制生效。
+    let pow_src = "assert 2 ** 1000 > 0\n";
+    let program = parse_source(pow_src).unwrap();
+    let analysis = analyze(&program);
+    let instrs = luckin::asm::compile_program(&program, &analysis).unwrap();
+    assert!(instrs.iter().any(|i| matches!(i, luckin::asm::AsmInstr::PowOp)));
+    let cfg = VmConfig { max_value_bits: 128, ..VmConfig::default() };
+    let err = run_asm_with_config(&instrs, &cfg).unwrap_err();
+    assert!(err.message.contains("value size limit"), "{err}");
 }

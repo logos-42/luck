@@ -1,4 +1,4 @@
-# laminar.luckin — disjoint + nested regions: all flatten controls commute (GCA6a/b)
+# laminar.luckin — 不交与嵌套区域：所有 flatten 控制可交换（GCA6a/b）
 field flow = [1, 0, 2, -1]
 region L = {0, 1}
 region R = {2, 3}

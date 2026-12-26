@@ -1,4 +1,4 @@
-# overlap_reversed.luckin — same two controls in the opposite order
+# overlap_reversed.luckin — 相同两个控制的反向顺序
 field flow = [1, 0, 0]
 region A = {0, 1}
 region B = {1, 2}

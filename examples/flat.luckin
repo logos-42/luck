@@ -1,4 +1,4 @@
-# flat.luckin — one flatten control: Q_A -> 0, η = 1, μ = 1, massfactor = 0
+# flat.luckin — 单个 flatten 控制：Q_A -> 0、η = 1、μ = 1、massfactor = 0
 field flow = [1, 0, 0]
 region A = {0, 1}
 snapshot ref = flow

@@ -5,7 +5,7 @@ use std::process;
 
 use luckin::analyzer::analyze;
 use luckin::ast::{fmt_field, render_program};
-use luckin::asm::{compile_program, parse_asm, render_asm, run_asm, verify_asm};
+use luckin::asm::{compile_program, optimize_asm, parse_asm, render_asm, run_asm, verify_asm};
 use luckin::fraction::Fraction;
 use luckin::*;
 
@@ -19,6 +19,7 @@ fn usage() -> String {
         "  compile <file.luckin> [--target plan|asm] [--json] [-o <file>]",
         "  run-asm <file.asm> [--json] [--no-summary]",
         "  verify-asm <file.asm> [--json]",
+        "  asm-opt <file.asm> [-o <file>]",
         "  fmt <file.luckin> [--write|--check]",
         "  bench <file.luckin> [--iterations N] [--json]",
         "  repl",
@@ -316,6 +317,39 @@ fn cmd_verify_asm(args: &[String]) -> Result<i32, LangError> {
     Ok(0)
 }
 
+
+fn cmd_asm_opt(args: &[String]) -> Result<i32, LangError> {
+    let file = args.first().ok_or_else(|| LangError::new("asm-opt: missing file"))?;
+    let mut output_path: Option<String> = None;
+    let mut i = 1usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-o" | "--output" => {
+                i += 1;
+                output_path = Some(
+                    args.get(i)
+                        .cloned()
+                        .ok_or_else(|| LangError::new("asm-opt: -o needs a path"))?,
+                );
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let source = load(file)?;
+    let instrs = parse_asm(&source)?;
+    verify_asm(&instrs)?;
+    let optimized = optimize_asm(&instrs);
+    verify_asm(&optimized)?;
+    let rendered = render_asm(&optimized);
+    if let Some(path) = output_path {
+        fs::write(&path, &rendered).map_err(|e| LangError::new(format!("{path}: {e}")))?;
+    } else {
+        print!("{rendered}");
+    }
+    Ok(0)
+}
+
 fn cmd_fmt(args: &[String]) -> Result<i32, LangError> {
     let file = args.first().ok_or_else(|| LangError::new("fmt: missing file"))?;
     let write = args.iter().any(|a| a == "--write" || a == "-w");
@@ -394,7 +428,7 @@ fn cmd_repl() -> Result<i32, LangError> {
             }
             _ => {}
         }
-        // Expression shorthand: evaluate `print <line>` against the accumulated program.
+        // 表达式简写：针对累积程序求值 `print <line>`。
         if !is_statement_start(trimmed) {
             let candidate = format!("{buffer}print {trimmed}\n");
             if let Ok(program) = parse_source(&candidate) {
@@ -479,6 +513,7 @@ fn main() {
         "compile" => cmd_compile(rest),
         "run-asm" => cmd_run_asm(rest),
         "verify-asm" => cmd_verify_asm(rest),
+        "asm-opt" => cmd_asm_opt(rest),
         "fmt" => cmd_fmt(rest),
         "bench" | "benchmark" => cmd_bench(rest),
         "repl" => cmd_repl(),

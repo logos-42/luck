@@ -6,6 +6,7 @@ pub mod asm;
 pub mod ast;
 pub mod fraction;
 pub mod ops;
+pub mod pnp_math;
 pub mod modules;
 pub mod optimizer;
 pub mod parser;
@@ -60,8 +61,8 @@ pub fn parse_source(source: &str) -> Result<Vec<Stmt>, LangError> {
     parser::parse_source(source)
 }
 
-/// Parse a source file, recursively resolving `import "relative.luckin"`
-/// statements relative to the importing file, then flattening modules.
+/// 解析源文件，递归解析 `import "relative.luckin"`
+/// 语句（相对导入文件路径），然后展平模块。
 pub fn parse_file(path: &str) -> Result<Vec<Stmt>, LangError> {
     let abs = std::path::PathBuf::from(path);
     let source = std::fs::read_to_string(&abs)
@@ -213,7 +214,7 @@ fn benchmark_program(program: &[Stmt], analysis: &Analysis, iterations: usize) -
     let instrs = compile_program(&optimized, analysis)?;
     let compile_ns = compile_start.elapsed().as_nanos();
 
-    // Warm up once so lazy allocations do not dominate the minimum sample.
+    // 先预热一次，避免惰性分配主导最小采样。
     let warm = run_asm(&instrs)?;
     let mut total = 0u128;
     let mut min = u128::MAX;

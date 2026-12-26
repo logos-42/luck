@@ -3,12 +3,12 @@ use std::fmt;
 
 use crate::fraction::Fraction;
 
-/// First-class runtime value in Luckin.
+/// Luckin 中的一等运行时值。
 ///
-/// Fields, regions, snapshots, and mu states remain numeric (they are the
-/// gravity-control substrate), while ordinary variables and the VM stack can
-/// hold numbers, strings, arrays, structs, tensors, directional phases, and
-/// phase cross-sections.
+/// 字段、区域、快照和 μ 状态保持数值形式（它们是
+/// 引力控制基底），而普通变量与 VM 栈可持有
+/// 数值、字符串、数组、结构体、张量、方向性相位及
+/// 相位截面。
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     Number(Fraction),
@@ -74,10 +74,10 @@ impl Tensor {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PhaseValue {
     pub turns: Fraction,
-    /// Vibration direction.  A scalar `phase p = t` has an empty direction
-    /// (isotropic); `phase p = t along [dx, dy, dz]` stores the direction.
+    /// 振动方向。标量 `phase p = t` 的方向为空
+    /// （各向同性）；`phase p = t along [dx, dy, dz]` 存储方向。
     pub direction: Vec<Fraction>,
-    /// Resultant amplitude for combined cross-sections (defaults to 1).
+    /// 合成截面的合振幅（默认为 1）。
     pub amplitude: Fraction,
 }
 

@@ -76,7 +76,7 @@ fn optimize_block(stmts: &[Stmt], regions: &BTreeMap<String, Vec<usize>>) -> Vec
     while changed {
         changed = false;
 
-        // Pass 1: adjacent identical flatten -> one; adjacent nested pair -> big one.
+        // 第一遍：相邻相同 flatten 合并为一个；相邻嵌套对合并为大区域。
         let mut pass1: Vec<Stmt> = Vec::new();
         for st in current {
             if let Stmt::Flatten { region: r2, field_name: f2, line: l2 } = &st {
@@ -89,7 +89,7 @@ fn optimize_block(stmts: &[Stmt], regions: &BTreeMap<String, Vec<usize>>) -> Vec
                         if let (Some(a), Some(b)) = (regions.get(r1), regions.get(r2)) {
                             let rel = relation(a, b);
                             if rel == "subset" {
-                                // prev ⊆ st: keep the bigger control st
+                                // prev ⊆ st：保留更大的控制 st
                                 pass1.pop();
                                 pass1.push(Stmt::Flatten {
                                     region: r2.clone(),
@@ -100,7 +100,7 @@ fn optimize_block(stmts: &[Stmt], regions: &BTreeMap<String, Vec<usize>>) -> Vec
                                 continue;
                             }
                             if rel == "superset" {
-                                // st ⊆ prev: prev absorbs st
+                                // st ⊆ prev：prev 吸收 st
                                 changed = true;
                                 continue;
                             }
@@ -111,8 +111,8 @@ fn optimize_block(stmts: &[Stmt], regions: &BTreeMap<String, Vec<usize>>) -> Vec
             pass1.push(st);
         }
 
-        // Pass 2: sort maximal runs of consecutive flatten on the same field whose
-        // regions are all pairwise disjoint.  Cost-preserving commutation.
+        // 第二遍：对同一字段上连续 flatten 的最大区段排序，条件是各区域
+        // 两两不交。这是代价保持的交换优化。
         let mut pass2: Vec<Stmt> = Vec::new();
         let mut i = 0usize;
         while i < pass1.len() {

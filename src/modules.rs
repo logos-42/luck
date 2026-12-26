@@ -3,12 +3,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::ast::*;
 use crate::LangError;
 
-/// Flatten `module name { ... }` blocks into namespaced top-level declarations.
+/// 将 `module name { ... }` 块展平为带命名空间的顶层声明。
 ///
-/// Member functions and variables are renamed to `name.member`.  References
-/// inside the module and `name.member(...)` / `name.member` references outside
-/// the module are rewritten accordingly.  Nested modules are flattened with
-/// dotted prefixes (`outer.inner.member`).
+/// 成员函数和变量重命名为 `name.member`。模块内部引用与模块外部
+/// 的 `name.member(...)` / `name.member` 引用都会
+/// 相应重写。嵌套模块使用点分前缀
+/// （`outer.inner.member`）展平。
 pub fn expand_modules(program: &[Stmt]) -> Result<Vec<Stmt>, LangError> {
     let mut modules: BTreeSet<String> = BTreeSet::new();
     let mut members: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -17,8 +17,8 @@ pub fn expand_modules(program: &[Stmt]) -> Result<Vec<Stmt>, LangError> {
 
     let mut out = Vec::new();
     flatten(program, None, &members, &mut out)?;
-    // Rewrite external `module.member` accesses and verify no module/import
-    // statements survived flattening.
+    // 重写外部 `module.member` 访问，并验证展平后不残留
+    // module/import 语句。
     let mut rewritten = Vec::with_capacity(out.len());
     for st in &out {
         rewritten.push(rewrite_stmt_top(st, &modules, &qualified, None)?);
@@ -303,7 +303,7 @@ fn rewrite_block(
 ) -> Result<Vec<Stmt>, LangError> {
     let mut out = Vec::with_capacity(body.len());
     for st in body {
-        // Local lets inside functions are not module members and are not renamed.
+        // 函数内的局部 let 不是模块成员，不重命名。
         match st {
             Stmt::Let { name, expr, line } => {
                 let new_expr = rewrite_expr(expr, prefix, members, locals, None);
@@ -317,8 +317,8 @@ fn rewrite_block(
                 continue;
             }
             Stmt::FnDef(f) => {
-                // Nested functions are not part of the language surface, but
-                // handle them defensively as local declarations.
+                // 嵌套函数不属于语言表层语法，但
+                // 仍防御性地按局部声明处理。
                 let mut nested = locale_frame(&f.params);
                 let b = rewrite_block(&f.body, prefix, members, &mut nested)?;
                 out.push(Stmt::FnDef(Function { name: f.name.clone(), params: f.params.clone(), body: b, line: f.line }));
@@ -408,8 +408,8 @@ fn rewrite_expr(
             Expr::Call { name: new_name, args, line: *line }
         }
         Expr::FieldAccess { target, field, line } => {
-            // External `module.member` resolves to a namespaced variable if the
-            // qualified name is a declared module member.
+            // 若限定名是已声明的模块成员，则外部 `module.member`
+            // 解析为带命名空间的变量。
             if let (Some((modules, qualified)), Expr::Var(root, _)) = (external, target.as_ref()) {
                 if modules.contains(root) {
                     let candidate = format!("{root}.{field}");
@@ -469,8 +469,8 @@ fn rewrite_expr(
     }
 }
 
-/// Apply external module-expression rewriting to every expression in a
-/// flattened statement.
+/// 对展平语句中的每个表达式应用外部模块表达式重写。
+///
 fn rewrite_stmt_external(st: &mut Stmt, modules: &BTreeSet<String>, qualified: &BTreeSet<String>) {
     let ext = Some((modules, qualified));
     let no_members: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();

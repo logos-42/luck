@@ -16,6 +16,12 @@ formalizations in the ProjectionPhysics repository:
   frequency depth and energy budget
 - `docs/whitepapers/phase_mu_unification_whitepaper.tex` — unified
   phase-vibration framework and falsifiable criteria
+- local P-NP formalization (`Pnp/FirstCriticalPolarity.lean`,
+  `Pnp/CircleInteractionPolarity.lean`, `Pnp/CircleTangentPolygonNoTriangle.lean`,
+  `Pnp/HyperspherePhaseResonance.lean`, `Pnp/WalshSpectrum.lean`,
+  `Pnp/NORFactorSpectrum.lean`, `Pnp/FactorizedSpectrumMass.lean`,
+  `Pnp/FactorizedMassConservation.lean`) — polarity, winding, cycle phase,
+  factorized Walsh spectra, and finite-grid mass
 
 The implementation is **Rust** (stdlib only, no third-party crates). Its scalar
 tower combines exact arbitrary-precision rationals, IEEE-754 floats, and complex
@@ -115,6 +121,7 @@ During development you can use `cargo run -- <command> ...` or
 | `compile <file.luckin> [--target plan\|asm] [--json] [-o <file>]` | emit optimized Luckin plan or Luckin-ASM |
 | `run-asm <file.asm> [--json] [--no-summary]` | assemble, verify, and execute Luckin-ASM |
 | `verify-asm <file.asm> [--json]` | statically verify labels, calls, builtin arities, and field/region/mu/snapshot references |
+| `asm-opt <file.asm> [-o <file>]` | verify, apply the semantics-preserving Luckin-ASM peephole optimizer, verify again, and emit assembly |
 | `fmt <file.luckin> [--write\|--check]` | canonical formatter / round-trip check |
 | `bench <file.luckin> [--iterations N] [--json]` | benchmark the optimized Luckin-ASM kernel (compile/run timings, steps, outputs) |
 | `repl` | interactive read-eval-print loop (`:help`, `:reset`, `:show`, `:quit`) |
@@ -261,6 +268,64 @@ variables are also lexically scoped and are measured in turns, so `1` is a full
   functions, loops, conditionals, and both execution paths (high-level `run`
   and compiled Luckin-ASM).
 
+### P-NP mathematical structures
+
+The `pnp_math` layer imports exact algebraic/structural ideas from the local
+P-NP project. It is available identically in high-level Luckin and Luckin-ASM
+(via `BUILTIN`), and all finite sums, modular arithmetic, spectrum evaluation,
+and mass counts remain exact rationals/integers:
+
+- **Motion phase, chirality, and guided energy**:
+  `motion_phase(tx, spin)` returns a `MotionPhase` with `translation`, `spin`,
+  and `chirality` (`+1` same / `-1` opposite, determined by sign of the two
+  momenta; the P-NP two-direction case). `guided_energy(chirality, base, drift)`
+  computes clockwise/counter-clockwise energies
+  `(base + drift, base - drift)` for same chirality and swaps them for
+  opposite. `flow_polarity(cw, ccw)` is `+1` if `cw > ccw`, `-1` if
+  `cw < ccw`, and `0` on a tie. `resonance(tx, spin, base, drift)` requires
+  `0 < drift` and combines phase, flow, and polarity in a `Resonance` struct.
+- **Circle interaction and winding**:
+  `circle_interaction(old_cw, old_ccw, new_cw, new_ccw)` returns net energies,
+  imbalance, and polarity (`+1` iff net clockwise is strictly greater, else
+  `-1`, matching P-NP `interactionPolarity`). `winding(signs)` sums exact
+  `±1` winding signs; `winding_harmony(signs)` is truthy iff the sum is zero.
+  Non-`±1` entries are rejected.
+- **Hypersphere plane rotation and discrete phase `ZMod q`**:
+  `plane_rotate(turns, x, y)` and `hypersphere_step(turns, point)` rotate in
+  the first coordinate plane (`x' = c x - s y`, `y' = s x + c y`, with
+  `c = cos(2*pi*turns)`, `s = sin(2*pi*turns)`). Quarter-turn multiples stay
+  exact rationals; other angles use IEEE-754 trigonometry. `zmod(q, value)`,
+  `zmod_phase(q, frequency, tick)`, `total_phase_at(q, frequencies, tick)`, and
+  `phase_resonant(q, frequencies)` work in `ZMod q` with exact integer
+  remainder. `cycle_phase(n, index, positive)` encodes P-NP's literal phase
+  (`index` for positive, `-index` mod `n` for negative), `cycle_step(n, phase)`
+  advances by one, and `cycle_phase_spectrum(n)` reports `3 mod n` and the
+  theorem boundary `triangle iff n = 3`.
+- **Rolling contact**: `rolling_turns(r1, r2, turns1) = turns1 * r1 / r2` and
+  `rolling_contact(r1, r2, turns1, turns2)` checks `r1*turns1 = r2*turns2`
+  exactly.
+- **Walsh/NOR factorized spectra and finite-grid mass**:
+  a `SpectrumTerm { mask, coefficient }` evaluates as
+  `coefficient * (-1)^(Σ_{i∈mask} bit_i)` (P-NP true = `-1`, false = `+1`).
+  `walsh_char(mask, assignment)`, `spectrum_eval(spectrum, assignment)`,
+  `factorized_spectrum_eval(factors, assignment)` evaluate exact integer
+  polynomials; `factorized_spectrum_expand` expands factors (bounded to 4096
+  terms), and `factorized_spectrum_storage` counts stored terms.
+  `nor_factor_spectrum(a, b, c)` emits the four P-NP container patterns
+  (locked / carries / open), `nor_factor_scale` gives scale `2/4/8`,
+  `nor_holds(a, b, c, assignment)` checks `a = ¬(b ∨ c)`, and
+  `nor_clause_factors(clauses)` builds per-clause factor spectra.
+  `factorized_grid_frequency(n, clauses, partial)` counts exact satisfying
+  assignments (`partial` entries `-1` unassigned, `0` false, `1` true);
+  `factorized_grid_mass` multiplies by `norFactorScaleProduct`;
+  `spectrum_grid_mass` sums the factorized spectrum over the finite grid.
+  `factorized_mass_split(n, clauses, partial, var)` returns both branches and
+  checks exact additive mass conservation; `factorized_branch_potential` is
+  truthy iff the pinned branch has positive mass (P-NP positivity/state
+  existence correspondence). Finite-grid enumeration explicitly caps free
+  variables at 16 (65,536 assignments) and reports an error beyond that rather
+  than silently truncating.
+
 ### Semantics
 
 For a region `A` and field `v`:
@@ -311,6 +376,17 @@ through control-flow and function bodies:
 Nested controls separated by an `update` or other statement are never merged.
 Phase declarations, shifts, and phase-vibration expressions are preserved
 unchanged by the optimizer.
+
+At the Luckin-ASM layer, `optimize_asm` (used by `compile_program` and exposed
+by `asm-opt`) performs only semantics-preserving peephole rewrites on small
+exact numeric constants (64-bit folded-value budget), folds adjacent unary/binary
+arithmetic, comparisons, and logical `NOT`/`AND`/`OR`, and removes a `JMP`
+whose target is the immediately following label. It never reorders, merges, or
+drops field controls, phase operations, calls, I/O, assertions, or operations
+that can error (division by zero, huge powers, domain errors). Because folding
+is capped at 64 bits, a large intermediate such as `2 ** 1000` is never hidden
+from `VmConfig::max_value_bits`; the VM reports the resource-limit error
+exactly as in the unoptimized program.
 
 ## Luckin-ASM backend
 
@@ -392,6 +468,7 @@ HALT
 | `examples/geometry_math.luckin` | arbitrary-precision rationals, floats, complex numbers, transcendentals, complex spinors, 2D/3D/nD vectors, determinants up to rank-N, Gordon metric, Lorentz transform, and weak-field potentials |
 | `examples/phase_fields.luckin` | directional phases, sections, arrays/strings/structs, arbitrary-rank tensors, field PDEs, Christoffel symbols, curvature, phase rotation, and validation |
 | `examples/phase_spectrum.luckin` | exact characteristic polynomials and Cayley–Hamilton, symmetric spectra, mass spectra with complex branches, phase-twisted ring spectra, geometric mass ladders, 2D semi-Lagrangian flow advection, and kinetic energy |
+| `examples/pnp_structures.luckin` | P-NP motion/resonance polarity, circle interaction, winding, hypersphere rotation, `ZMod` cycle phase, rolling contact, Walsh/NOR spectra, and factorized finite-grid mass conservation |
 | `examples/modules/main.luckin` + `mathlib.luckin` | file imports and namespaced modules |
 | `examples/flat.luckin` | one flatten: `Q_A = 0`, `η = 1`, `μ = 1`, `m_eff = 0`, cost `1/4` |
 | `examples/overlap.luckin` | partial overlap `A={0,1}`, `B={1,2}`: `[1/2,1/4,1/4]`, `η=15/16` |
@@ -428,6 +505,18 @@ HALT
 - The assembly backend is a portable stack VM, not a native machine-code
   backend. Performance work is currently exposed through the `bench` command
   and library benchmark API rather than a native-code generator.
+- The P-NP structural layer is exact where the underlying notions are finite
+  algebra: integer/rational energies, `ZMod` residues, cycle phases, Walsh
+  polynomial evaluation, NOR satisfaction, and finite-grid counts/masses. The
+  reported positivity of `factorized_branch_potential` uses P-NP's finite-grid
+  mass positivity correspondence; finite enumeration is bounded to 16 free
+  variables and `factorized_spectrum_expand` to 4096 terms, with explicit errors
+  rather than silent truncation. Polarity is encoded numerically (`+1`/`-1`, with
+  `0` only for the tie case of `flow_polarity`; `circle_interaction` maps "not
+  strictly clockwise" to `-1`).
+  Modular builtins (`zmod`, `zmod_phase`, `total_phase_at`, `cycle_phase`) require
+  exact integers fitting `i128` and reject fractions/floats; plane rotation is
+  exact only at quarter-turn multiples and otherwise uses IEEE-754 trig.
 - Differential geometry helpers cover Christoffel symbols, Gaussian/mean/scalar
   curvature formulas, and finite-difference 1D/2D PDE operators. They are a
   practical mathematical layer, not a symbolic tensor-calculus proof assistant

@@ -1,4 +1,4 @@
-# repeat.luckin — repeat is idempotent for a single region; second pass costs 0
+# repeat.luckin — 单区域重复执行幂等；第二次通过代价为 0
 field flow = [1, 0, 0]
 region A = {0, 1}
 

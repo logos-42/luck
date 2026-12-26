@@ -2,11 +2,11 @@ use std::cmp::Ordering;
 use std::fmt;
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
-// ───────────────────────────── arbitrary-precision unsigned integer ─────────────────────────────
+// ───────────────────────────── 任意精度无符号整数 ─────────────────────────────
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 struct BigUint {
-    // Little-endian base-2^32 limbs; no trailing zero limbs.
+    // 小端序的 2^32 进制肢；不保留末尾零肢。
     limbs: Vec<u32>,
 }
 
@@ -388,7 +388,7 @@ impl BigUint {
     }
 }
 
-// ───────────────────────────── arbitrary-precision signed integer ─────────────────────────────
+// ───────────────────────────── 任意精度有符号整数 ─────────────────────────────
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 struct BigInt {
@@ -519,7 +519,7 @@ impl BigInt {
     }
 }
 
-// ───────────────────────────── arbitrary-precision rational ─────────────────────────────
+// ───────────────────────────── 任意精度有理数 ─────────────────────────────
 
 #[derive(Clone, Debug)]
 pub struct BigRat {
@@ -644,7 +644,7 @@ impl BigRat {
     }
 
     fn is_half_integer(&self) -> bool {
-        // Reduced denominator 2 means 2*t is an odd integer.
+        // 约分后的分母为 2 表示 2*t 是奇数。
         self.den == BigUint::from_u64(2)
     }
 
@@ -743,15 +743,15 @@ impl BigRat {
     }
 }
 
-// ───────────────────────────── general scalar number tower ─────────────────────────────
+// ───────────────────────────── 通用标量数值塔 ─────────────────────────────
 
-/// Scalar value used by Luckin.
+/// Luckin 使用的标量值。
 ///
-/// - `Rat` is an exact arbitrary-precision rational.
-/// - `Float` is an IEEE-754 double for transcendental / approximate geometry.
-/// - `Complex` is an approximate complex number for spinor / Clifford / metric work.
-/// Maximum estimated bit length for exact rational results of exponentiation
-/// and VM values.  This bounds memory/CPU for hostile or accidental blow-ups.
+/// - `Rat` 是精确的任意精度有理数。
+/// - `Float` 是 IEEE-754 双精度浮点数，用于超越函数和近似几何。
+/// - `Complex` 是近似复数，用于旋量、Clifford 和度规计算。
+/// 幂运算精确有理数结果与 VM 数值的最大估算位长。
+/// 这限制了恶意或意外膨胀造成的内存与 CPU 消耗。
 pub const MAX_RATIONAL_BITS: usize = 1_000_000;
 
 #[derive(Clone, Debug)]
@@ -767,7 +767,7 @@ impl Default for Number {
     }
 }
 
-/// Backwards-compatible name used throughout the crate.
+/// 整个 crate 沿用的向后兼容名称。
 pub type Fraction = Number;
 
 impl Number {
@@ -866,7 +866,7 @@ impl Number {
         if text.is_empty() {
             return Err("empty number".to_string());
         }
-        // Accept parenthesized complex display form, e.g. `(1+2i)` or `(-1-2i)`.
+        // 接受带括号的复数显示形式，例如 `(1+2i)` 或 `(-1-2i)`。
         if text.starts_with('(') && text.ends_with(')') && text.contains('i') {
             let inner = &text[1..text.len() - 1];
             let body = inner.strip_suffix('i').unwrap_or(inner);
@@ -889,7 +889,7 @@ impl Number {
                 return Ok(Self::complex(re, im));
             }
         }
-        // Accept a trailing `i` as an imaginary literal, e.g. `2i`, `-3/2i`.
+        // 接受尾部 `i` 作为虚数字面量，例如 `2i`、`-3/2i`。
         if let Some(body) = text.strip_suffix('i') {
             if body.is_empty() || body == "+" {
                 return Ok(Self::complex(0.0, 1.0));
@@ -1004,8 +1004,8 @@ impl Number {
         }
     }
 
-    /// Render a value as a Luckin source literal that parses back to the same
-    /// numeric value (used by the formatter for embedded constants).
+    /// 将值渲染为能解析回相同数值的 Luckin 源码字面量
+    /// （供格式化器嵌入常量时使用）。
     pub fn render_literal(&self) -> String {
         match self {
             Self::Rat(r) => r.display_exact(),
@@ -1055,7 +1055,7 @@ impl Number {
     pub fn asin(&self) -> Self {
         match self {
             Self::Complex { .. } => {
-                // asin(z) = -i ln(i z + sqrt(1 - z^2))
+                // 复数反正弦公式：asin(z) = -i ln(i z + sqrt(1 - z^2))
                 let i = Self::complex(0.0, 1.0);
                 let one = Self::one();
                 let z2 = self.clone() * self.clone();
@@ -1126,7 +1126,7 @@ impl Number {
     }
 
     pub fn pow_number(&self, exp: &Self) -> Result<Self, String> {
-        // Exact rational / integer fast path preserves exactness.
+        // 精确有理数/整数快速路径保持精确性。
         if let (Self::Rat(base), Self::Rat(e)) = (self, exp) {
             if e.is_integer() {
                 if let Some(n) = e.num.to_i128() {
@@ -1164,7 +1164,7 @@ impl Number {
             }
             return Err("0 cannot be raised to a non-positive power".to_string());
         }
-        // Real positive base with real exponent can stay real.
+        // 实正底数与实指数可保持为实数。
         if self.is_real() && exp.is_real() {
             let b = self.to_f64();
             let e = exp.to_f64();
@@ -1176,7 +1176,7 @@ impl Number {
                 return Ok(Self::Float(v));
             }
         }
-        // General complex exponential: z^w = exp(w * ln z).
+        // 一般复数指数运算：z^w = exp(w * ln z)。
         let lnz = self.ln()?;
         let prod = exp.clone() * lnz;
         Ok(prod.exp())

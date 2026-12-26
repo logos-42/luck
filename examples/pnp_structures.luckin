@@ -1,0 +1,161 @@
+# P-NP 数学结构层示例：相位谐振、圆周绕行、滚动约束、Walsh 谱与格点质量。
+# 所有整数、模同余、谱求值与质量计数都在精确有理数域中完成。
+
+# ── 运动相位、手性与谐振能量流 ─────────────────────────────────────────────
+let p = motion_phase(2, 3)
+assert p.translation == 1
+assert p.spin == 1
+assert p.chirality == 1
+assert motion_phase(2, -3).chirality == -1
+assert motion_phase(0, -1).translation == -1
+
+let flow_same = guided_energy(1, 10, 3)
+assert flow_same.clockwise == 13
+assert flow_same.counter_clockwise == 7
+assert flow_same.imbalance == 6
+assert flow_same.polarity == 1
+
+let flow_opposite = guided_energy(-1, 10, 3)
+assert flow_opposite.clockwise == 7
+assert flow_opposite.counter_clockwise == 13
+assert flow_opposite.polarity == -1
+assert flow_polarity(5, 5) == 0
+
+let res_same = resonance(2, 3, 10, 2)
+assert res_same.phase.chirality == 1
+assert res_same.flow.polarity == 1
+assert res_same.polarity == 1
+
+let res_opp = resonance(2, -3, 10, 2)
+assert res_opp.chirality == -1
+assert res_opp.polarity == -1
+
+# 交点净能量：净顺时针严格占优给出 +1，否则（包括平局）给出 -1。
+let inter = circle_interaction(1, 0, 1, -1)
+assert inter.net_clockwise == 2
+assert inter.net_counter_clockwise == -1
+assert inter.imbalance == 3
+assert inter.polarity == 1
+assert circle_interaction(1, 1, 0, 0).polarity == -1
+
+# ── 绕行量与绕行和谐 ───────────────────────────────────────────────────────
+assert winding([1, -1, 1, -1]) == 0
+assert winding_harmony([1, -1, 1, -1]) == 1
+assert winding([1, 1, -1]) == 1
+assert winding_harmony([1, 1, -1]) == 0
+
+# ── 超球面平面旋转与离散相位模 q ───────────────────────────────────────────
+# 四分之一圈的旋转保持精确有理数。
+assert plane_rotate(1/4, 1, 0) == [0, 1]
+assert plane_rotate(1/2, 2, 3) == [-2, -3]
+let hs = hypersphere_step(1/4, [1, 0, 2])
+assert hs == [0, 1, 2]
+assert hs[0] * hs[0] + hs[1] * hs[1] + hs[2] * hs[2] == 5
+
+assert zmod(7, -1) == 6
+assert zmod_phase(7, 3, 5) == 1
+assert total_phase_at(7, [2, 3], 2) == 3
+assert phase_resonant(7, [3, 4]) == 1
+assert phase_resonant(7, [1, 2, 4]) == 1
+assert phase_resonant(7, [1, 2, 0]) == 0
+for tick in 0..7 {
+  assert total_phase_at(7, [1, 2, 4], tick) == 0
+  assert total_phase_at(7, [1, 2, 0], 7) == 0
+}
+
+# ── 闭环相位谱：三角相位仅当 n = 3 ────────────────────────────────────────
+assert cycle_phase(5, 2, 1) == 2
+assert cycle_phase(5, 2, 0) == 3
+assert cycle_step(5, 4) == 0
+for n in 2..9 {
+  let spec = cycle_phase_spectrum(n)
+  assert spec.length == n
+  assert spec.step_three == 3 % n
+  assert spec.closure_step == 0
+  assert spec.triangle_iff_three == 1
+  if n == 3 {
+    assert spec.triangle_phase_zero == 1
+  } else {
+    assert spec.triangle_phase_zero == 0
+  }
+}
+
+# ── 滚动接触的精确比例约束 ─────────────────────────────────────────────────
+assert rolling_turns(2, 4, 3) == 3/2
+assert rolling_contact(2, 4, 3, 3/2) == 1
+assert rolling_contact(2, 4, 3, 2) == 0
+assert rolling_turns(3, 1, 1/3) == 1
+
+# ── Walsh 字符与 NOR 单因子谱 ──────────────────────────────────────────────
+assert walsh_char([0, 1], [1, 0]) == -1
+assert walsh_char([0, 1], [1, 1]) == 1
+assert walsh_char([0, 0, 1], [1, 0]) == 1
+
+fn check_nor_factor(a, b, c) {
+  let scale = nor_factor_scale(a, b, c)
+  let spectrum = nor_factor_spectrum(a, b, c)
+  for x in 0..2 {
+    for y in 0..2 {
+      for z in 0..2 {
+        let assignment = [x, y, z]
+        assert spectrum_eval(spectrum, assignment) == scale * nor_holds(a, b, c, assignment)
+      }
+    }
+  }
+}
+
+# 四种容器模式：locked（a=b）、locked（a=c）、carries（b=c）、open 与 closed。
+let check_1 = check_nor_factor(0, 0, 1)
+let check_2 = check_nor_factor(0, 2, 0)
+let check_3 = check_nor_factor(0, 1, 1)
+let check_4 = check_nor_factor(0, 1, 2)
+let check_5 = check_nor_factor(0, 0, 0)
+
+# ── 因子化 Walsh 谱、展开与格点质量 ────────────────────────────────────────
+let clauses = [[0, 1, 2], [0, 1, 2], [0, 0, 1]]
+let factors = nor_clause_factors(clauses)
+let expanded = factorized_spectrum_expand(factors)
+for x in 0..2 {
+  for y in 0..2 {
+    for z in 0..2 {
+      let m = [x, y, z]
+      let factored = factorized_spectrum_eval(factors, m)
+      assert factored == spectrum_eval(expanded, m)
+      let product = spectrum_eval(nor_factor_spectrum(0, 1, 2), m) * spectrum_eval(nor_factor_spectrum(0, 1, 2), m) * spectrum_eval(nor_factor_spectrum(0, 0, 1), m)
+      assert factored == product
+    }
+  }
+}
+
+# 全未定状态：质量必须同时等于“比例系数 × 满足赋值数”和“展开谱在格点上的求和”。
+let partial = [-1, -1, -1]
+let mass = factorized_grid_mass(3, clauses, partial)
+assert mass == factorized_grid_mass(3, clauses, partial)
+assert mass == spectrum_grid_mass(3, factors, partial)
+assert factorized_grid_frequency(3, clauses, partial) * 8 * 8 * 4 == mass
+
+# 因子化质量守恒：对未定变量按真/假两侧拆分。
+let split0 = factorized_mass_split(3, clauses, partial, 0)
+assert split0.current == mass
+assert split0.conserved == 1
+assert split0.current == split0.branch_true + split0.branch_false
+assert split0.branch_true == 0
+assert split0.branch_false > 0
+let split1 = factorized_mass_split(3, clauses, partial, 1)
+assert split1.conserved == 1
+assert split1.current == split1.branch_true + split1.branch_false
+
+# 由质量正值直接定义的因子化分支势。
+assert factorized_branch_potential(3, clauses, partial, 0, 1) == 0
+assert factorized_branch_potential(3, clauses, partial, 0, 0) == 1
+assert factorized_branch_potential(3, clauses, partial, 1, 1) == 1
+assert factorized_branch_potential(3, clauses, partial, 1, 0) == 0
+
+# 固定的部分赋值同样保持谱与质量一致。
+let pinned = [0, -1, 1]
+assert factorized_grid_mass(3, clauses, pinned) == spectrum_grid_mass(3, factors, pinned)
+assert factorized_grid_mass(3, clauses, pinned) > 0
+
+print mass
+print split0
+print "pnp_structures ok"

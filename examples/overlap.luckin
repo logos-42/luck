@@ -1,4 +1,4 @@
-# overlap.luckin — partially overlapping controls: order is semantic (GCA6c)
+# overlap.luckin — 部分重叠控制：顺序具有语义（GCA6c）
 field flow = [1, 0, 0]
 region A = {0, 1}
 region B = {1, 2}
@@ -9,7 +9,7 @@ flatten A
 flatten B
 assert field flow == [1/2, 1/4, 1/4]
 
-# η is partial here because flatten B changed Q_A after the snapshot
+# 此处 η 为部分量，因为 flatten B 在快照之后改变了 Q_A
 update m using A from ref
 assert mu m == 15/16
 assert massfactor m == 1/16

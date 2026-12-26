@@ -1,5 +1,5 @@
-# phase_vibration.luckin — phase vibration as root and falsifiable predictions
-# Phase p is measured in turns: theta / (2*pi).
+# phase_vibration.luckin — 以相位振动为根的可证伪预测
+# 相位 p 以圈数计：theta / (2*pi)。
 
 phase p = 0
 assert closure(p) == 1        # integer turn: bosonic closure
@@ -16,8 +16,8 @@ assert spinor_sign(p) == -1   # U(2*pi) = -I
 shift p by 1
 assert spinor_sign(p) == 1    # U(4*pi) = +I
 
-# R_ci readout bridge: mu' = mu + eta*(1-mu)
-# R_ci(mu') = (R_ci(mu) + eta) / (1 - eta)
+# R_ci 读出桥：mu' = mu + eta*(1-mu)
+# R_ci 递推公式：R_ci(mu') = (R_ci(mu) + eta) / (1 - eta)
 field flow = [0, 1, 0]
 region A = {0, 1}
 region B = {1, 2}
@@ -31,25 +31,25 @@ assert r0 == 0
 assert rci m == 3
 assert rci m == (r0 + 3/4) / (1 - 3/4)
 
-# Pure phase shift must leave R_ci unchanged (theta -> mu bench test).
+# 纯相位移动必须保持 R_ci 不变（theta -> mu 基准测试）。
 let r_before_shift = rci m
 shift p by 3/4
 assert rci m == r_before_shift
 
-# 3-sigma decision line: R_ci > 3*sigma  <=>  mu > 3*sigma/(1+3*sigma)
+# 3-sigma 判定线：R_ci > 3*sigma  <=>  mu > 3*sigma/(1+3*sigma)
 let sigma = 1
 assert threshold(sigma) == 3/4
 assert pass3(3/4, sigma) == 0     # boundary: R_ci = 3 is not > 3
 assert pass3(4/5, sigma) == 1     # R_ci = 4 > 3
 
-# Linear defect window: mu(p) = base + coupling * D(p)
+# 线性缺陷窗口：mu(p) = base + coupling * D(p)
 let coupling = 1
 let defect = 4/5
 assert defect_mu(0, coupling, defect) == 4/5
 assert pass3(defect_mu(0, coupling, defect), sigma) == 1
 assert defect_mu(0, 0, defect) == 0
 
-# Space-flow deviation u = dx/dt - c, proper time, and Gordon metric.
+# 空间流偏离 u = dx/dt - c、固有时与 Gordon 度规。
 let c = 2
 assert flow_deviation(1, 1, c) == -1
 assert proper_time(1, 1, c) == 3/4
@@ -58,11 +58,11 @@ assert gordon_proper_time(1, 2, 1, c) == 3/4
 assert gordon_tt(1, c) == 3/4             # 1 - v^2/c^2 = 1 - 2*Phi/c^2
 assert det2(3/4, 1/4, 1/4, -1/4) == -1/4  # det g = -1/c^2
 
-# QFTFlow rank-2 mass relation (real slice): m^2 = |det_2|^2
+# QFTFlow 秩 2 质量关系（实切片）：m^2 = |det_2|^2
 assert rank2_mass_sq(1, 0, 0, 1) == 1
 assert rank2_mass_sq(1, 0, 2, 0) == 0
 
-# Holographic capacity and compact-frequency energy budget.
+# 全息容量与紧致频率能量预算。
 assert capacity(2, 10) == 1024
 assert holo_ok(10, 3, 2, 10) == 1         # 10^3 <= 2^10
 assert holo_ok(10, 3, 2, 9) == 0          # 10^3 > 2^9

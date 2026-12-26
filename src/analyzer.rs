@@ -73,7 +73,7 @@ pub fn analyze(program: &[Stmt]) -> Analysis {
 fn analyze_flat(program: &[Stmt]) -> Analysis {
     let mut a = Analysis::default();
 
-    // Pass 1: top-level declarations and functions.
+    // 第一遍：顶层声明与函数。
     let mut top_let_names: BTreeSet<String> = BTreeSet::new();
     collect_top_lets(program, &mut top_let_names);
 
@@ -151,7 +151,7 @@ fn analyze_flat(program: &[Stmt]) -> Analysis {
         }
     }
 
-    // Validate regions now that all fields are known.
+    // 字段均已确定，现在校验区域。
     if let Some(n) = a.field_len() {
         for (name, indices) in &a.regions {
             if indices.is_empty() {
@@ -196,7 +196,7 @@ fn analyze_flat(program: &[Stmt]) -> Analysis {
                 in_function = saved_in_function;
                 loop_depth = saved_loop_depth;
                 if !fn_return_seen {
-                    // Not a hard error: compiler emits implicit 0 return.
+                    // 不算硬错误：编译器会补上隐式 0 返回。
                 }
             }
             _ => {
@@ -205,7 +205,7 @@ fn analyze_flat(program: &[Stmt]) -> Analysis {
         }
     }
 
-    // Region relations among regions actually used by flatten.
+    // flatten 实际使用的区域之间的区域关系。
     let mut used: Vec<String> = Vec::new();
     for (region, _) in &a.flatten_ops {
         if a.regions.contains_key(region) && !used.contains(region) {
@@ -237,7 +237,7 @@ fn analyze_flat(program: &[Stmt]) -> Analysis {
         );
     }
 
-    // Feedback-order check (TD17): update μ reads Q on its region.
+    // 反馈顺序检查（TD17）：update μ 在本区域读取 Q。
     for (up_mu, up_region, _, _) in &a.update_ops {
         if !a.regions.contains_key(up_region) {
             continue;
@@ -259,8 +259,8 @@ fn analyze_flat(program: &[Stmt]) -> Analysis {
 }
 
 fn collect_top_lets(stmts: &[Stmt], out: &mut BTreeSet<String>) {
-    // Only declarations in the root lexical scope are global.  Lets inside
-    // control-flow blocks are block-scoped and are checked by walk_stmt.
+    // 只有根词法作用域中的声明是全局的。控制流块内的 let
+    // 属于块作用域，由 walk_stmt 检查。
     for st in stmts {
         match st {
             Stmt::Let { name, .. } | Stmt::PhaseDecl { name, .. } => {
@@ -623,9 +623,12 @@ fn check_bool(
 }
 
 
-/// Fixed-arity built-in functions (excluding variadic `det_n`, `dot_n`, and
-/// `phase_along`).
+/// 固定元数的内建函数（不含可变参数 `det_n`、`dot_n` 和
+/// `phase_along`）。
 pub fn builtin_arity(name: &str) -> Option<usize> {
+    if let Some(n) = crate::pnp_math::arity(name) {
+        return Some(n);
+    }
     match name {
         "abs" | "closure" | "threshold" | "spinor_sign" | "floor"
         | "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan"

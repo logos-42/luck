@@ -418,6 +418,9 @@ fn complex_sum_phases(phases: Vec<PhaseValue>, weights: Vec<f64>, normals: Optio
 }
 
 pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
+    if crate::pnp_math::is_builtin(name) {
+        return crate::pnp_math::call(name, args);
+    }
     match name {
         "len" => {
             expect_args(&args, 1, name)?;
@@ -690,8 +693,8 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
                 }
                 out
             };
-            // Co-directional phases: combine scalar phasors and keep the common
-            // vibration direction.
+            // 同向相位：合并标量相量并保留共同的
+            // 振动方向。
             let first_dir = phases.iter().find(|p| !p.direction.is_empty()).map(|p| p.direction.clone());
             if let Some(dir) = &first_dir {
                 for p in &phases {
@@ -1662,7 +1665,7 @@ fn cayley_hamilton_residual_matrix(a: &[Fraction], n: usize) -> Result<Vec<Fract
 
 struct SymmetricSpectrum {
     values: Vec<Fraction>,
-    /// Row-major n x n matrix whose columns are orthonormal eigenvectors.
+    /// 行优先 n x n 矩阵，其各列为标准正交特征向量。
     vectors: Vec<f64>,
     residual: f64,
     sweeps: usize,
@@ -2249,7 +2252,7 @@ fn contract_tensor(t: Tensor, axis_a: usize, axis_b: usize) -> Result<Value, Str
     let mut out = vec![Fraction::zero(); out_len];
     let mut out_idx = vec![0usize; remaining.len()];
     for flat_out in 0..out_len {
-        // Decode out_idx for this output position.
+        // 解码当前输出位置对应的 out_idx。
         if out_len > 0 {
             let mut rem = flat_out;
             for pos in (0..remaining.len()).rev() {

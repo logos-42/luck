@@ -339,7 +339,7 @@ pub fn render_asm(instrs: &[AsmInstr]) -> String {
     out
 }
 
-// ───────────────────────────── compiler ─────────────────────────────
+// ───────────────────────────── 编译器 ─────────────────────────────
 
 #[derive(Clone, Debug)]
 enum Slot {
@@ -570,8 +570,8 @@ impl<'a> Compiler<'a> {
                 let start_tmp = format!("__for_start_{}", self.temp_id);
                 let end_tmp = format!("__for_end_{}", self.temp_id);
                 self.temp_id += 1;
-                // Range endpoints are evaluated once, left to right, in the
-                // enclosing scope (so `for i in i..n` can read an outer i).
+                // 范围端点在外层作用域中从左到右求值一次
+                // （因此 `for i in i..n` 可以读取外层 i）。
                 self.compile_expr(start)?;
                 self.emit_store(&start_tmp);
                 self.compile_expr(end)?;
@@ -904,8 +904,8 @@ impl<'a> Compiler<'a> {
                     if args.len() < 2 {
                         return Err(LangError::at(*line, format!("{name} expects at least 2 arguments")));
                     }
-                    // Emit entries first, then the dimension, so the VM can pop n
-                    // and then drain the n^2 or 2n entries in order.
+                    // 先压入各元素，再压入维数，使 VM 可以先弹出 n
+                    // 再按顺序取出 n^2 或 2n 个元素。
                     for arg in &args[1..] {
                         self.compile_expr(arg)?;
                     }
@@ -1021,8 +1021,8 @@ impl<'a> Compiler<'a> {
                 _ => None,
             })
             .collect();
-        // Main program has a root lexical scope. Declarations inside control-flow
-        // blocks are block-scoped and do not leak into the root scope.
+        // 主程序有根词法作用域。控制流块内的声明
+        // 属于块作用域，不会泄漏到根作用域。
         self.in_function = false;
         self.scopes.clear();
         self.loops.clear();
@@ -1042,11 +1042,11 @@ impl<'a> Compiler<'a> {
             self.in_function = true;
             self.loops.clear();
             self.scopes.clear();
-            // Globals are visible inside functions, but function locals/params shadow them.
+            // 全局变量对函数内可见，但函数局部变量/参数会遮蔽它们。
             self.scopes.push(global_scope.clone());
             self.scopes.push(BTreeMap::new());
             for p in &f.params {
-                // CALL seeds frame locals under the source parameter names.
+                // CALL 以源参数名建立栈帧局部变量。
                 self.scopes
                     .last_mut()
                     .unwrap()
@@ -1069,10 +1069,159 @@ pub fn compile_program(program: &[Stmt], analysis: &Analysis) -> Result<Vec<AsmI
     let expanded = crate::modules::expand_modules(program)?;
     let mut c = Compiler::new(analysis);
     c.compile_program(&expanded)?;
-    Ok(c.instrs)
+    Ok(optimize_asm(&c.instrs))
 }
 
-// ───────────────────────────── assembler ─────────────────────────────
+/// 常量折叠仅限小的精确值，使优化器在严格的
+/// `VmConfig::max_value_bits` 预算下仍保持语义：
+/// 不得静默计算并抹去一个原本会触发 VM 数值大小检查的
+/// 中间结果。
+const FOLD_MAX_BITS: usize = 64;
+
+fn fold_unary_number(a: &Fraction, op: &AsmInstr) -> Option<Fraction> {
+    if a.bit_len() > FOLD_MAX_BITS {
+        return None;
+    }
+    let out = match op {
+        AsmInstr::Neg => -a.clone(),
+        AsmInstr::Abs => a.abs(),
+        AsmInstr::Not => {
+            if a.is_zero() {
+                Fraction::one()
+            } else {
+                Fraction::zero()
+            }
+        }
+        _ => return None,
+    };
+    if out.bit_len() <= FOLD_MAX_BITS {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+fn fold_binary_number(a: &Fraction, b: &Fraction, op: &AsmInstr) -> Option<Fraction> {
+    use std::cmp::Ordering;
+    if a.bit_len() > FOLD_MAX_BITS || b.bit_len() > FOLD_MAX_BITS {
+        return None;
+    }
+    // 幂运算先估算结果位长，避免在编译期计算注定超出折叠阈值的大幂。
+    if matches!(op, AsmInstr::PowOp) {
+        if let Some(exp) = b.to_i128_exact() {
+            let width = a.bit_len().max(1);
+            let mag = exp.unsigned_abs();
+            if mag > 0 && (mag as usize).saturating_mul(width) > FOLD_MAX_BITS {
+                return None;
+            }
+        }
+    }
+    let av = Value::Number(a.clone());
+    let bv = Value::Number(b.clone());
+    let result: Value = match op {
+        AsmInstr::Add => ops::add_values(av, bv).ok()?,
+        AsmInstr::Sub => ops::sub_values(av, bv).ok()?,
+        AsmInstr::Mul => ops::mul_values(av, bv).ok()?,
+        AsmInstr::Div => ops::div_values(av, bv).ok()?,
+        AsmInstr::Mod => ops::mod_values(av, bv).ok()?,
+        AsmInstr::PowOp => ops::pow_values(av, bv).ok()?,
+        AsmInstr::Eq => Value::bool(av == bv),
+        AsmInstr::Ne => Value::bool(av != bv),
+        AsmInstr::Lt => {
+            let ord = ops::order_values(&av, &bv).ok()?;
+            Value::bool(ord == Ordering::Less)
+        }
+        AsmInstr::Le => {
+            let ord = ops::order_values(&av, &bv).ok()?;
+            Value::bool(ord != Ordering::Greater)
+        }
+        AsmInstr::Gt => {
+            let ord = ops::order_values(&av, &bv).ok()?;
+            Value::bool(ord == Ordering::Greater)
+        }
+        AsmInstr::Ge => {
+            let ord = ops::order_values(&av, &bv).ok()?;
+            Value::bool(ord != Ordering::Less)
+        }
+        AsmInstr::Min => {
+            let ord = ops::order_values(&av, &bv).ok()?;
+            if ord != Ordering::Greater { av } else { bv }
+        }
+        AsmInstr::Max => {
+            let ord = ops::order_values(&av, &bv).ok()?;
+            if ord != Ordering::Less { av } else { bv }
+        }
+        AsmInstr::And => {
+            Value::bool(!a.is_zero() && !b.is_zero())
+        }
+        AsmInstr::Or => {
+            Value::bool(!a.is_zero() || !b.is_zero())
+        }
+        _ => return None,
+    };
+    match result {
+        Value::Number(n) if n.bit_len() <= FOLD_MAX_BITS => Some(n),
+        _ => None,
+    }
+}
+
+/// 保持语义的 Luckin-ASM 窥孔优化器。
+///
+/// 折叠无副作用的数值常量（一元/二元算术、
+/// 比较、逻辑非/与/或），并删除目标为紧邻下一条
+/// 标签的跳转。它绝不重排、合并或删除场控制、
+/// 相位操作、调用或 I/O。会在运行时出错的运算
+/// （例如除零或巨大幂）保持原样，
+/// 以便 VM 给出完全相同的错误。
+pub fn optimize_asm(instrs: &[AsmInstr]) -> Vec<AsmInstr> {
+    let mut current = instrs.to_vec();
+    loop {
+        let mut out: Vec<AsmInstr> = Vec::with_capacity(current.len());
+        let mut changed = false;
+        let mut i = 0usize;
+        while i < current.len() {
+            if i + 2 < current.len() {
+                if let (AsmInstr::Push(a), AsmInstr::Push(b), op) =
+                    (&current[i], &current[i + 1], &current[i + 2])
+                {
+                    if let Some(result) = fold_binary_number(a, b, op) {
+                        out.push(AsmInstr::Push(result));
+                        i += 3;
+                        changed = true;
+                        continue;
+                    }
+                }
+            }
+            if i + 1 < current.len() {
+                if let (AsmInstr::Push(a), op) = (&current[i], &current[i + 1]) {
+                    if let Some(result) = fold_unary_number(a, op) {
+                        out.push(AsmInstr::Push(result));
+                        i += 2;
+                        changed = true;
+                        continue;
+                    }
+                }
+                if let (AsmInstr::Jmp(target), AsmInstr::Label(label)) =
+                    (&current[i], &current[i + 1])
+                {
+                    if target == label {
+                        i += 1;
+                        changed = true;
+                        continue;
+                    }
+                }
+            }
+            out.push(current[i].clone());
+            i += 1;
+        }
+        if !changed {
+            return out;
+        }
+        current = out;
+    }
+}
+
+// ───────────────────────────── 汇编器 ─────────────────────────────
 
 fn split_asm_line(line: &str) -> Result<Vec<String>, LangError> {
     let chars: Vec<char> = line.chars().collect();
@@ -1156,13 +1305,13 @@ fn is_asm_ident(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$'))
 }
 
-/// Statically verify a Luckin-ASM program before execution.
+/// 在执行前静态验证 Luckin-ASM 程序。
 ///
-/// Checks label/function uniqueness and targets, function arities, builtin
-/// names and fixed arities, field/region/snapshot/mu references, field length
-/// consistency, and region bounds. This is deliberately structural: stack
-/// effects of dynamically-sized instructions such as `DET_N` still depend on
-/// runtime dimension values and are checked by the VM.
+/// 检查标签/函数唯一性与目标、函数参数个数、内建
+/// 名称与固定参数个数、字段/区域/快照/μ 引用、字段长度
+/// 一致性和区域边界。这有意保持结构性：诸如
+/// `DET_N` 等动态尺寸指令的栈效果仍依赖
+/// 运行时维数，由 VM 检查。
 #[derive(Clone, Debug, Default)]
 pub struct AsmReport {
     pub instructions: usize,
@@ -1391,7 +1540,7 @@ pub fn parse_asm(source: &str) -> Result<Vec<AsmInstr>, LangError> {
         if toks.is_empty() {
             continue;
         }
-        // support `label:` shorthand, including `label: INSTR ...`
+        // 支持 `label:` 简写，包括 `label: INSTR ...`
         while let Some(first) = toks.first() {
             if first.ends_with(':') && first.len() > 1 {
                 let label = first[..first.len() - 1].to_string();
@@ -1630,12 +1779,12 @@ pub fn parse_asm(source: &str) -> Result<Vec<AsmInstr>, LangError> {
     Ok(instrs)
 }
 
-// ───────────────────────────── phase-vibration math helpers ─────────────────────────────
+// ───────────────────────────── 相位振动数学辅助函数 ─────────────────────────────
 
 fn closure_sign(t: Fraction) -> Fraction {
-    // Phase is measured in turns (theta / 2pi).  A closed phase has 2*t
-    // integer: integer turns are bosonic (+1), half-integer turns are
-    // fermionic (-1).  Other phases are open (0).
+    // 相位以圈数计（theta / 2pi）。闭环相位的 2*t
+    // 为整数：整数圈为玻色型（+1），半整数圈为
+    // 费米型（-1），其他相位为开相位（0）。
     if t.is_integer() {
         Fraction::one()
     } else if t.is_half_integer() {
@@ -1780,7 +1929,7 @@ fn cis_turns_value(turns: Fraction, scale: f64, what: &str) -> Result<Fraction, 
 }
 
 fn det3_slice(m: &[Fraction]) -> Fraction {
-    // row-major 3x3
+    // 行优先 3x3 矩阵
     let a = m[0].clone(); let b = m[1].clone(); let c = m[2].clone();
     let d = m[3].clone(); let e = m[4].clone(); let f = m[5].clone();
     let g = m[6].clone(); let h = m[7].clone(); let i = m[8].clone();
@@ -1790,7 +1939,7 @@ fn det3_slice(m: &[Fraction]) -> Fraction {
 }
 
 fn det4_slice(m: &[Fraction]) -> Fraction {
-    // expansion along the first row using 3x3 minors
+    // 按第一行展开并使用 3x3 子式
     let mut total = Fraction::zero();
     for col in 0..4 {
         let mut minor = Vec::with_capacity(9);
@@ -1874,7 +2023,7 @@ fn gamma_value(v: &Fraction, c: &Fraction) -> Result<Fraction, LangError> {
     if rad > 0.0 {
         Ok(Fraction::from_float(1.0 / rad.sqrt()))
     } else {
-        // v > c is not physical for a massive mode, but keep the exact complex branch.
+        // 对质量模式而言 v > c 不物理，但仍保留精确复数分支。
         let root = Fraction::from_float(rad).sqrt().map_err(LangError::new)?;
         Ok(Fraction::from_float(1.0) / root)
     }
@@ -1902,7 +2051,7 @@ fn lorentz_transform(t: &Fraction, x: &Fraction, v: &Fraction, c: &Fraction, tim
     }
 }
 
-// ───────────────────────────── virtual machine ─────────────────────────────
+// ───────────────────────────── 虚拟机 ─────────────────────────────
 
 #[derive(Clone, Debug, Default)]
 pub struct VmResult {
@@ -2565,7 +2714,7 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
             }
             AsmInstr::CrossX => {
                 let a = pop_n(&mut stack, 6)?;
-                // a = [ax, ay, az, bx, by, bz]
+                // 六维输入 a = [ax, ay, az, bx, by, bz]
                 stack.push(Value::Number(a[1].clone() * a[5].clone() - a[2].clone() * a[4].clone()));
             }
             AsmInstr::CrossY => {
@@ -2625,7 +2774,7 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
             }
             AsmInstr::MinkowskiDot4 => {
                 let a = pop_n(&mut stack, 9)?;
-                // t1 x1 y1 z1 t2 x2 y2 z2 c
+                // 输入参数 t1 x1 y1 z1 t2 x2 y2 z2 c
                 let c = a[8].clone();
                 if c.is_zero() {
                     return Err(err("minkowski_dot4 requires c != 0".to_string()));
@@ -2641,9 +2790,9 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
             }
             AsmInstr::SpinorSign => {
                 let t = pop_num(&mut stack)?;
-                // Phase t is measured in turns (theta / 2pi).  For U(theta) =
-                // cos(theta/2) I + i sin(theta/2) sigma_3, U is +-I exactly at
-                // integer turns: U(2pi) = -I, U(4pi) = +I.
+                // 相位 t 以圈数计（theta / 2pi）。对 U(theta) =
+                // cos(theta/2) I + i sin(theta/2) sigma_3，U 恰好在整数圈时为 ±I：
+                // 整数圈对应 U(2pi) = -I、U(4pi) = +I。
                 let out = if t.is_integer() {
                     if t.is_even_integer() { Fraction::one() } else { -Fraction::one() }
                 } else {

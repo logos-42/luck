@@ -108,7 +108,7 @@ fn lex(source: &str) -> Result<Vec<Token>, LangError> {
                     i += 1;
                 }
                 if i < chars.len() && chars[i] == '/' {
-                    // fraction literal
+                    // 分数/有理数字面量
                     i += 1;
                     let dstart = i;
                     while i < chars.len() && chars[i].is_ascii_digit() {
@@ -124,7 +124,7 @@ fn lex(source: &str) -> Result<Vec<Token>, LangError> {
                     }
                 }
             }
-            // Scientific notation: 1e-3, 2.5E+4
+            // 科学计数法：1e-3、2.5E+4
             if i < chars.len() && (chars[i] == 'e' || chars[i] == 'E') {
                 let save = i;
                 i += 1;
@@ -139,7 +139,7 @@ fn lex(source: &str) -> Result<Vec<Token>, LangError> {
                     i = save;
                 }
             }
-            // Optional imaginary suffix on numeric literal, e.g. 2i.
+            // 数值字面量可带可选虚数后缀，例如 2i。
             if i < chars.len() && chars[i] == 'i' && (i + 1 >= chars.len() || !(chars[i + 1].is_ascii_alphanumeric() || chars[i + 1] == '_')) {
                 i += 1;
             }
@@ -167,7 +167,7 @@ fn lex(source: &str) -> Result<Vec<Token>, LangError> {
             i += 1;
             continue;
         }
-        // multi-char operators
+        // 多字符运算符
         let two: String = chars[i..(i + 2).min(chars.len())].iter().collect();
         if ["==", "!=", "<=", ">=", "&&", "||", "**"].contains(&two.as_str()) {
             tokens.push(Token { kind: TokKind::Op(two), line });
@@ -320,7 +320,7 @@ impl Parser {
     }
 
     fn parse_block(&mut self) -> Result<Vec<Stmt>, LangError> {
-        // assumes '{' already consumed
+        // 假定 { 已经被消费
         let mut stmts = Vec::new();
         self.skip_newlines();
         while !self.is_punct('}') {
@@ -407,8 +407,8 @@ impl Parser {
                         let op = if inclusive { "..=" } else { ".." };
                         return Err(LangError::at(end_line, format!("region range {start}{op}{end} runs backwards")));
                     }
-                    // Region ranges are inclusive (both `..` and `..=`), matching the
-                    // original prototype syntax; `for` loops use half-open `..`.
+                    // 区域范围两端都包含（`..` 与 `..=` 均可），与
+                    // 原始原型语法一致；`for` 循环使用左闭右开 `..`。
                     for i in start..=end {
                         indices.push(i);
                     }
@@ -594,7 +594,7 @@ impl Parser {
         self.expect_punct('{')?;
         let then_body = self.parse_block()?;
         let mut else_body = Vec::new();
-        // Allow `} else {` on the same line or after newlines.
+        // 允许同一行或换行后写 `} else {`。
         let saved = self.pos;
         self.skip_newlines();
         if self.is_ident("else") {
@@ -715,7 +715,7 @@ impl Parser {
         Ok(Function { name, params, body, line })
     }
 
-    // ── scalar value expressions ──
+    // ── 标量值表达式 ──
     fn parse_expr(&mut self) -> Result<Expr, LangError> {
         self.parse_add_sub()
     }
@@ -785,7 +785,7 @@ impl Parser {
 
     fn looks_like_struct_literal(&self) -> bool {
         let mut pos = self.pos;
-        // current token is '{'
+        // 当前记号是 {
         let toks = &self.tokens;
         let skip_newlines = |p: &mut usize| {
             while *p < toks.len() && matches!(toks[*p].kind, TokKind::Newline) {
@@ -995,7 +995,7 @@ impl Parser {
         }
     }
 
-    // ── boolean expressions ──
+    // ── 布尔表达式 ──
     fn parse_bool_expr(&mut self) -> Result<BoolExpr, LangError> {
         self.parse_or()
     }
@@ -1033,15 +1033,15 @@ impl Parser {
     }
 
     fn parse_comparison(&mut self) -> Result<BoolExpr, LangError> {
-        // Try a parenthesized boolean expression first.
+        // 先尝试解析带括号的布尔表达式。
         if self.is_punct('(') {
             let saved = self.pos;
             self.advance();
             if let Ok(inner) = self.parse_bool_expr() {
                 if self.is_punct(')') {
                     self.advance();
-                    // If the next token continues a value expression/comparison,
-                    // backtrack: this was e.g. `(1 + 2) == 3`.
+                    // 若后续记号仍延续值表达式或比较，
+                    // 则回溯：例如 `(1 + 2) == 3`。
                     let continues_value = self.is_op("==")
                         || self.is_op("!=")
                         || self.is_op("<")
