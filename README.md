@@ -121,7 +121,8 @@ is the smaller level-0 bootstrap (embedded source string).
 MIT — see [LICENSE](LICENSE).
 
 ## Cache / serve hardening
-- Cache files use format `;LUCK2 <len> <fnv128hex>\n<body>` under `lucky/hull_v2_*.lasm`; reads validate header, byte length and hash and return empty on mismatch (corruption/tamper/truncation -> cache miss -> recompile).
-- Writes are atomic: `lucky/...tmp.<pid>` then rename; temp files removed on failure.
-- Cache key version v2 + token-stream key is dual 64-bit FNV (128-bit) with token count mixed; `token_key_scan` single-pass normalization for comments/whitespace.
-- `LUCK_SERVE=1` is local-only, single-threaded, trusted-input mode: it accepts `src<TAB>out` paths and Luck programs can use file/env builtins; do not expose to untrusted clients or run concurrently sharing env.
+- Cache files: `;LUCK3 <len> <mac32hex>\n<body>` under `lucky/hull_v3_*.lasm`; `mac32hex` = two SipHash-2-4 tags with a per-project random 32-byte key at `lucky/.cache_key` (mode 0600, `lucky/` mode 0700). Reads validate header, byte length and keyed MAC; mismatch/corruption/tamper -> cache miss -> recompile. Writes are atomic (`tmp.<pid>` mode 0600 + rename).
+- Threat boundary: protects against other OS users/processes and cache corruption when `lucky/.cache_key` is user-private; a same-UID attacker who can read the key or replace the compiler binary is outside this boundary.
+- Cache key: token-stream key is dual 64-bit FNV (128-bit) with token count; `token_key_scan` single-pass normalization for comments/whitespace; cache namespace v3.
+- `LUCK_SERVE_SOCKET=/path` exposes serve over a Unix domain socket with mode 0600 (one connection at a time, per-request fresh State); `LUCK_SERVE_ROOT=/dir` confines both src and out paths via canonicalize check; `LUCK_SERVE_MAX_SRC` caps source size (default 16MB). `LUCK_SERVE=1` stdin mode remains for local single-user use.
+- These controls isolate users at the OS permission + path-policy layer; Luck programs still run with the server UID and keep file/env builtins, so run one server per OS user and never expose the socket to untrusted users.

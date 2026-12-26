@@ -789,25 +789,111 @@ fn fnv_hex(text: &str) -> String {
 }
 
 
+
+fn sip_round_ops(v: &mut [u64; 4]) {
+    v[0] = v[0].wrapping_add(v[1]); v[1] = v[1].rotate_left(13); v[1] ^= v[0]; v[0] = v[0].rotate_left(32);
+    v[2] = v[2].wrapping_add(v[3]); v[3] = v[3].rotate_left(16); v[3] ^= v[2];
+    v[0] = v[0].wrapping_add(v[3]); v[3] = v[3].rotate_left(21); v[3] ^= v[0];
+    v[2] = v[2].wrapping_add(v[1]); v[1] = v[1].rotate_left(17); v[1] ^= v[2]; v[2] = v[2].rotate_left(32);
+}
+fn sip24_ops(key: &[u8; 16], msg: &[u8]) -> u64 {
+    let mut k0b = [0u8; 8]; k0b.copy_from_slice(&key[0..8]);
+    let mut k1b = [0u8; 8]; k1b.copy_from_slice(&key[8..16]);
+    let k0 = u64::from_le_bytes(k0b);
+    let k1 = u64::from_le_bytes(k1b);
+    let mut v: [u64; 4] = [
+        0x736f6d6570736575u64 ^ k0, 0x646f72616e646f6d ^ k1,
+        0x6c7967656e657261 ^ k0, 0x7465646279746573 ^ k1,
+    ];
+    let mut i = 0usize;
+    while i + 8 <= msg.len() {
+        let mut mb = [0u8; 8]; mb.copy_from_slice(&msg[i..i + 8]);
+        let m = u64::from_le_bytes(mb);
+        v[3] ^= m; sip_round_ops(&mut v); sip_round_ops(&mut v); v[0] ^= m;
+        i += 8;
+    }
+    let mut tail = [0u8; 8];
+    tail[..msg.len() - i].copy_from_slice(&msg[i..]);
+    let mut b = ((msg.len() as u64) & 0xff) << 56;
+    b |= u64::from_le_bytes(tail);
+    v[3] ^= b; sip_round_ops(&mut v); sip_round_ops(&mut v); v[0] ^= b;
+    v[2] ^= 0xff; sip_round_ops(&mut v); sip_round_ops(&mut v); sip_round_ops(&mut v); sip_round_ops(&mut v);
+    v[0] ^ v[1] ^ v[2] ^ v[3]
+}
+fn cache_ckey_ops() -> [u8; 32] {
+    static K: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+    *K.get_or_init(|| {
+        let p = "lucky/.cache_key";
+        if let Ok(s) = std::fs::read_to_string(p) {
+            let t = s.trim();
+            if t.len() == 64 {
+                let mut k = [0u8; 32];
+                let mut ok = true;
+                for i in 0..32 {
+                    match u8::from_str_radix(&t[i * 2..i * 2 + 2], 16) { Ok(v) => k[i] = v, Err(_) => { ok = false; break; } }
+                }
+                if ok { return k; }
+            }
+        }
+        let _ = std::fs::create_dir_all("lucky");
+        let _ = std::fs::set_permissions("lucky", std::os::unix::fs::PermissionsExt::from_mode(0o700));
+        let mut k = [0u8; 32];
+        {
+            use std::io::Read;
+            if let Ok(mut f) = std::fs::File::open("/dev/urandom") { let _ = f.read_exact(&mut k); }
+        }
+        if k.iter().all(|x| *x == 0) {
+            let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
+            let p2 = std::process::id() as u64;
+            for i in 0..32 { k[i] = ((t.wrapping_mul(i as u64 + 1) ^ p2.rotate_left((i % 64) as u32)) >> ((i % 8) * 8)) as u8; }
+        }
+        let hex: String = k.iter().map(|b| format!("{:02x}", b)).collect();
+        let tmp = format!("lucky/.cache_key.tmp.{}", std::process::id());
+        {
+            use std::io::Write;
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            if let Ok(mut f) = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp) {
+                let _ = f.write_all(hex.as_bytes());
+            }
+            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        }
+        let _ = std::fs::rename(&tmp, p);
+        let _ = std::fs::set_permissions(p, std::os::unix::fs::PermissionsExt::from_mode(0o600));
+        k
+    })
+}
+fn cache_mac_ops(body: &str) -> String {
+    let k = cache_ckey_ops();
+    let mut a = [0u8; 16]; a.copy_from_slice(&k[0..16]);
+    let mut b = [0u8; 16]; b.copy_from_slice(&k[16..32]);
+    format!("{:016x}{:016x}", sip24_ops(&a, body.as_bytes()), sip24_ops(&b, body.as_bytes()))
+}
 fn cache_pack(body: &str) -> String {
-    format!(";LUCK2 {} {}\n{}", body.len(), fnv_hex(body), body)
+    format!(";LUCK3 {} {}\n{}", body.len(), cache_mac_ops(body), body)
 }
 fn cache_unpack(raw: &str) -> String {
-    let rest = match raw.strip_prefix(";LUCK2 ") { Some(r) => r, None => return String::new() };
+    let rest = match raw.strip_prefix(";LUCK3 ") { Some(r) => r, None => return String::new() };
     let nl = match rest.find('\n') { Some(i) => i, None => return String::new() };
     let hdr = &rest[..nl];
     let body = &rest[nl + 1..];
     let mut it = hdr.split_whitespace();
     let len: usize = match it.next().and_then(|x| x.parse().ok()) { Some(v) => v, None => return String::new() };
     let hash = match it.next() { Some(h) => h, None => return String::new() };
-    if body.len() != len || fnv_hex(body) != hash { return String::new(); }
+    if body.len() != len || cache_mac_ops(body) != hash { return String::new(); }
     body.to_string()
 }
 fn cache_write(path: &str, body: &str) -> bool {
     let _ = std::fs::create_dir_all("lucky");
     let packed = cache_pack(body);
     let tmp = format!("{path}.tmp.{}", std::process::id());
-    if std::fs::write(&tmp, &packed).is_err() { let _ = std::fs::remove_file(&tmp); return false; }
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        match std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp) {
+            Ok(mut f) => { if f.write_all(packed.as_bytes()).is_err() { let _ = std::fs::remove_file(&tmp); return false; } }
+            Err(_) => { let _ = std::fs::remove_file(&tmp); return false; }
+        }
+    }
     if std::fs::rename(&tmp, path).is_err() { let _ = std::fs::remove_file(&tmp); return false; }
     true
 }
@@ -1060,7 +1146,7 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
             if std::env::var("LUCK_CACHE").unwrap_or_default() != "1" {
                 Ok(Value::string(String::new()))
             } else {
-                let path = format!("lucky/hull_v2_{}.lasm", fnv_hex(&text));
+                let path = format!("lucky/hull_v3_{}.lasm", fnv_hex(&text));
                 Ok(Value::string(cache_read(&path)))
             }
         }
@@ -1180,7 +1266,7 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
             let mut out: Vec<String> = vec![String::new(); keys.len()];
             if keys.len() <= 1 {
                 for (i, k) in keys.iter().enumerate() {
-                    let path = format!("lucky/hull_v2_{}.lasm", fnv_hex(k));
+                    let path = format!("lucky/hull_v3_{}.lasm", fnv_hex(k));
                     out[i] = cache_read(&path);
                 }
             } else {
@@ -1193,7 +1279,7 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
                             owned
                                 .iter()
                                 .map(|k| {
-                                    let path = format!("lucky/hull_v2_{}.lasm", fnv_hex(k));
+                                    let path = format!("lucky/hull_v3_{}.lasm", fnv_hex(k));
                                     cache_read(&path)
                                 })
                                 .collect::<Vec<String>>()
@@ -1280,7 +1366,7 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
                         owned
                             .iter()
                             .map(|k| {
-                                let path = format!("lucky/hull_v2_{}.lasm", fnv_hex(k));
+                                let path = format!("lucky/hull_v3_{}.lasm", fnv_hex(k));
                                 cache_read(&path)
                             })
                             .collect::<Vec<String>>()
@@ -1334,7 +1420,7 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
             }
             let key = fn_key_for(&toks, st, en, &sig);
             let _ = std::fs::create_dir_all("lucky");
-            let path = format!("lucky/hull_v2_{}.lasm", fnv_hex(&key));
+            let path = format!("lucky/hull_v3_{}.lasm", fnv_hex(&key));
             let ok = cache_write(&path, &block);
             Ok(Value::Number(Fraction::from_i128(if ok { 1 } else { 0 })))
         }
@@ -1362,7 +1448,7 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
                 Ok(Value::Number(Fraction::from_i128(0)))
             } else {
                 let _ = std::fs::create_dir_all("lucky");
-                let path = format!("lucky/hull_v2_{}.lasm", fnv_hex(&text));
+                let path = format!("lucky/hull_v3_{}.lasm", fnv_hex(&text));
                 let ok = cache_write(&path, &body);
                 Ok(Value::Number(Fraction::from_i128(if ok { 1 } else { 0 })))
             }
