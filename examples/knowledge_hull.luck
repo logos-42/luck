@@ -114,3 +114,32 @@ assert hull_phase(3, 3) == 3/8
 assert hull_phase(2, 2) == 1/2
 assert hull_phase(3, 2) == 3/4
 print "知识凸包十块通过"
+
+# ── 凸包 11-12 新律：偏差展幅 / 二阶矩 / 条件 Walsh 矩 ──
+let bs = hull_bias_spread(7, 3)
+assert bs.beta == 2/5
+assert bs.q_true == 7/10
+assert bs.q_false == 3/10
+assert bs.one_plus_beta == 7/5
+assert bs.one_minus_beta == 3/5
+assert bs.second_moment_ratio == 1 + (2/5) * (2/5)
+let cp = hull_children_phases(5/8, 2/5)
+assert cp.p_true == 5/8 * (7/5)
+assert cp.p_false == 5/8 * (3/5)
+# 二支关于父对称展开：p_T + p_F = 2p
+assert cp.p_true + cp.p_false == 10/8
+# 二阶矩律：children = p(1±β), (p_T^2+p_F^2)/2 = p^2(1+β^2)
+let sm = hull_second_moment(7, 3, 4)
+assert sm.beta == 2/5
+assert sm.ok == 1
+assert sm.lhs == sm.rhs
+# 均匀情形 β=0：两支都 = p，二阶矩 = p^2
+let sm0 = hull_second_moment(4, 4, 4)
+assert sm0.beta == 0
+assert sm0.ok == 1
+# 零阶 Walsh = E/2^n；任意阶 ĉ_S = spin_sum/2^n；条件矩 = spin_sum/E = 一阶偏差
+assert hull_zero_order_walsh(10, 4) == 10/16
+assert hull_walsh_coeff(4, 4) == 4/16
+assert hull_cond_moment(4, 10) == 2/5
+assert hull_cond_moment(4, 10) == hull_bias(7, 3)
+print "知识凸包十二块通过"

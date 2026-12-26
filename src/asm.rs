@@ -122,6 +122,14 @@ pub enum AsmInstr {
     IndexLocalImm(String, Fraction),
     /// len(local)>0 条件跳转（LocalLen + PUSH 0 + GT + JZ/JNZ，0,0）。
     LocalLenNonzeroJump { name: String, jump_if_nonzero: bool, target: String },
+    /// LOAD_LOCAL2 a b; BUILTIN bn 2 -> 单条（0,1）。
+    Builtin2Local { builtin: String, a: String, b: String },
+    /// INDEX_GET_IMM src imm; STORE_LOCAL dst -> 单条（0,0）。
+    IndexLocalImmStore { src: String, imm: Fraction, dst: String },
+    /// LOAD_LOCAL src; APPEND_LOCAL dst -> 单条（0,0）。
+    AppendLocalLocal { dst: String, src: String },
+    /// INDEX_GET_IMM src imm; APPEND_LOCAL dst -> 单条（0,0）。
+    AppendLocalIndexImm { dst: String, src: String, imm: Fraction },
     LoadLocal(String),
     StoreGlobal(String),
     StoreLocal(String),
@@ -450,6 +458,15 @@ impl AsmInstr {
                 if *jump_if_nonzero { "T" } else { "F" },
                 name,
                 target
+            ),
+            AsmInstr::Builtin2Local { builtin, a, b } => format!("BUILTIN2_LOCALS {builtin} {a} {b}"),
+            AsmInstr::IndexLocalImmStore { src, imm, dst } => {
+                format!("INDEX_GET_IMM_STORE {src} {} {dst}", imm.display_exact())
+            }
+            AsmInstr::AppendLocalLocal { dst, src } => format!("APPEND_LOCAL_LOCAL {dst} {src}"),
+            AsmInstr::AppendLocalIndexImm { dst, src, imm } => format!(
+                "APPEND_LOCAL_IMM {dst} {src} {}",
+                imm.display_exact()
             ),
             AsmInstr::LoadLocal(n) => format!("LOAD_LOCAL {n}"),
             AsmInstr::StoreGlobal(n) => format!("STORE_GLOBAL {n}"),
@@ -1716,6 +1733,46 @@ pub fn optimize_asm(instrs: &[AsmInstr]) -> Vec<AsmInstr> {
         let mut changed = false;
         let mut i = 0usize;
         while i < current.len() {
+            // 局部边界表拆包配对：LOAD_LOCAL2+BUILTIN2 / INDEX_GET_IMM+STORE_LOCAL /
+            // INDEX_GET_IMM+APPEND_LOCAL / LOAD_LOCAL+APPEND_LOCAL
+            if i + 1 < current.len() {
+                let pair = match (&current[i], &current[i + 1]) {
+                    (AsmInstr::LoadLocalPair(a, b), AsmInstr::Builtin(bn, 2)) => {
+                        Some(AsmInstr::Builtin2Local {
+                            builtin: bn.clone(),
+                            a: a.clone(),
+                            b: b.clone(),
+                        })
+                    }
+                    (AsmInstr::IndexLocalImm(src, imm), AsmInstr::StoreLocal(dst)) => {
+                        Some(AsmInstr::IndexLocalImmStore {
+                            src: src.clone(),
+                            imm: imm.clone(),
+                            dst: dst.clone(),
+                        })
+                    }
+                    (AsmInstr::IndexLocalImm(src, imm), AsmInstr::AppendLocal(dst)) => {
+                        Some(AsmInstr::AppendLocalIndexImm {
+                            dst: dst.clone(),
+                            src: src.clone(),
+                            imm: imm.clone(),
+                        })
+                    }
+                    (AsmInstr::LoadLocal(src), AsmInstr::AppendLocal(dst)) => {
+                        Some(AsmInstr::AppendLocalLocal {
+                            dst: dst.clone(),
+                            src: src.clone(),
+                        })
+                    }
+                    _ => None,
+                };
+                if let Some(fused) = pair {
+                    out.push(fused);
+                    i += 2;
+                    changed = true;
+                    continue;
+                }
+            }
             // 比较+条件跳转融合：CMP_* 后紧跟 JZ/JNZ → 单个条件跳转超级指令
             if i + 1 < current.len() {
                 let jump_info = match &current[i + 1] {
@@ -2371,11 +2428,11 @@ pub(crate) fn fixed_stack_effect(ins: &AsmInstr) -> Option<(usize, usize)> {
         SetField(..) | StoreGlobal(..) | StoreLocal(..) | Print | PrintNamed(..)
         | AssertTrue | AddGlobal(..) | AddLocal(..) | AppendGlobal(..) | AppendLocal(..) => (1, 0),
         CmpLocal(..) | CmpGlobal(..) | LocalEqStr(..) | GlobalEqStr(..) => (0, 1),
-        CmpLocalLocal(..) | CmpLocalLen(..) | CmpGlobalLen { .. } | CmpLocalGlobalLen { .. } | LocalLen(..) | IndexLocalImm(..) | CharClassAt(..) | ScanLocalLit { .. } => (0, 1),
+        CmpLocalLocal(..) | CmpLocalLen(..) | CmpGlobalLen { .. } | CmpLocalGlobalLen { .. } | LocalLen(..) | IndexLocalImm(..) | Builtin2Local { .. } | CharClassAt(..) | ScanLocalLit { .. } => (0, 1),
         CmpLocalJump { .. } | CmpGlobalJump { .. } | CmpLocalLocalJump { .. }
         | CmpLocalLenJump { .. } | CmpGlobalLenJump { .. } | CmpLocalGlobalLenJump { .. } | LocalEqStrJump { .. } => (0, 0),
         StoreLocalCmpJump { .. } | StoreLocalEqStrJump { .. } => (1, 0),
-        IndexGlobalStoreEqStrJump { .. } | CharClassStoreCmpJump { .. } | LocalLenNonzeroJump { .. } => (0, 0),
+        IndexGlobalStoreEqStrJump { .. } | CharClassStoreCmpJump { .. } | LocalLenNonzeroJump { .. } | IndexLocalImmStore { .. } | AppendLocalLocal { .. } | AppendLocalIndexImm { .. } => (0, 0),
         EqStrJump { .. } => (1, 0),
         IndexGlobalEqStrJump { .. } => (0, 0),
         IndexLocalLocal(..) | IndexGlobalGlobal(..) | IndexLocalGlobal(..)
@@ -2903,7 +2960,8 @@ pub fn verify_asm(instrs: &[AsmInstr]) -> Result<AsmReport, LangError> {
                 | AsmInstr::StoreLocalCmpJump { name, .. }
                 | AsmInstr::StoreLocalEqStrJump { name, .. }
                 | AsmInstr::IndexGlobalStoreEqStrJump { name, .. }
-                | AsmInstr::CharClassStoreCmpJump { name, .. } => {
+                | AsmInstr::CharClassStoreCmpJump { name, .. }
+                | AsmInstr::IndexLocalImmStore { dst: name, .. } => {
                     allowed.insert(name.clone());
                 }
                 _ => {}
@@ -2917,7 +2975,8 @@ pub fn verify_asm(instrs: &[AsmInstr]) -> Result<AsmReport, LangError> {
             | AsmInstr::StoreLocalCmpJump { .. }
             | AsmInstr::StoreLocalEqStrJump { .. }
             | AsmInstr::IndexGlobalStoreEqStrJump { .. }
-            | AsmInstr::CharClassStoreCmpJump { .. } => {
+            | AsmInstr::CharClassStoreCmpJump { .. }
+            | AsmInstr::IndexLocalImmStore { .. } => {
                 if pc_to_func[pc].is_none() {
                     return Err(verr(pc, "STORE_LOCAL outside function".to_string()));
                 }
@@ -2945,6 +3004,42 @@ pub fn verify_asm(instrs: &[AsmInstr]) -> Result<AsmReport, LangError> {
                     return Err(verr(pc, format!(
                         "LOAD_LOCAL/ADD_LOCAL references local variable {name:?} not declared by a parameter or STORE_LOCAL"
                     )));
+                }
+            }
+            AsmInstr::Builtin2Local { a, b, .. } => {
+                let Some(idx) = pc_to_func[pc] else {
+                    return Err(verr(pc, "BUILTIN2_LOCALS outside function".to_string()));
+                };
+                for l in [a, b] {
+                    if !func_locals[idx].contains(l.as_str()) {
+                        return Err(verr(pc, format!(
+                            "BUILTIN2_LOCALS references local variable {l:?} not declared"
+                        )));
+                    }
+                }
+            }
+            AsmInstr::IndexLocalImmStore { src, dst, .. } => {
+                let Some(idx) = pc_to_func[pc] else {
+                    return Err(verr(pc, "INDEX_GET_IMM_STORE outside function".to_string()));
+                };
+                for l in [src, dst] {
+                    if !func_locals[idx].contains(l.as_str()) {
+                        return Err(verr(pc, format!(
+                            "INDEX_GET_IMM_STORE references local variable {l:?} not declared"
+                        )));
+                    }
+                }
+            }
+            AsmInstr::AppendLocalLocal { dst, src } | AsmInstr::AppendLocalIndexImm { dst, src, .. } => {
+                let Some(idx) = pc_to_func[pc] else {
+                    return Err(verr(pc, "APPEND_LOCAL_* outside function".to_string()));
+                };
+                for l in [dst, src] {
+                    if !func_locals[idx].contains(l.as_str()) {
+                        return Err(verr(pc, format!(
+                            "APPEND_LOCAL_* references local variable {l:?} not declared"
+                        )));
+                    }
                 }
             }
             AsmInstr::ScanLocalLit { s, i, .. } => {
@@ -3162,7 +3257,9 @@ fn check_asm_token_count(op: &str, len: usize) -> Result<(), String> {
         | "GLOBAL_LEN_CMP_LE" | "GLOBAL_LEN_CMP_GT" | "GLOBAL_LEN_CMP_GE"
         | "LOCAL_GLOBAL_LEN_CMP_EQ" | "LOCAL_GLOBAL_LEN_CMP_NE" | "LOCAL_GLOBAL_LEN_CMP_LT"
         | "LOCAL_GLOBAL_LEN_CMP_LE" | "LOCAL_GLOBAL_LEN_CMP_GT" | "LOCAL_GLOBAL_LEN_CMP_GE" => exact(3),
-        "SCAN_SPAN_LIT" | "SCAN_UNTIL_LIT" => exact(4),
+        "SCAN_SPAN_LIT" | "SCAN_UNTIL_LIT" | "BUILTIN2_LOCALS" | "INDEX_GET_IMM_STORE"
+        | "APPEND_LOCAL_IMM" => exact(4),
+        "APPEND_LOCAL_LOCAL" => exact(3),
         "KAPPA" | "PUSH" | "PUSH_STRING" | "LOAD_FIELD" | "MAKE_ARRAY"
         | "SET_FIELD" | "LOAD_GLOBAL" | "LOAD_LOCAL" | "STORE_GLOBAL"
         | "ADD_GLOBAL" | "ADD_LOCAL" | "APPEND_GLOBAL" | "APPEND_LOCAL"
@@ -3573,6 +3670,25 @@ pub fn parse_asm(source: &str) -> Result<Vec<AsmInstr>, LangError> {
                 need(&toks, 1, "name")?.to_string(),
                 parse_frac(need(&toks, 2, "immediate")?)?,
             ),
+            "BUILTIN2_LOCALS" => AsmInstr::Builtin2Local {
+                builtin: need(&toks, 1, "builtin")?.to_string(),
+                a: need(&toks, 2, "local a")?.to_string(),
+                b: need(&toks, 3, "local b")?.to_string(),
+            },
+            "INDEX_GET_IMM_STORE" => AsmInstr::IndexLocalImmStore {
+                src: need(&toks, 1, "local src")?.to_string(),
+                imm: parse_frac(need(&toks, 2, "immediate")?)?,
+                dst: need(&toks, 3, "local dst")?.to_string(),
+            },
+            "APPEND_LOCAL_LOCAL" => AsmInstr::AppendLocalLocal {
+                dst: need(&toks, 1, "local dst")?.to_string(),
+                src: need(&toks, 2, "local src")?.to_string(),
+            },
+            "APPEND_LOCAL_IMM" => AsmInstr::AppendLocalIndexImm {
+                dst: need(&toks, 1, "local dst")?.to_string(),
+                src: need(&toks, 2, "local src")?.to_string(),
+                imm: parse_frac(need(&toks, 3, "immediate")?)?,
+            },
             "INDEX_LL" => AsmInstr::IndexLocalLocal(
                 need(&toks, 1, "table local")?.to_string(),
                 need(&toks, 2, "index local")?.to_string(),
@@ -4922,6 +5038,83 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                 };
                 let cls = ch.map(ops::char_class_of).unwrap_or(0);
                 stack.push(Value::Number(Fraction::from_i128(cls)));
+            }
+            AsmInstr::Builtin2Local { builtin, a, b } => {
+                let frame = frames.last().ok_or_else(|| err("BUILTIN2_LOCALS outside function".to_string()))?;
+                let va = frame
+                    .locals
+                    .get(a)
+                    .cloned()
+                    .ok_or_else(|| err(format!("unknown local variable {a:?}")))?;
+                let vb = frame
+                    .locals
+                    .get(b)
+                    .cloned()
+                    .ok_or_else(|| err(format!("unknown local variable {b:?}")))?;
+                let out = ops::call_builtin(builtin, vec![va, vb]).map_err(LangError::new)?;
+                stack.push(out);
+            }
+            AsmInstr::IndexLocalImmStore { src, imm, dst } => {
+                let val = {
+                    let frame = frames.last().ok_or_else(|| err("INDEX_GET_IMM_STORE outside function".to_string()))?;
+                    let sv = frame
+                        .locals
+                        .get(src)
+                        .cloned()
+                        .ok_or_else(|| err(format!("unknown local variable {src:?}")))?;
+                    ops::index_value(sv, Value::Number(imm.clone())).map_err(LangError::new)?
+                };
+                let frame = frames.last_mut().ok_or_else(|| err("INDEX_GET_IMM_STORE outside function".to_string()))?;
+                frame.locals.insert(dst.clone(), val);
+            }
+            AsmInstr::AppendLocalLocal { dst, src } => {
+                let v = {
+                    let frame = frames.last().ok_or_else(|| err("APPEND_LOCAL_LOCAL outside function".to_string()))?;
+                    frame
+                        .locals
+                        .get(src)
+                        .cloned()
+                        .ok_or_else(|| err(format!("unknown local variable {src:?}")))?
+                };
+                let frame = frames.last_mut().ok_or_else(|| err("APPEND_LOCAL_LOCAL outside function".to_string()))?;
+                let slot = frame
+                    .locals
+                    .get_mut(dst)
+                    .ok_or_else(|| err(format!("unknown local variable {dst:?}")))?;
+                match &mut *slot {
+                    Value::Array(cur) => Rc::make_mut(cur).push(v),
+                    other => {
+                        return Err(err(format!(
+                            "append requires an array, got {}",
+                            other.type_name()
+                        )))
+                    }
+                }
+            }
+            AsmInstr::AppendLocalIndexImm { dst, src, imm } => {
+                let v = {
+                    let frame = frames.last().ok_or_else(|| err("APPEND_LOCAL_IMM outside function".to_string()))?;
+                    let sv = frame
+                        .locals
+                        .get(src)
+                        .cloned()
+                        .ok_or_else(|| err(format!("unknown local variable {src:?}")))?;
+                    ops::index_value(sv, Value::Number(imm.clone())).map_err(LangError::new)?
+                };
+                let frame = frames.last_mut().ok_or_else(|| err("APPEND_LOCAL_IMM outside function".to_string()))?;
+                let slot = frame
+                    .locals
+                    .get_mut(dst)
+                    .ok_or_else(|| err(format!("unknown local variable {dst:?}")))?;
+                match &mut *slot {
+                    Value::Array(cur) => Rc::make_mut(cur).push(v),
+                    other => {
+                        return Err(err(format!(
+                            "append requires an array, got {}",
+                            other.type_name()
+                        )))
+                    }
+                }
             }
             AsmInstr::IndexLocalImm(name, imm) => {
                 let frame = frames.last().ok_or_else(|| err("INDEX_GET_IMM outside function".to_string()))?;

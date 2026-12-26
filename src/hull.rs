@@ -20,9 +20,10 @@ pub fn arity(name: &str) -> Option<usize> {
         "hull_average" | "hull_spectrum" | "hull_rigidity" | "hull_gap" => Some(1),
         "hull_state" | "hull_dictionary" | "hull_band" | "hull_flux" | "hull_bias"
         | "hull_higher" | "hull_forced" | "hull_phase" | "hull_children_sum"
-        | "hull_spectrum_equal" => Some(2),
+        | "hull_spectrum_equal" | "hull_bias_spread" | "hull_children_phases"
+        | "hull_zero_order_walsh" | "hull_walsh_coeff" | "hull_cond_moment" => Some(2),
         "hull_flux_cell" | "hull_band_graph" | "hull_threshold_live"
-        | "hull_child_phase_le_two" => Some(3),
+        | "hull_child_phase_le_two" | "hull_second_moment" => Some(3),
         _ => None,
     }
 }
@@ -412,6 +413,128 @@ pub fn call(name: &str, args: Vec<Value>) -> Result<Value, String> {
             let a = sorted_nums(nums_array(&args[0], "hull_spectrum_equal a")?);
             let b = sorted_nums(nums_array(&args[1], "hull_spectrum_equal b")?);
             Ok(num(if a == b { 1 } else { 0 }))
+        }
+        "hull_bias_spread" => {
+            // 凸包 11：q 是概率，|β|≤1，children = p(1±β)，二阶矩比 = 1+β²。
+            expect_args(&args, 2, name)?;
+            let et = nonneg_int(&args[0], "hull_bias_spread e_true")?;
+            let ef = nonneg_int(&args[1], "hull_bias_spread e_false")?;
+            let energy = et
+                .checked_add(ef)
+                .ok_or_else(|| "hull_bias_spread: energy overflow".to_string())?;
+            let beta = if energy == 0 {
+                Fraction::zero()
+            } else {
+                Fraction::new(et - ef, energy)?
+            };
+            let q_true = if energy == 0 {
+                Fraction::zero()
+            } else {
+                Fraction::new(et, energy)?
+            };
+            let q_false = if energy == 0 {
+                Fraction::zero()
+            } else {
+                Fraction::new(ef, energy)?
+            };
+            let one = Fraction::from_i128(1);
+            let one_plus = one.clone() + beta.clone();
+            let one_minus = one.clone() - beta.clone();
+            let one_plus_beta_sq = one + beta.clone() * beta.clone();
+            let mut m = BTreeMap::new();
+            m.insert("beta".to_string(), Value::Number(beta));
+            m.insert("q_true".to_string(), Value::Number(q_true));
+            m.insert("q_false".to_string(), Value::Number(q_false));
+            m.insert("one_plus_beta".to_string(), Value::Number(one_plus));
+            m.insert("one_minus_beta".to_string(), Value::Number(one_minus));
+            m.insert(
+                "second_moment_ratio".to_string(),
+                Value::Number(one_plus_beta_sq),
+            );
+            Ok(Value::Struct("hull_bias_spread".to_string(), m))
+        }
+        "hull_children_phases" => {
+            // children = p(1±β)：父相位 p 与展幅 β 完全确定两支相位。
+            expect_args(&args, 2, name)?;
+            let p = signed_num(&args[0], "hull_children_phases p_parent")?;
+            let beta = signed_num(&args[1], "hull_children_phases beta")?;
+            let one = Fraction::from_i128(1);
+            let p_true = p.clone() * (one.clone() + beta.clone());
+            let p_false = p.clone() * (one - beta.clone());
+            let mut m = BTreeMap::new();
+            m.insert("p_true".to_string(), Value::Number(p_true));
+            m.insert("p_false".to_string(), Value::Number(p_false));
+            Ok(Value::Struct("hull_children_phases".to_string(), m))
+        }
+        "hull_second_moment" => {
+            // 二阶矩律：(p_T^2 + p_F^2)/2 = p^2(1+β²)；子尺度 k-1，父尺度 k。
+            expect_args(&args, 3, name)?;
+            let et = nonneg_int(&args[0], "hull_second_moment e_true")?;
+            let ef = nonneg_int(&args[1], "hull_second_moment e_false")?;
+            let k = nonneg_int(&args[2], "hull_second_moment scale k")?;
+            if k == 0 || k > 120 {
+                return Err(format!(
+                    "hull_second_moment: scale k={k} must be in 1..=120"
+                ));
+            }
+            let cap_child = 1i128 << (k - 1);
+            let cap_parent = 1i128 << k;
+            if et > cap_child || ef > cap_child || et + ef > cap_parent {
+                return Err(format!(
+                    "hull_second_moment: children energies ({et},{ef}) exceed capacity 2^{} = {cap_child}",
+                    k - 1
+                ));
+            }
+            let pp = Fraction::new(et + ef, cap_parent)?;
+            let pt = Fraction::new(et, cap_child)?;
+            let pf = Fraction::new(ef, cap_child)?;
+            let two = Fraction::from_i128(2);
+            let lhs = (pt.clone() * pt + pf.clone() * pf).checked_div(&two)?;
+            let beta = if et + ef == 0 {
+                Fraction::zero()
+            } else {
+                Fraction::new(et - ef, et + ef)?
+            };
+            let one = Fraction::from_i128(1);
+            let rhs = pp.clone() * pp * (one + beta.clone() * beta.clone());
+            let ok = if lhs == rhs { 1 } else { 0 };
+            let mut m = BTreeMap::new();
+            m.insert("beta".to_string(), Value::Number(beta));
+            m.insert("lhs".to_string(), Value::Number(lhs));
+            m.insert("rhs".to_string(), Value::Number(rhs));
+            m.insert("ok".to_string(), num(ok));
+            Ok(Value::Struct("hull_second_moment".to_string(), m))
+        }
+        "hull_zero_order_walsh" => {
+            // 凸包 9：ĉ_∅ = E / 2^n。
+            expect_args(&args, 2, name)?;
+            let e = nonneg_int(&args[0], "hull_zero_order_walsh energy")?;
+            let n = nonneg_int(&args[1], "hull_zero_order_walsh n")?;
+            if n > 120 {
+                return Err(format!("hull_zero_order_walsh: n={n} exceeds maximum 120"));
+            }
+            Ok(Value::Number(Fraction::new(e, 1i128 << n)?))
+        }
+        "hull_walsh_coeff" => {
+            // 凸包 12：E·ĉ_S = ĉ_∅·Σ spins ⇒ ĉ_S = spin_sum / 2^n。
+            expect_args(&args, 2, name)?;
+            let spin_sum = signed_num(&args[0], "hull_walsh_coeff spin_sum")?;
+            let n = nonneg_int(&args[1], "hull_walsh_coeff n")?;
+            if n > 120 {
+                return Err(format!("hull_walsh_coeff: n={n} exceeds maximum 120"));
+            }
+            let denom = Fraction::from_i128(1i128 << n);
+            Ok(Value::Number(spin_sum.checked_div(&denom)?))
+        }
+        "hull_cond_moment" => {
+            // 条件自旋矩 = ĉ_S / ĉ_∅ = spin_sum / E（S=[v] 时即偏差 β）。
+            expect_args(&args, 2, name)?;
+            let spin_sum = signed_num(&args[0], "hull_cond_moment spin_sum")?;
+            let e = nonneg_int(&args[1], "hull_cond_moment energy")?;
+            if e == 0 {
+                return Err("hull_cond_moment requires positive energy".to_string());
+            }
+            Ok(Value::Number(spin_sum.checked_div(&Fraction::from_i128(e))?))
         }
         "hull_average" => {
             expect_args(&args, 1, name)?;

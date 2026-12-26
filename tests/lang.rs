@@ -2419,3 +2419,12 @@ fn knowledge_hull_band_graph_spectrum_gap_and_rigidity() {
     assert!(run_source("let x = hull_threshold_live(1/2, 3, 1)\n").is_err());
     assert!(run_source("let x = hull_spectrum([])\n").is_err());
 }
+
+#[test]
+fn knowledge_hull_bias_spread_second_moment_and_walsh_moment() {
+    let src = "let b = hull_bias_spread(7, 3)\nassert b.beta == 2/5\nassert b.second_moment_ratio == 29/25\nlet c = hull_children_phases(5/8, 2/5)\nassert c.p_true == 7/8\nassert c.p_false == 3/8\nlet s = hull_second_moment(7, 3, 4)\nassert s.ok == 1\nassert s.lhs == s.rhs\nassert hull_zero_order_walsh(10, 4) == 5/8\nassert hull_walsh_coeff(4, 4) == 1/4\nassert hull_cond_moment(4, 10) == 2/5\nprint hull_cond_moment(4, 10)\n";
+    let res = run(src);
+    assert!(res.outputs.join("\n").contains("0.4"));
+    assert!(run_source("let x = hull_cond_moment(1, 0)\n").is_err());
+    assert!(run_source("let x = hull_second_moment(9, 0, 4)\n").is_err());
+}
