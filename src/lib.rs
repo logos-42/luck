@@ -61,7 +61,7 @@ pub fn parse_source(source: &str) -> Result<Vec<Stmt>, LangError> {
     parser::parse_source(source)
 }
 
-/// 解析源文件，递归解析 `import "relative.luckin"`
+/// 解析源文件，递归解析 `import "relative.luck"`
 /// 语句（相对导入文件路径），然后展平模块。
 pub fn parse_file(path: &str) -> Result<Vec<Stmt>, LangError> {
     let abs = std::path::PathBuf::from(path);
@@ -129,7 +129,7 @@ pub fn compile_file(path: &str, target: &str) -> Result<String, LangError> {
     let analysis = analyze_or_error(&program)?;
     let optimized = optimizer::optimize_program(&program);
     match target {
-        "plan" | "luckin" | "gca" => Ok(render_program(&optimized)),
+        "plan" | "luck" | "gca" => Ok(render_program(&optimized)),
         "asm" | "assembly" => Ok(render_asm(&compile_program(&optimized, &analysis)?)),
         other => Err(LangError::new(format!("unknown compile target {other:?}"))),
     }
@@ -164,7 +164,7 @@ pub fn compile_source(source: &str, target: &str) -> Result<String, LangError> {
     let analysis = analyze_or_error(&program)?;
     let optimized = optimizer::optimize_program(&program);
     match target {
-        "plan" | "luckin" | "gca" => Ok(render_program(&optimized)),
+        "plan" | "luck" | "gca" => Ok(render_program(&optimized)),
         "asm" | "assembly" => {
             let instrs = compile_program(&optimized, &analysis)?;
             Ok(render_asm(&instrs))

@@ -1,4 +1,4 @@
-# assembly_demo.asm — hand-written Luckin stack assembly
+# assembly_demo.asm — hand-written Luck stack assembly
 # Demonstrates: field/region declarations, a loop, a function, flatten, print.
 FIELD flow 1 0 0
 REGION A 0 1

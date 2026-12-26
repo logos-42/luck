@@ -3,7 +3,7 @@ use std::fmt;
 
 use crate::fraction::Fraction;
 
-/// Luckin 中的一等运行时值。
+/// Luck 中的一等运行时值。
 ///
 /// 字段、区域、快照和 μ 状态保持数值形式（它们是
 /// 引力控制基底），而普通变量与 VM 栈可持有

@@ -1,6 +1,6 @@
-# Luckin (Rust implementation)
+# Luck (Rust implementation)
 
-Luckin is a small executable **phase-vibration-rooted gravity-control and
+Luck is a small executable **phase-vibration-rooted gravity-control and
 mathematical programming language** plus a stack-assembly backend, built on the
 formalizations in the ProjectionPhysics repository:
 
@@ -31,7 +31,7 @@ primitives. It is a formal algebra / mathematical-programming language,
 
 ## Phase-vibration root
 
-The root object is the phase field. A Luckin program can declare exact rational
+The root object is the phase field. A Luck program can declare exact rational
 phases measured in turns (`theta / (2*pi)`), shift them, and check the
 phase-vibration predictions as exact algebraic relations:
 
@@ -93,54 +93,54 @@ assert that a particular experimental apparatus has realized them.
 cargo build --release
 cargo test
 
-./target/release/luckin run examples/phase_vibration.luckin
-./target/release/luckin run examples/geometry_math.luckin
-./target/release/luckin run examples/phase_fields.luckin
-./target/release/luckin run examples/phase_spectrum.luckin
-./target/release/luckin run examples/modules/main.luckin
-./target/release/luckin run examples/flat.luckin
-./target/release/luckin check examples/overlap.luckin
-./target/release/luckin compile examples/laminar.luckin
-./target/release/luckin compile examples/program.luckin --target asm
-./target/release/luckin run-asm examples/assembly_demo.asm
-./target/release/luckin verify-asm examples/assembly_demo.asm
-./target/release/luckin fmt examples/geometry_math.luckin --check
-./target/release/luckin bench examples/program.luckin --iterations 1000
-./target/release/luckin repl
+./target/release/luck run examples/phase_vibration.luck
+./target/release/luck run examples/geometry_math.luck
+./target/release/luck run examples/phase_fields.luck
+./target/release/luck run examples/phase_spectrum.luck
+./target/release/luck run examples/modules/main.luck
+./target/release/luck run examples/flat.luck
+./target/release/luck check examples/overlap.luck
+./target/release/luck compile examples/laminar.luck
+./target/release/luck compile examples/program.luck --target asm
+./target/release/luck run-asm examples/assembly_demo.asm
+./target/release/luck verify-asm examples/assembly_demo.asm
+./target/release/luck fmt examples/geometry_math.luck --check
+./target/release/luck bench examples/program.luck --iterations 1000
+./target/release/luck repl
 ```
 
 During development you can use `cargo run -- <command> ...` or
-`./target/debug/luckin ...`.
+`./target/debug/luck ...`.
 
 ### CLI
 
 | Command | Purpose |
 |---|---|
-| `run <file.luckin> [--json] [--no-summary] [-v]` | execute a Luckin program |
-| `check <file.luckin> [--json]` | run static analysis and show the optimized plan |
-| `compile <file.luckin> [--target plan\|asm] [--json] [-o <file>]` | emit optimized Luckin plan or Luckin-ASM |
-| `run-asm <file.asm> [--json] [--no-summary]` | assemble, verify, and execute Luckin-ASM |
+| `run <file.luck> [--json] [--no-summary] [-v]` | execute a Luck program |
+| `check <file.luck> [--json]` | run static analysis and show the optimized plan |
+| `compile <file.luck> [--target plan\|asm] [--json] [-o <file>]` | emit optimized Luck plan or Luck-ASM |
+| `run-asm <file.asm> [--json] [--no-summary]` | assemble, verify, and execute Luck-ASM |
 | `verify-asm <file.asm> [--json]` | statically verify labels, calls, builtin arities, and field/region/mu/snapshot references |
-| `asm-opt <file.asm> [-o <file>]` | verify, apply the semantics-preserving Luckin-ASM peephole optimizer, verify again, and emit assembly |
-| `fmt <file.luckin> [--write\|--check]` | canonical formatter / round-trip check |
-| `bench <file.luckin> [--iterations N] [--json]` | benchmark the optimized Luckin-ASM kernel (compile/run timings, steps, outputs) |
+| `asm-opt <file.asm> [-o <file>]` | verify, apply the semantics-preserving Luck-ASM peephole optimizer, verify again, and emit assembly |
+| `fmt <file.luck> [--write\|--check]` | canonical formatter / round-trip check |
+| `bench <file.luck> [--iterations N] [--json]` | benchmark the optimized Luck-ASM kernel (compile/run timings, steps, outputs) |
 | `repl` | interactive read-eval-print loop (`:help`, `:reset`, `:show`, `:quit`) |
-| `version` | print the Luckin version |
+| `version` | print the Luck version |
 
 Runtime resource limits are configured with environment variables:
-`LUCKIN_MAX_STEPS` (default 1,000,000 instructions), `LUCKIN_MAX_STACK`
-(65,536 values), `LUCKIN_MAX_CALL_DEPTH` (512 frames), `LUCKIN_MAX_OUTPUTS`
-(100,000 lines), and `LUCKIN_MAX_VALUE_BITS` (1,000,000 bits for exact rational
+`LUCK_MAX_STEPS` (default 1,000,000 instructions), `LUCK_MAX_STACK`
+(65,536 values), `LUCK_MAX_CALL_DEPTH` (512 frames), `LUCK_MAX_OUTPUTS`
+(100,000 lines), and `LUCK_MAX_VALUE_BITS` (1,000,000 bits for exact rational
 values).
 
-## Luckin
+## Luck
 
 A program declares a finite flow field, named control regions, snapshots, μ
 states, phases, optional cost coefficient `kappa`, and then applies controls,
 phase shifts, and ordinary scalar/control-flow code.
 
-```luckin
-# examples/phase_vibration.luckin (excerpt)
+```luck
+# examples/phase_vibration.luck (excerpt)
 phase p = 0
 mu m = 0
 assert closure(p) == 1
@@ -190,7 +190,7 @@ assert pass3(4/5, 1) == 1
 | numeric tower | exact arbitrary-precision rationals, IEEE-754 floats, and complex numbers; mixed arithmetic promotes safely (rationals stay exact when both operands are rational) |
 | variables | `let x = expr` (lexically scoped), `set x = expr` |
 | first-class data | arrays `[1, 2, 3]` (index, `len`, `append`, `concat`, `slice`, `range`, `sum`, `mean`, `get`), strings `"text"` (`+`, indexing, slicing), structs `Point { x: 1, y: 2 }` (`.field`, `["field"]`, `keys`, `has_field`, `type`), and `set field F = expr` |
-| modules and imports | `module math { fn square(x) { ... } let scale = 3 }` with `math.square(4)` / `math.scale`; `import "relative/file.luckin"` recursively flattens files with cycle detection |
+| modules and imports | `module math { fn square(x) { ... } let scale = 3 }` with `math.square(4)` / `math.scale`; `import "relative/file.luck"` recursively flattens files with cycle detection |
 | phase variables | `phase p = expr`, `phase p = expr along [...]`, `shift p by delta`; phase values are first-class and direction-preserving |
 | booleans | comparisons `== != < <= > >=`, `and`/`&&`, `or`/`||`, `not`/`!`, `true`/`false` |
 | conditionals | `if cond { ... } else if ... { ... } else { ... }` |
@@ -266,12 +266,12 @@ variables are also lexically scoped and are measured in turns, so `1` is a full
   inputs; `kinetic_energy(field)` returns `1/2 * sum(v_i^2)` over nested data.
 - Geometry built-ins are ordinary expressions, so they compose with variables,
   functions, loops, conditionals, and both execution paths (high-level `run`
-  and compiled Luckin-ASM).
+  and compiled Luck-ASM).
 
 ### P-NP mathematical structures
 
 The `pnp_math` layer imports exact algebraic/structural ideas from the local
-P-NP project. It is available identically in high-level Luckin and Luckin-ASM
+P-NP project. It is available identically in high-level Luck and Luck-ASM
 (via `BUILTIN`), and all finite sums, modular arithmetic, spectrum evaluation,
 and mass counts remain exact rationals/integers:
 
@@ -284,6 +284,9 @@ and mass counts remain exact rationals/integers:
   opposite. `flow_polarity(cw, ccw)` is `+1` if `cw > ccw`, `-1` if
   `cw < ccw`, and `0` on a tie. `resonance(tx, spin, base, drift)` requires
   `0 < drift` and combines phase, flow, and polarity in a `Resonance` struct.
+  `vibration_mode(polarity)` builds the P-NP positive-drift vibration mode from
+  polarity `+1` (same/true) or `-1` (opposite/false): translation `+1`, matching
+  spin/chirality, base `0`, drift `1`, and the induced guided energy flow.
 - **Circle interaction and winding**:
   `circle_interaction(old_cw, old_ccw, new_cw, new_ccw)` returns net energies,
   imbalance, and polarity (`+1` iff net clockwise is strictly greater, else
@@ -294,13 +297,17 @@ and mass counts remain exact rationals/integers:
   `plane_rotate(turns, x, y)` and `hypersphere_step(turns, point)` rotate in
   the first coordinate plane (`x' = c x - s y`, `y' = s x + c y`, with
   `c = cos(2*pi*turns)`, `s = sin(2*pi*turns)`). Quarter-turn multiples stay
-  exact rationals; other angles use IEEE-754 trigonometry. `zmod(q, value)`,
+  exact rationals; other angles use IEEE-754 trigonometry.
+  `multi_frequency_step(frequencies, tick, point)` rotates consecutive pairs
+  `(x_i, y_i)` by `frequencies[i] * tick` turns and leaves trailing orthogonal
+  coordinates unchanged, preserving the squared norm. `zmod(q, value)`,
   `zmod_phase(q, frequency, tick)`, `total_phase_at(q, frequencies, tick)`, and
   `phase_resonant(q, frequencies)` work in `ZMod q` with exact integer
   remainder. `cycle_phase(n, index, positive)` encodes P-NP's literal phase
   (`index` for positive, `-index` mod `n` for negative), `cycle_step(n, phase)`
-  advances by one, and `cycle_phase_spectrum(n)` reports `3 mod n` and the
-  theorem boundary `triangle iff n = 3`.
+  advances by one, and `cycle_phase_spectrum(n)` reports `3 mod n`,
+  satisfiability, and the theorem boundary `triangle iff n = 3`
+  (P-NP `CircleTangentSpectrum`).
 - **Rolling contact**: `rolling_turns(r1, r2, turns1) = turns1 * r1 / r2` and
   `rolling_contact(r1, r2, turns1, turns2)` checks `r1*turns1 = r2*turns2`
   exactly.
@@ -322,9 +329,13 @@ and mass counts remain exact rationals/integers:
   `factorized_mass_split(n, clauses, partial, var)` returns both branches and
   checks exact additive mass conservation; `factorized_branch_potential` is
   truthy iff the pinned branch has positive mass (P-NP positivity/state
-  existence correspondence). Finite-grid enumeration explicitly caps free
-  variables at 16 (65,536 assignments) and reports an error beyond that rather
-  than silently truncating.
+  existence correspondence). `holographic_branch(n, clauses, partial, var)`
+  implements P-NP `chosenBranch` (choose true iff the true branch has positive
+  mass, otherwise false) and returns both branch masses, positivity flags,
+  safety, polarity, and the selected positive-drift `VibrationMode`;
+  `fixed_prefix_count(partial)` counts assigned (non-`-1`) entries. Finite-grid
+  enumeration explicitly caps free variables at 16 (65,536 assignments) and
+  reports an error beyond that rather than silently truncating.
 
 ### Semantics
 
@@ -350,7 +361,7 @@ so members participate in the same scoping, analyzer, optimizer, and ASM
 pipeline as ordinary top-level declarations. Imports are resolved relative to
 the importing file, recursively, with cycle detection. The `bench` CLI command
 (or `benchmark_file` / `benchmark_source` in the library) times the compiled
-Luckin-ASM kernel and reports compile time, total/minimum/mean run time, step
+Luck-ASM kernel and reports compile time, total/minimum/mean run time, step
 count, and output count.
 
 ### Static checks and optimizer
@@ -377,7 +388,7 @@ Nested controls separated by an `update` or other statement are never merged.
 Phase declarations, shifts, and phase-vibration expressions are preserved
 unchanged by the optimizer.
 
-At the Luckin-ASM layer, `optimize_asm` (used by `compile_program` and exposed
+At the Luck-ASM layer, `optimize_asm` (used by `compile_program` and exposed
 by `asm-opt`) performs only semantics-preserving peephole rewrites on small
 exact numeric constants (64-bit folded-value budget), folds adjacent unary/binary
 arithmetic, comparisons, and logical `NOT`/`AND`/`OR`, and removes a `JMP`
@@ -388,20 +399,23 @@ is capped at 64 bits, a large intermediate such as `2 ** 1000` is never hidden
 from `VmConfig::max_value_bits`; the VM reports the resource-limit error
 exactly as in the unoptimized program.
 
-## Luckin-ASM backend
+## Luck-ASM backend
 
 `compile --target asm` lowers the optimized high-level program to a textual
 stack assembly, and `run-asm` executes it on the built-in scalar VM (exact
 rationals, floats, and complex numbers). The high-level `run` command also
-executes by compiling to Luckin-ASM and running that VM, so both paths share the
+executes by compiling to Luck-ASM and running that VM, so both paths share the
 same semantics.
 
 The assembler accepts `LABEL name`, `name:`, and inline labels such as
 `loop: PUSH 1` / `done: HALT`. Before execution, `verify-asm` and the library
 `verify_asm` check label/function uniqueness and jump/call targets, call arities,
 declared builtin names/arities, field length agreement, region bounds, and all
-field/region/mu/snapshot references. The verifier is structural: dynamically
-sized stack effects such as `DET_N` are also checked at runtime by the VM.
+field/region/mu/snapshot references. It also rejects duplicate `KAPPA`
+declarations and `ASSERT_FIELD` value-count mismatches. The parser enforces
+each instruction's operand count and rejects extra trailing tokens. The
+verifier is structural: dynamically sized stack effects such as `DET_N` are
+also checked at runtime by the VM.
 
 The ISA includes:
 
@@ -427,7 +441,7 @@ The ISA includes:
   `HOLO_OK`, `MIN_DEPTH`, `FREQ_DEPTH`, `ENERGY_MIN`, `MIN_ENERGY_BUDGET`
 - runtime safety: instruction fuel, stack bound, call-depth bound, output bound,
   and exact-value bit-length bound, configurable through `VmConfig` or the
-  `LUCKIN_MAX_*` environment variables; division by zero and domain errors are
+  `LUCK_MAX_*` environment variables; division by zero and domain errors are
   reported as errors instead of panicking
 - first-class values: `PUSH_STRING`, `LOAD_FIELD`, `MAKE_ARRAY`, `MAKE_STRUCT`,
   `INDEX_GET`, `PHASE_ALONG`, `SET_FIELD`, `BUILTIN name argc` (including
@@ -464,20 +478,20 @@ HALT
 
 | File | Demonstrates |
 |---|---|
-| `examples/phase_vibration.luckin` | phase closure, half-angle spinor, `R_ci`, 3σ line, defect window, `u`, proper time, Gordon metric, rank-2 mass, holographic capacity and energy budget |
-| `examples/geometry_math.luckin` | arbitrary-precision rationals, floats, complex numbers, transcendentals, complex spinors, 2D/3D/nD vectors, determinants up to rank-N, Gordon metric, Lorentz transform, and weak-field potentials |
-| `examples/phase_fields.luckin` | directional phases, sections, arrays/strings/structs, arbitrary-rank tensors, field PDEs, Christoffel symbols, curvature, phase rotation, and validation |
-| `examples/phase_spectrum.luckin` | exact characteristic polynomials and Cayley–Hamilton, symmetric spectra, mass spectra with complex branches, phase-twisted ring spectra, geometric mass ladders, 2D semi-Lagrangian flow advection, and kinetic energy |
-| `examples/pnp_structures.luckin` | P-NP motion/resonance polarity, circle interaction, winding, hypersphere rotation, `ZMod` cycle phase, rolling contact, Walsh/NOR spectra, and factorized finite-grid mass conservation |
-| `examples/modules/main.luckin` + `mathlib.luckin` | file imports and namespaced modules |
-| `examples/flat.luckin` | one flatten: `Q_A = 0`, `η = 1`, `μ = 1`, `m_eff = 0`, cost `1/4` |
-| `examples/overlap.luckin` | partial overlap `A={0,1}`, `B={1,2}`: `[1/2,1/4,1/4]`, `η=15/16` |
-| `examples/overlap_reversed.luckin` | same controls reversed: `[1/2,1/2,0]`, `η=1` |
-| `examples/laminar.luckin` | disjoint + nested controls commute; absorbs to one big flatten |
-| `examples/repeat.luckin` | `repeat 2 { flatten A }` — second pass costs 0 |
-| `examples/program.luckin` | functions, recursion, loops, conditionals, exact math, and gravity controls |
-| `examples/control_flow.luckin` | `for` ranges, `break`/`continue`, nested loops, built-ins, and gravity controls |
-| `examples/assembly_demo.asm` | hand-written Luckin-ASM with loop, function call, stack math, phase-vibration ops, assertions, and output |
+| `examples/phase_vibration.luck` | phase closure, half-angle spinor, `R_ci`, 3σ line, defect window, `u`, proper time, Gordon metric, rank-2 mass, holographic capacity and energy budget |
+| `examples/geometry_math.luck` | arbitrary-precision rationals, floats, complex numbers, transcendentals, complex spinors, 2D/3D/nD vectors, determinants up to rank-N, Gordon metric, Lorentz transform, and weak-field potentials |
+| `examples/phase_fields.luck` | directional phases, sections, arrays/strings/structs, arbitrary-rank tensors, field PDEs, Christoffel symbols, curvature, phase rotation, and validation |
+| `examples/phase_spectrum.luck` | exact characteristic polynomials and Cayley–Hamilton, symmetric spectra, mass spectra with complex branches, phase-twisted ring spectra, geometric mass ladders, 2D semi-Lagrangian flow advection, and kinetic energy |
+| `examples/pnp_structures.luck` | P-NP motion/resonance polarity, circle interaction, winding, hypersphere/multi-frequency rotation, `ZMod` cycle phase, rolling contact, Walsh/NOR spectra, holographic branch selection/modes, and factorized finite-grid mass conservation |
+| `examples/modules/main.luck` + `mathlib.luck` | file imports and namespaced modules |
+| `examples/flat.luck` | one flatten: `Q_A = 0`, `η = 1`, `μ = 1`, `m_eff = 0`, cost `1/4` |
+| `examples/overlap.luck` | partial overlap `A={0,1}`, `B={1,2}`: `[1/2,1/4,1/4]`, `η=15/16` |
+| `examples/overlap_reversed.luck` | same controls reversed: `[1/2,1/2,0]`, `η=1` |
+| `examples/laminar.luck` | disjoint + nested controls commute; absorbs to one big flatten |
+| `examples/repeat.luck` | `repeat 2 { flatten A }` — second pass costs 0 |
+| `examples/program.luck` | functions, recursion, loops, conditionals, exact math, and gravity controls |
+| `examples/control_flow.luck` | `for` ranges, `break`/`continue`, nested loops, built-ins, and gravity controls |
+| `examples/assembly_demo.asm` | hand-written Luck-ASM with loop, function call, stack math, phase-vibration ops, assertions, and output |
 
 ## Honest boundary
 
@@ -487,7 +501,7 @@ HALT
 - `η = 1 − Q/Q₀`, `μ ← μ + η(1−μ)`, `m_eff = s(1−μ)`, the linear defect law
   `μ(p) = μ_base + cD(p)`, and the holographic/discrete-phase model assumptions
   are model choices of the repository. The phase-vibration framework states
-  their falsifiable consequences; Luckin checks the exact algebraic formulas
+  their falsifiable consequences; Luck checks the exact algebraic formulas
   and inequalities, not whether nature realizes the model or a given
   experiment passes.
 - Exact rational arithmetic is used for algebraic identities; float/complex

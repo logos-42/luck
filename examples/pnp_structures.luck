@@ -111,6 +111,33 @@ let check_3 = check_nor_factor(0, 1, 1)
 let check_4 = check_nor_factor(0, 1, 2)
 let check_5 = check_nor_factor(0, 0, 0)
 
+# ── 全息分支选择、振动模式与多频率旋转 ────────────────────────────────────
+let v_same = vibration_mode(1)
+assert v_same.phase.chirality == 1
+assert v_same.flow.clockwise == 1
+assert v_same.flow.counter_clockwise == -1
+assert v_same.polarity == 1
+let v_opp = vibration_mode(-1)
+assert v_opp.phase.spin == -1
+assert v_opp.polarity == -1
+assert fixed_prefix_count([-1, 0, 1, -1]) == 2
+
+let mf = multi_frequency_step([1/4, -1/4], 1, [1, 0, 0, 1, 7])
+assert mf == [0, 1, 1, 0, 7]
+assert mf[0]*mf[0] + mf[1]*mf[1] + mf[2]*mf[2] + mf[3]*mf[3] + mf[4]*mf[4] == 51
+
+let holo = holographic_branch(3, [[0, 1, 2]], [-1, -1, -1], 0)
+assert holo.chosen == 1
+assert holo.mass_true == 8
+assert holo.mass_false == 24
+assert holo.safe == 1
+assert holo.mode.chirality == 1
+let holo_forced = holographic_branch(3, [[0, 0, 1]], [-1, -1, -1], 0)
+assert holo_forced.chosen == 0
+assert holo_forced.mode.polarity == -1
+assert holo_forced.safe == 1
+assert cycle_phase_spectrum(5).satisfiable == 1
+
 # ── 因子化 Walsh 谱、展开与格点质量 ────────────────────────────────────────
 let clauses = [[0, 1, 2], [0, 1, 2], [0, 0, 1]]
 let factors = nor_clause_factors(clauses)

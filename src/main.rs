@@ -3,37 +3,37 @@ use std::fs;
 use std::io::{self, BufRead, Write};
 use std::process;
 
-use luckin::analyzer::analyze;
-use luckin::ast::{fmt_field, render_program};
-use luckin::asm::{compile_program, optimize_asm, parse_asm, render_asm, run_asm, verify_asm};
-use luckin::fraction::Fraction;
-use luckin::*;
+use luck::analyzer::analyze;
+use luck::ast::{fmt_field, render_program};
+use luck::asm::{compile_program, optimize_asm, parse_asm, render_asm, run_asm, verify_asm};
+use luck::fraction::Fraction;
+use luck::*;
 
 fn usage() -> String {
     [
-        "luckin <command> [options]",
+        "luck <command> [options]",
         "",
         "Commands:",
-        "  run <file.luckin> [--json] [--no-summary] [-v]",
-        "  check <file.luckin> [--json]",
-        "  compile <file.luckin> [--target plan|asm] [--json] [-o <file>]",
+        "  run <file.luck> [--json] [--no-summary] [-v]",
+        "  check <file.luck> [--json]",
+        "  compile <file.luck> [--target plan|asm] [--json] [-o <file>]",
         "  run-asm <file.asm> [--json] [--no-summary]",
         "  verify-asm <file.asm> [--json]",
         "  asm-opt <file.asm> [-o <file>]",
-        "  fmt <file.luckin> [--write|--check]",
-        "  bench <file.luckin> [--iterations N] [--json]",
+        "  fmt <file.luck> [--write|--check]",
+        "  bench <file.luck> [--iterations N] [--json]",
         "  repl",
         "  version",
         "",
         "Environment:",
-        "  LUCKIN_MAX_STEPS, LUCKIN_MAX_STACK, LUCKIN_MAX_CALL_DEPTH, LUCKIN_MAX_OUTPUTS,",
-        "  LUCKIN_MAX_VALUE_BITS",
+        "  LUCK_MAX_STEPS, LUCK_MAX_STACK, LUCK_MAX_CALL_DEPTH, LUCK_MAX_OUTPUTS,",
+        "  LUCK_MAX_VALUE_BITS",
         "",
         "Examples:",
-        "  luckin run examples/program.luckin",
-        "  luckin compile examples/program.luckin --target asm",
-        "  luckin run-asm out.asm",
-        "  luckin bench examples/program.luckin --iterations 1000",
+        "  luck run examples/program.luck",
+        "  luck compile examples/program.luck --target asm",
+        "  luck run-asm out.asm",
+        "  luck bench examples/program.luck --iterations 1000",
     ]
     .join("\n")
 }
@@ -192,7 +192,7 @@ fn cmd_compile(args: &[String]) -> Result<i32, LangError> {
     }
     let optimized = optimizer::optimize_program(&program);
     let output = match target.as_str() {
-        "plan" | "luckin" | "gca" => render_program(&optimized),
+        "plan" | "luck" | "gca" => render_program(&optimized),
         "asm" | "assembly" => render_asm(&compile_program(&optimized, &analysis)?),
         other => return Err(LangError::new(format!("unknown compile target {other:?}"))),
     };
@@ -396,9 +396,9 @@ fn cmd_repl() -> Result<i32, LangError> {
     let mut stdout = io::stdout();
     let mut buffer = String::new();
     let mut printed_outputs = 0usize;
-    println!("Luckin {} REPL — :help for commands, :quit to exit", env!("CARGO_PKG_VERSION"));
+    println!("Luck {} REPL — :help for commands, :quit to exit", env!("CARGO_PKG_VERSION"));
     loop {
-        print!("luckin> ");
+        print!("luck> ");
         let _ = stdout.flush();
         let mut line = String::new();
         let n = stdin.lock().read_line(&mut line).map_err(|e| LangError::new(e.to_string()))?;
@@ -502,7 +502,7 @@ fn main() {
         return;
     }
     if args[0] == "-V" || args[0] == "--version" || args[0] == "version" {
-        println!("luckin {}", env!("CARGO_PKG_VERSION"));
+        println!("luck {}", env!("CARGO_PKG_VERSION"));
         return;
     }
     let cmd = args[0].as_str();

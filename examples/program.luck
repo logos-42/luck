@@ -1,4 +1,4 @@
-# program.luckin — 数学编程与引力控制
+# program.luck — 数学编程与引力控制
 field flow = [2, 0, 0, 0]
 region A = {0, 1}
 region B = {2, 3}

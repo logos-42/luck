@@ -1165,7 +1165,7 @@ fn fold_binary_number(a: &Fraction, b: &Fraction, op: &AsmInstr) -> Option<Fract
     }
 }
 
-/// 保持语义的 Luckin-ASM 窥孔优化器。
+/// 保持语义的 Luck-ASM 窥孔优化器。
 ///
 /// 折叠无副作用的数值常量（一元/二元算术、
 /// 比较、逻辑非/与/或），并删除目标为紧邻下一条
@@ -1305,7 +1305,7 @@ fn is_asm_ident(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$'))
 }
 
-/// 在执行前静态验证 Luckin-ASM 程序。
+/// 在执行前静态验证 Luck-ASM 程序。
 ///
 /// 检查标签/函数唯一性与目标、函数参数个数、内建
 /// 名称与固定参数个数、字段/区域/快照/μ 引用、字段长度
@@ -1329,6 +1329,7 @@ pub fn verify_asm(instrs: &[AsmInstr]) -> Result<AsmReport, LangError> {
     let mut snapshots: BTreeSet<String> = BTreeSet::new();
     let mut mus: BTreeSet<String> = BTreeSet::new();
     let mut builtins: BTreeSet<String> = BTreeSet::new();
+    let mut seen_kappa = false;
 
     for (pc, ins) in instrs.iter().enumerate() {
         match ins {
@@ -1392,8 +1393,14 @@ pub fn verify_asm(instrs: &[AsmInstr]) -> Result<AsmReport, LangError> {
                     return Err(verr(pc, format!("duplicate mu state {name:?}")));
                 }
             }
-            AsmInstr::Kappa(v) if *v <= Fraction::zero() => {
-                return Err(verr(pc, "kappa must be > 0".to_string()));
+            AsmInstr::Kappa(v) => {
+                if *v <= Fraction::zero() {
+                    return Err(verr(pc, "kappa must be > 0".to_string()));
+                }
+                if seen_kappa {
+                    return Err(verr(pc, "duplicate kappa declaration".to_string()));
+                }
+                seen_kappa = true;
             }
             _ => {}
         }
@@ -1507,9 +1514,18 @@ pub fn verify_asm(instrs: &[AsmInstr]) -> Result<AsmReport, LangError> {
                 }
                 check_field(pc, f, "push_progress")?;
             }
-            AsmInstr::AssertField(name, _, _) => {
-                if !fields.contains_key(name) {
-                    return Err(verr(pc, format!("assert_field references unknown field {name:?}")));
+            AsmInstr::AssertField(name, _, expected) => {
+                match fields.get(name) {
+                    None => {
+                        return Err(verr(pc, format!("assert_field references unknown field {name:?}")));
+                    }
+                    Some(&field_len) if expected.len() != field_len => {
+                        return Err(verr(pc, format!(
+                            "assert_field {name:?} expects {field_len} value(s), got {}",
+                            expected.len()
+                        )));
+                    }
+                    _ => {}
                 }
             }
             _ => {}
@@ -1531,6 +1547,70 @@ pub fn verify_asm(instrs: &[AsmInstr]) -> Result<AsmReport, LangError> {
         functions: funcs.len(),
         builtins: builtins.into_iter().collect(),
     })
+}
+
+/// 检查每条汇编指令的记号个数，拒绝多余或缺失的操作数。
+fn check_asm_token_count(op: &str, len: usize) -> Result<(), String> {
+    let exact = |n: usize| {
+        if len == n {
+            Ok(())
+        } else {
+            Err(format!("instruction {op} expects {} token(s), got {len}", n))
+        }
+    };
+    let range = |lo: usize, hi: usize| {
+        if len >= lo && len <= hi {
+            Ok(())
+        } else {
+            Err(format!(
+                "instruction {op} expects {lo} to {hi} tokens, got {len}"
+            ))
+        }
+    };
+    let at_least = |lo: usize| {
+        if len >= lo {
+            Ok(())
+        } else {
+            Err(format!(
+                "instruction {op} expects at least {lo} token(s), got {len}"
+            ))
+        }
+    };
+    match op {
+        "FIELD" | "REGION" | "FUNC" | "MAKE_STRUCT" => at_least(2),
+        "SNAPSHOT" | "MU" | "BUILTIN" | "CALL" => exact(3),
+        "KAPPA" | "PUSH" | "PUSH_STRING" | "LOAD_FIELD" | "MAKE_ARRAY"
+        | "SET_FIELD" | "LOAD_GLOBAL" | "LOAD_LOCAL" | "STORE_GLOBAL"
+        | "STORE_LOCAL" | "JMP" | "JZ" | "JNZ" | "LABEL" | "PRINT_NAMED"
+        | "PRINT_FIELD" | "PUSH_MU" | "PUSH_MASSFACTOR" | "PUSH_RCI" => exact(2),
+        "PARAM" => exact(3),
+        "FLATTEN" | "PUSH_ENERGY" => range(2, 3),
+        "UPDATE" => range(4, 5),
+        "PUSH_PROGRESS" => range(3, 4),
+        "ASSERT_FIELD" => at_least(4),
+        "FLATTEN_ZERO" => exact(1),
+        "INDEX_GET" | "PHASE_ALONG" | "ADD" | "SUB" | "MUL" | "DIV" | "MOD"
+        | "POW_OP" | "NEG" | "ABS" | "MIN" | "MAX" | "SQRT" | "SIN" | "COS"
+        | "TAN" | "ASIN" | "ACOS" | "ATAN" | "SINH" | "COSH" | "TANH"
+        | "ATANH" | "EXP" | "LN" | "CEIL" | "ROUND" | "SIGN" | "CONJ" | "RE"
+        | "IM" | "ARG" | "NORM_SQ" | "CIS_TURNS" | "SPINOR_U" | "ATAN2"
+        | "COMPLEX" | "POLAR" | "GAMMA" | "RAPIDITY" | "LORENTZ_T"
+        | "LORENTZ_X" | "GORDON_TX" | "GORDON_XX" | "GORDON_DET"
+        | "MINKOWSKI_DOT1" | "GEODESIC_INTERVAL" | "NEWTONIAN_PHI"
+        | "ESCAPE_VELOCITY" | "ORBITAL_VELOCITY" | "SCHWARZSCHILD_RADIUS"
+        | "NORM2" | "NORM3" | "DOT2" | "DIST2" | "CROSS2" | "CROSS_X"
+        | "CROSS_Y" | "CROSS_Z" | "GRAM_DET2" | "DOT3" | "DIST3" | "DET3"
+        | "DET4" | "DET_N" | "DOT_N" | "MINKOWSKI_DOT4" | "CLOSURE"
+        | "SPINOR_SIGN" | "THRESHOLD" | "FLOOR" | "PASS3" | "POW" | "DET2"
+        | "PROPER_TIME" | "FLOW_DEVIATION" | "GORDON_TT" | "GORDON_PROPER_TIME"
+        | "DEFECT_MU" | "CAPACITY" | "HOLO_OK" | "MIN_DEPTH" | "FREQ_DEPTH"
+        | "ENERGY_MIN" | "MIN_ENERGY_BUDGET" | "RANK2_MASS_SQ" | "EQ" | "NE"
+        | "LT" | "LE" | "GT" | "GE" | "NOT" | "AND" | "OR" | "RET" | "HALT"
+        | "PRINT" | "ASSERT_TRUE" | "PUSH_COST" | "PUSH_STEPS" | "PUSH_KAPPA" => {
+            exact(1)
+        }
+        _ => Err(format!("unknown assembly instruction {op:?}")),
+    }
 }
 
 pub fn parse_asm(source: &str) -> Result<Vec<AsmInstr>, LangError> {
@@ -1558,6 +1638,7 @@ pub fn parse_asm(source: &str) -> Result<Vec<AsmInstr>, LangError> {
         }
         let op = toks[0].to_ascii_uppercase();
         let line_err = |msg: String| LangError::at(lineno + 1, msg);
+        check_asm_token_count(&op, toks.len()).map_err(|e| line_err(e))?;
         let ins = match op.as_str() {
             "FIELD" => {
                 let name = need(&toks, 1, "field name")?.to_string();
@@ -2094,27 +2175,27 @@ impl Default for VmConfig {
 impl VmConfig {
     pub fn from_env() -> Self {
         let mut cfg = Self::default();
-        if let Ok(v) = std::env::var("LUCKIN_MAX_STEPS") {
+        if let Ok(v) = std::env::var("LUCK_MAX_STEPS") {
             if let Ok(n) = v.parse::<usize>() {
                 cfg.max_steps = n.max(1);
             }
         }
-        if let Ok(v) = std::env::var("LUCKIN_MAX_STACK") {
+        if let Ok(v) = std::env::var("LUCK_MAX_STACK") {
             if let Ok(n) = v.parse::<usize>() {
                 cfg.max_stack = n.max(16);
             }
         }
-        if let Ok(v) = std::env::var("LUCKIN_MAX_CALL_DEPTH") {
+        if let Ok(v) = std::env::var("LUCK_MAX_CALL_DEPTH") {
             if let Ok(n) = v.parse::<usize>() {
                 cfg.max_call_depth = n.max(1);
             }
         }
-        if let Ok(v) = std::env::var("LUCKIN_MAX_OUTPUTS") {
+        if let Ok(v) = std::env::var("LUCK_MAX_OUTPUTS") {
             if let Ok(n) = v.parse::<usize>() {
                 cfg.max_outputs = n.max(1);
             }
         }
-        if let Ok(v) = std::env::var("LUCKIN_MAX_VALUE_BITS") {
+        if let Ok(v) = std::env::var("LUCK_MAX_VALUE_BITS") {
             if let Ok(n) = v.parse::<usize>() {
                 cfg.max_value_bits = n.max(64);
             }
@@ -2165,20 +2246,20 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
         executed += 1;
         if executed > config.max_steps {
             return Err(err(format!(
-                "execution step limit exceeded ({} instructions); set LUCKIN_MAX_STEPS to raise",
+                "execution step limit exceeded ({} instructions); set LUCK_MAX_STEPS to raise",
                 config.max_steps
             )));
         }
         if stack.len() > config.max_stack {
             return Err(err(format!(
-                "stack limit exceeded ({} values); set LUCKIN_MAX_STACK to raise",
+                "stack limit exceeded ({} values); set LUCK_MAX_STACK to raise",
                 config.max_stack
             )));
         }
         if let Some(top) = stack.last() {
             if value_bit_len(top) > config.max_value_bits {
                 return Err(err(format!(
-                    "value size limit exceeded ({} bits > {}); set LUCKIN_MAX_VALUE_BITS to raise",
+                    "value size limit exceeded ({} bits > {}); set LUCK_MAX_VALUE_BITS to raise",
                     value_bit_len(top),
                     config.max_value_bits
                 )));
@@ -2987,7 +3068,7 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                     .ok_or_else(|| err(format!("missing label for function {name:?}")))?;
                 if frames.len() >= config.max_call_depth {
                     return Err(err(format!(
-                        "call stack overflow (depth {}); set LUCKIN_MAX_CALL_DEPTH to raise",
+                        "call stack overflow (depth {}); set LUCK_MAX_CALL_DEPTH to raise",
                         config.max_call_depth
                     )));
                 }

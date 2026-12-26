@@ -32,12 +32,13 @@ pub fn arity(name: &str) -> Option<usize> {
         "guided_energy" | "plane_rotate" | "zmod_phase" | "total_phase_at"
         | "cycle_phase" | "rolling_turns" | "nor_factor_spectrum"
         | "nor_factor_scale" | "factorized_grid_frequency"
-        | "factorized_grid_mass" | "spectrum_grid_mass" => Some(3),
+        | "factorized_grid_mass" | "spectrum_grid_mass"
+        | "multi_frequency_step" => Some(3),
         "resonance" | "circle_interaction" | "rolling_contact" | "nor_holds"
-        | "factorized_mass_split" => Some(4),
+        | "factorized_mass_split" | "holographic_branch" => Some(4),
         "factorized_spectrum_expand" | "factorized_spectrum_storage"
         | "cycle_phase_spectrum" | "nor_clause_factors" | "winding"
-        | "winding_harmony" => Some(1),
+        | "winding_harmony" | "vibration_mode" | "fixed_prefix_count" => Some(1),
         "factorized_branch_potential" => Some(5),
         _ => None,
     }
@@ -180,14 +181,14 @@ fn build_motion_phase(tx: Fraction, spin: Fraction) -> Value {
 }
 
 fn parity_chirality(c: &Fraction) -> Result<i128, String> {
-    let s = sign_num(c)?;
-    if s != 1 && s != -1 {
-        return Err(format!(
-            "chirality must be +1 (same) or -1 (opposite), got {}",
+    match c.to_i128_exact() {
+        Some(1) => Ok(1),
+        Some(-1) => Ok(-1),
+        _ => Err(format!(
+            "chirality must be exactly +1 (same) or -1 (opposite), got {}",
             c.display_exact()
-        ));
+        )),
     }
-    Ok(s)
 }
 
 /// 给定手性与基准/漂移能量，构造两侧圆周能量流与极性。
@@ -402,16 +403,10 @@ fn validate_clauses(clauses: &[(usize, usize, usize)], n: usize) -> Result<(), S
     Ok(())
 }
 
-/// 部分赋值编码：-1 表示未定（EI），0 表示 false，1 表示 true。
-fn parse_partial(v: Value, n: usize) -> Result<Vec<Option<bool>>, String> {
-    let vals = integer_array(v, "partial assignment")?;
-    if vals.len() != n {
-        return Err(format!(
-            "partial assignment length {} does not match n={n}",
-            vals.len()
-        ));
-    }
-    let mut out = Vec::with_capacity(n);
+/// 校验任意长度的部分赋值：-1 表示未定（EI），0 表示 false，1 表示 true。
+fn parse_partial_any(v: Value, what: &str) -> Result<Vec<Option<bool>>, String> {
+    let vals = integer_array(v, what)?;
+    let mut out = Vec::with_capacity(vals.len());
     for (i, x) in vals.into_iter().enumerate() {
         match x {
             -1 => out.push(None),
@@ -419,10 +414,22 @@ fn parse_partial(v: Value, n: usize) -> Result<Vec<Option<bool>>, String> {
             1 => out.push(Some(true)),
             other => {
                 return Err(format!(
-                    "partial assignment[{i}] must be -1 (unassigned), 0, or 1, got {other}"
+                    "{what}[{i}] must be -1 (unassigned), 0, or 1, got {other}"
                 ))
             }
         }
+    }
+    Ok(out)
+}
+
+/// 部分赋值编码：-1 表示未定（EI），0 表示 false，1 表示 true。
+fn parse_partial(v: Value, n: usize) -> Result<Vec<Option<bool>>, String> {
+    let out = parse_partial_any(v, "partial assignment")?;
+    if out.len() != n {
+        return Err(format!(
+            "partial assignment length {} does not match n={n}",
+            out.len()
+        ));
     }
     Ok(out)
 }
@@ -598,9 +605,130 @@ fn exact_winding_sign(n: &Fraction, index: usize) -> Result<i128, String> {
     }
 }
 
+/// 由极性（+1 同向 / -1 反向）构造正漂移振动模式。
+fn build_vibration_mode(polarity: i128) -> Value {
+    let (spin, chirality) = if polarity == 1 { (1, 1) } else { (-1, -1) };
+    let phase = struct_value(
+        "MotionPhase",
+        vec![
+            ("translation", Value::Number(Fraction::one())),
+            ("spin", Value::Number(Fraction::from_i128(spin))),
+            ("chirality", Value::Number(Fraction::from_i128(chirality))),
+        ],
+    );
+    let flow = build_guided_energy(chirality, Fraction::zero(), Fraction::one());
+    struct_value(
+        "VibrationMode",
+        vec![
+            ("phase", phase),
+            ("chirality", Value::Number(Fraction::from_i128(chirality))),
+            ("base", Value::Number(Fraction::zero())),
+            ("drift", Value::Number(Fraction::one())),
+            ("flow", flow),
+            ("polarity", Value::Number(Fraction::from_i128(polarity))),
+        ],
+    )
+}
+
+/// 构造全息分支选择结构体，直接对应 `HolographicExpansionOfMass`。
+fn build_holographic_branch(
+    chosen: bool,
+    mass_true: Fraction,
+    mass_false: Fraction,
+) -> Value {
+    let polarity = if chosen { 1 } else { -1 };
+    let mode = build_vibration_mode(polarity);
+    let true_positive = mass_true > Fraction::zero();
+    let false_positive = mass_false > Fraction::zero();
+    let safe = if chosen { true_positive } else { false_positive };
+    struct_value(
+        "HolographicBranch",
+        vec![
+            ("chosen", bool_num(chosen)),
+            ("polarity", Value::Number(Fraction::from_i128(polarity))),
+            ("mode", mode),
+            ("true_positive", bool_num(true_positive)),
+            ("false_positive", bool_num(false_positive)),
+            ("mass_true", Value::Number(mass_true)),
+            ("mass_false", Value::Number(mass_false)),
+            ("safe", bool_num(safe)),
+        ],
+    )
+}
+
 /// 执行本模块的内建函数。
 pub fn call(name: &str, args: Vec<Value>) -> Result<Value, String> {
     match name {
+        "vibration_mode" => {
+            expect_args(&args, 1, name)?;
+            let c_num = real_num(args[0].clone(), "vibration_mode polarity")?;
+            let polarity = parity_chirality(&c_num).map_err(|_| {
+                format!(
+                    "vibration_mode polarity must be +1 (same/true) or -1 (opposite/false), got {}",
+                    c_num.display_exact()
+                )
+            })?;
+            Ok(build_vibration_mode(polarity))
+        }
+        "fixed_prefix_count" => {
+            expect_args(&args, 1, name)?;
+            let partial = parse_partial_any(args[0].clone(), "fixed_prefix_count partial")?;
+            let count = partial.iter().filter(|x| x.is_some()).count();
+            Ok(Value::Number(Fraction::from_i128(count as i128)))
+        }
+        "multi_frequency_step" => {
+            expect_args(&args, 3, name)?;
+            let freqs = numbers_from_value(args[0].clone(), "multi_frequency_step frequencies")?;
+            let tick = real_num(args[1].clone(), "multi_frequency_step tick")?;
+            let mut point = numbers_from_value(args[2].clone(), "multi_frequency_step point")?;
+            let needed = freqs
+                .len()
+                .checked_mul(2)
+                .ok_or_else(|| "multi_frequency_step size overflows".to_string())?;
+            if point.len() < needed {
+                return Err(format!(
+                    "multi_frequency_step has {} frequencies but point only has {} coordinates (needs at least {needed})",
+                    freqs.len(),
+                    point.len()
+                ));
+            }
+            for (i, freq) in freqs.iter().enumerate() {
+                let turns = freq.clone() * tick.clone();
+                let (sin, cos) = sin_cos_turns(&turns);
+                let x = point[2 * i].clone();
+                let y = point[2 * i + 1].clone();
+                point[2 * i] = cos.clone() * x.clone() - sin.clone() * y.clone();
+                point[2 * i + 1] = sin * x + cos * y;
+            }
+            Ok(array_of_numbers(point))
+        }
+        "holographic_branch" => {
+            expect_args(&args, 4, name)?;
+            let n = exact_usize(args[0].clone(), "holographic_branch n")?;
+            let clauses = parse_clauses(args[1].clone())?;
+            validate_clauses(&clauses, n)?;
+            let partial = parse_partial(args[2].clone(), n)?;
+            let var = exact_usize(args[3].clone(), "holographic_branch var")?;
+            if var >= n {
+                return Err(format!(
+                    "holographic_branch var {var} out of bounds for n={n}"
+                ));
+            }
+            if partial[var].is_some() {
+                return Err(format!(
+                    "holographic_branch requires variable {var} to be unassigned (-1)"
+                ));
+            }
+            let mut p_true = partial.clone();
+            p_true[var] = Some(true);
+            let mut p_false = partial.clone();
+            p_false[var] = Some(false);
+            let mass_true = grid_mass(&clauses, &p_true)?;
+            let mass_false = grid_mass(&clauses, &p_false)?;
+            // P-NP 的 chosenBranch 优先选择 true 分支，否则选择 false。
+            let chosen = mass_true > Fraction::zero();
+            Ok(build_holographic_branch(chosen, mass_true, mass_false))
+        }
         "motion_phase" => {
             expect_args(&args, 2, name)?;
             let tx = real_num(args[0].clone(), "motion_phase translation momentum")?;
@@ -813,6 +941,7 @@ pub fn call(name: &str, args: Vec<Value>) -> Result<Value, String> {
                     ("triangle_phase_zero", bool_num(triangle)),
                     ("triangle_iff_three", bool_num(iff)),
                     ("closure_step", Value::Number(Fraction::from_i128(n.rem_euclid(n)))),
+                    ("satisfiable", bool_num(true)),
                 ],
             ))
         }

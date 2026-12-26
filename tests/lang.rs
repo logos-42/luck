@@ -2,10 +2,10 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use luckin::analyzer::analyze;
-use luckin::asm::{optimize_asm, parse_asm, render_asm, run_asm, run_asm_with_config, verify_asm, VmConfig};
-use luckin::fraction::Fraction;
-use luckin::*;
+use luck::analyzer::analyze;
+use luck::asm::{optimize_asm, parse_asm, render_asm, run_asm, run_asm_with_config, verify_asm, VmConfig};
+use luck::fraction::Fraction;
+use luck::*;
 
 fn f(n: i128, d: i128) -> Fraction {
     Fraction::new(n, d).unwrap()
@@ -120,7 +120,7 @@ fn analyzer_laminar_vs_overlap() {
     assert!(a.laminar());
     assert!(!a.warnings.iter().any(|w| w.contains("GCA6c")));
     assert!(a.infos.iter().any(|w| w.contains("GCA6a/b")));
-    let plan = luckin::ast::render_program(&opt);
+    let plan = luck::ast::render_program(&opt);
     let flats: Vec<&str> = plan.lines().filter(|l| l.starts_with("flatten")).collect();
     assert_eq!(flats, vec!["flatten All"]);
 
@@ -134,7 +134,7 @@ fn analyzer_laminar_vs_overlap() {
     let (a2, opt2) = check_source(overlap).unwrap();
     assert!(!a2.laminar());
     assert!(a2.warnings.iter().any(|w| w.contains("GCA6c")));
-    let plan2 = luckin::ast::render_program(&opt2);
+    let plan2 = luck::ast::render_program(&opt2);
     let flats2: Vec<&str> = plan2.lines().filter(|l| l.starts_with("flatten")).collect();
     assert_eq!(flats2, vec!["flatten A", "flatten B"]);
 }
@@ -314,7 +314,7 @@ fn assembly_compiles_and_runs_equivalently() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
     for entry in fs::read_dir(&dir).unwrap() {
         let path = entry.unwrap().path();
-        if path.extension().and_then(|s| s.to_str()) != Some("luckin") {
+        if path.extension().and_then(|s| s.to_str()) != Some("luck") {
             continue;
         }
         let src = fs::read_to_string(&path).unwrap();
@@ -348,7 +348,7 @@ fn examples_run_and_optimize() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
     for entry in fs::read_dir(&dir).unwrap() {
         let path = entry.unwrap().path();
-        if path.extension().and_then(|s| s.to_str()) != Some("luckin") {
+        if path.extension().and_then(|s| s.to_str()) != Some("luck") {
             continue;
         }
         let src = fs::read_to_string(&path).unwrap();
@@ -549,7 +549,7 @@ fn _unused_btreemap(_: BTreeMap<String, Fraction>) {}
 
 #[test]
 fn phase_vibration_predictions_and_assembly_equivalence() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/phase_vibration.luckin");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/phase_vibration.luck");
     let src = fs::read_to_string(&path).unwrap();
     let res = run(&src);
     assert_eq!(res.outputs, vec![
@@ -704,7 +704,7 @@ fn vm_fuel_stack_and_domain_errors() {
     let src = "let n = 0\nwhile true {\n set n = n + 1\n}\n";
     let program = parse_source(src).unwrap();
     let analysis = analyze(&program);
-    let instrs = luckin::asm::compile_program(&program, &analysis).unwrap();
+    let instrs = luck::asm::compile_program(&program, &analysis).unwrap();
     let cfg = VmConfig { max_steps: 200, ..VmConfig::default() };
     let err = run_asm_with_config(&instrs, &cfg).unwrap_err();
     assert!(err.message.contains("step limit"));
@@ -727,7 +727,7 @@ fn vm_fuel_stack_and_domain_errors() {
     // 数值大小限制约束精确有理数的增长。
     let program = parse_source("assert 2 ** 1000 > 0\n").unwrap();
     let analysis = analyze(&program);
-    let instrs = luckin::asm::compile_program(&program, &analysis).unwrap();
+    let instrs = luck::asm::compile_program(&program, &analysis).unwrap();
     let cfg = VmConfig { max_value_bits: 128, ..VmConfig::default() };
     let err = run_asm_with_config(&instrs, &cfg).unwrap_err();
     assert!(err.message.contains("value size limit"));
@@ -738,15 +738,15 @@ fn formatter_roundtrip_is_semantically_preserving() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
     for entry in fs::read_dir(&dir).unwrap() {
         let path = entry.unwrap().path();
-        if path.extension().and_then(|s| s.to_str()) != Some("luckin") {
+        if path.extension().and_then(|s| s.to_str()) != Some("luck") {
             continue;
         }
         let src = fs::read_to_string(&path).unwrap();
         let program = parse_source(&src).unwrap();
-        let formatted = luckin::ast::render_program(&program);
+        let formatted = luck::ast::render_program(&program);
         let reparsed = parse_source(&formatted)
             .unwrap_or_else(|e| panic!("formatted {} does not parse: {e}\n{formatted}", path.display()));
-        assert_eq!(luckin::ast::render_program(&reparsed), formatted, "{}", path.display());
+        assert_eq!(luck::ast::render_program(&reparsed), formatted, "{}", path.display());
         let r1 = run(&src);
         let r2 = run(&formatted);
         assert_eq!(r1.outputs, r2.outputs, "{}", path.display());
@@ -890,7 +890,7 @@ fn field_pde_curvature_and_validation() {
 #[test]
 fn modules_imports_and_formatter_roundtrip() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/modules");
-    let main = dir.join("main.luckin");
+    let main = dir.join("main.luck");
     let result = run_file(main.to_str().unwrap()).unwrap();
     assert!(result.outputs.iter().any(|s| s.contains("25")));
 
@@ -902,20 +902,20 @@ fn modules_imports_and_formatter_roundtrip() {
     // 语义不变。
     let inline = "module util {\n  let base = 2\n  fn twice(x) {\n    return x * 2\n  }\n  fn quad(x) {\n    return twice(twice(x)) + base\n  }\n}\nassert util.quad(3) == 14\nassert util.base == 2\nprint util.quad(2)\n";
     let program = parse_source(inline).unwrap();
-    let formatted = luckin::ast::render_program(&program);
+    let formatted = luck::ast::render_program(&program);
     let reparsed = parse_source(&formatted).unwrap();
-    assert_eq!(luckin::ast::render_program(&reparsed), formatted);
+    assert_eq!(luck::ast::render_program(&reparsed), formatted);
     assert_eq!(run(inline).outputs, run(&formatted).outputs);
 }
 
 #[test]
 fn module_import_cycle_and_feature_errors() {
-    let tmp = std::env::temp_dir().join(format!("luckin_test_{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("luck_test_{}", std::process::id()));
     let _ = fs::create_dir_all(&tmp);
-    let a = tmp.join("a.luckin");
-    let b = tmp.join("b.luckin");
-    fs::write(&a, "import \"b.luckin\"\n").unwrap();
-    fs::write(&b, "import \"a.luckin\"\n").unwrap();
+    let a = tmp.join("a.luck");
+    let b = tmp.join("b.luck");
+    fs::write(&a, "import \"b.luck\"\n").unwrap();
+    fs::write(&b, "import \"a.luck\"\n").unwrap();
     let err = parse_file(a.to_str().unwrap()).unwrap_err();
     assert!(err.message.contains("cyclic import"), "{err}");
     let _ = fs::remove_dir_all(&tmp);
@@ -1286,6 +1286,13 @@ fn pnp_math_error_handling() {
     let src = format!("assert factorized_grid_mass(17, [], {many}) == 0\n");
     let err = run_source(&src).unwrap_err();
     assert!(err.message.contains("at most 16 free variables"), "{err}");
+    assert!(run_source("assert vibration_mode(0).polarity == 1\n").is_err());
+    assert!(run_source("assert vibration_mode(2).polarity == 1\n").is_err());
+    assert!(run_source("assert fixed_prefix_count([-1, 2]) == 0\n").is_err());
+    assert!(run_source("assert len(multi_frequency_step([1], 1, [1])) == 1\n").is_err());
+    assert!(run_source("assert len(multi_frequency_step([1, 1], 1, [1, 0])) == 2\n").is_err());
+    assert!(run_source("assert holographic_branch(3, [], [0, -1, -1], 0).chosen == 0\n").is_err());
+    assert!(run_source("assert holographic_branch(3, [], [-1, -1, -1], 3).chosen == 0\n").is_err());
 }
 
 #[test]
@@ -1302,7 +1309,7 @@ fn asm_optimizer_semantics_and_safe_constant_folding() {
     assert_eq!(orig.outputs, res.outputs);
     assert!(res.outputs.is_empty());
 
-    let src = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/pnp_structures.luckin")).unwrap();
+    let src = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/pnp_structures.luck")).unwrap();
     let asm = compile_source(&src, "asm").unwrap();
     let parsed = parse_asm(&asm).unwrap();
     let opt = optimize_asm(&parsed);
@@ -1317,9 +1324,107 @@ fn asm_optimizer_semantics_and_safe_constant_folding() {
     let pow_src = "assert 2 ** 1000 > 0\n";
     let program = parse_source(pow_src).unwrap();
     let analysis = analyze(&program);
-    let instrs = luckin::asm::compile_program(&program, &analysis).unwrap();
-    assert!(instrs.iter().any(|i| matches!(i, luckin::asm::AsmInstr::PowOp)));
+    let instrs = luck::asm::compile_program(&program, &analysis).unwrap();
+    assert!(instrs.iter().any(|i| matches!(i, luck::asm::AsmInstr::PowOp)));
     let cfg = VmConfig { max_value_bits: 128, ..VmConfig::default() };
     let err = run_asm_with_config(&instrs, &cfg).unwrap_err();
     assert!(err.message.contains("value size limit"), "{err}");
 }
+
+#[test]
+fn pnp_holographic_vibration_and_multifrequency() {
+    // 对应 P-NP 的振动模式、全息分支选择、固定前缀计数与多频率平面旋转。
+    let src = r#"
+        let v_same = vibration_mode(1)
+        assert v_same.phase.translation == 1
+        assert v_same.phase.spin == 1
+        assert v_same.phase.chirality == 1
+        assert v_same.base == 0
+        assert v_same.drift == 1
+        assert v_same.flow.clockwise == 1
+        assert v_same.flow.counter_clockwise == -1
+        assert v_same.flow.polarity == 1
+        assert v_same.polarity == 1
+        let v_opp = vibration_mode(-1)
+        assert v_opp.phase.spin == -1
+        assert v_opp.phase.chirality == -1
+        assert v_opp.flow.clockwise == -1
+        assert v_opp.flow.counter_clockwise == 1
+        assert v_opp.polarity == -1
+
+        assert fixed_prefix_count([-1, 0, 1, -1]) == 2
+        assert fixed_prefix_count([-1, -1]) == 0
+        assert fixed_prefix_count([]) == 0
+
+        let mf = multi_frequency_step([1/4, -1/4], 1, [1, 0, 0, 1, 7])
+        assert mf == [0, 1, 1, 0, 7]
+        assert mf[0]*mf[0] + mf[1]*mf[1] + mf[2]*mf[2] + mf[3]*mf[3] + mf[4]*mf[4] == 51
+        let mf2 = multi_frequency_step([1, 1], 2, [1, 0, 0, 1])
+        assert mf2 == [1, 0, 0, 1]
+        assert multi_frequency_step([], 7, [3, 4]) == [3, 4]
+
+        assert cycle_phase_spectrum(3).satisfiable == 1
+        assert cycle_phase_spectrum(8).satisfiable == 1
+
+        let clauses = [[0, 1, 2]]
+        let partial = [-1, -1, -1]
+        let hb = holographic_branch(3, clauses, partial, 0)
+        assert hb.chosen == 1
+        assert hb.polarity == 1
+        assert hb.true_positive == 1
+        assert hb.false_positive == 1
+        assert hb.mass_true == 8
+        assert hb.mass_false == 24
+        assert hb.safe == 1
+        assert hb.mode.chirality == 1
+        assert hb.mode.polarity == 1
+        assert hb.mode.phase.chirality == 1
+        assert hb.mode.flow.clockwise == 1
+
+        let hb2 = holographic_branch(3, [[0, 0, 1]], partial, 0)
+        assert hb2.chosen == 0
+        assert hb2.polarity == -1
+        assert hb2.true_positive == 0
+        assert hb2.false_positive == 1
+        assert hb2.mass_true == 0
+        assert hb2.mass_false == 8
+        assert hb2.safe == 1
+        assert hb2.mode.chirality == -1
+        assert hb2.mode.polarity == -1
+        print hb.chosen
+        print hb2.mode.polarity
+    "#;
+    let res = run(src);
+    assert_eq!(res.outputs[0], "hb.chosen = 1");
+    assert_eq!(res.outputs[1], "hb2.mode.polarity = -1");
+    let asm = compile_source(src, "asm").unwrap();
+    let parsed = parse_asm(&asm).unwrap();
+    verify_asm(&parsed).unwrap();
+    let via_asm = run_asm_source(&asm).unwrap();
+    assert_eq!(res.outputs, via_asm.outputs);
+    let opt = optimize_asm(&parsed);
+    verify_asm(&opt).unwrap();
+    let via_opt = run_asm(&opt).unwrap();
+    assert_eq!(res.outputs, via_opt.outputs);
+}
+
+#[test]
+fn assembly_parser_and_verifier_reject_malformed_programs() {
+    // 汇编器严格拒绝缺失或多余操作数，验证器检查字段断言长度与重复 kappa。
+    assert!(parse_asm("HALT extra\n").is_err());
+    assert!(parse_asm("PUSH\n").is_err());
+    assert!(parse_asm("PUSH 1 2\n").is_err());
+    assert!(parse_asm("ADD 1\n").is_err());
+    assert!(parse_asm("CALL f\n").is_err());
+    assert!(parse_asm("SNAPSHOT s\n").is_err());
+    assert!(parse_asm("ASSERT_FIELD flow EQ\n").is_err());
+    assert!(parse_asm("LABEL a b\n").is_err());
+    let bad_assert = parse_asm("FIELD flow 1 0\nASSERT_FIELD flow EQ 1\nHALT\n").unwrap();
+    assert!(verify_asm(&bad_assert).is_err());
+    let dup_kappa = parse_asm("KAPPA 1\nKAPPA 2\nHALT\n").unwrap();
+    assert!(verify_asm(&dup_kappa).is_err());
+    assert!(parse_asm("FIELD flow 1 0\nASSERT_FIELD flow NE 1 0\nHALT\n").is_ok());
+    assert!(parse_asm("FLATTEN A\n").is_ok());
+    assert!(parse_asm("FIELD flow 1 0\nREGION A 0 1\nFLATTEN A flow\nHALT\n").is_ok());
+}
+

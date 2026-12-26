@@ -1,13 +1,13 @@
 [package]
-name = "luckin"
+name = "luck"
 version = "0.1.4"
 edition = "2021"
-description = "Luckin: a phase-vibration-rooted gravity-control and mathematical programming language with a stack-assembly backend"
+description = "Luck: a phase-vibration-rooted gravity-control and mathematical programming language with a stack-assembly backend"
 
 [lib]
-name = "luckin"
+name = "luck"
 path = "src/lib.rs"
 
 [[bin]]
-name = "luckin"
+name = "luck"
 path = "src/main.rs"

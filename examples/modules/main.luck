@@ -1,4 +1,4 @@
-import "mathlib.luckin"
+import "mathlib.luck"
 
 assert math.square(4) == 16
 assert math.scale == 3
