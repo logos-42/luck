@@ -1,0 +1,2 @@
+let n = write_file("/tmp/sandbox_escape.txt", "x")
+print(str(n))

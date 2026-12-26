@@ -1,0 +1,3 @@
+let s = read_file(env("LUCK_SRC"))
+let n = write_file(env("LUCK_OUT"), "SANDBOX_INSIDE_OK " + str(len(s)))
+print(str(n))

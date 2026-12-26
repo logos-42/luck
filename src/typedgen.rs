@@ -712,12 +712,75 @@ pub fn emit_rust_typed(program: &[Stmt]) -> Result<String, String> {
     }
     Ok(())
 }
+fn serve_sandbox_run(src: &str, out: &str) -> Result<(), String> {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let root = std::env::var("LUCK_SERVE_ROOT").unwrap_or_default();
+    if root.is_empty() { return Err("sandbox requires LUCK_SERVE_ROOT".to_string()); }
+    let rc = std::fs::canonicalize(&root).map_err(|_| "bad root".to_string())?;
+    let sc = std::fs::canonicalize(src).map_err(|_| "bad src".to_string())?;
+    if !sc.starts_with(&rc) { return Err("src outside root".to_string()); }
+    let op = std::path::Path::new(out);
+    if let Ok(md) = std::fs::symlink_metadata(op) { if md.file_type().is_symlink() { return Err("out is symlink".to_string()); } }
+    let parent = op.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+    let pc = std::fs::canonicalize(parent).map_err(|_| "bad out dir".to_string())?;
+    if !pc.starts_with(&rc) { return Err("out outside root".to_string()); }
+    let base = std::env::var("LUCK_SANDBOX_DIR").unwrap_or_else(|_| "/tmp/luck-sbx".to_string());
+    let _ = std::fs::create_dir_all(&base);
+    let _ = std::fs::set_permissions(&base, std::os::unix::fs::PermissionsExt::from_mode(0o711));
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let sbx = format!("{}/{}_{}", base, std::process::id(), n);
+    let _ = std::fs::remove_dir_all(&sbx);
+    std::fs::create_dir_all(&sbx).map_err(|_| "mkdir sandbox".to_string())?;
+    let _ = std::fs::set_permissions(&sbx, std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    let _ = std::os::unix::fs::chown(&sbx, Some(65534), Some(65534));
+    let in_path = format!("{sbx}/in.luck");
+    std::fs::copy(&sc, &in_path).map_err(|_| "copy src".to_string())?;
+    let _ = std::fs::set_permissions(&in_path, std::os::unix::fs::PermissionsExt::from_mode(0o644));
+    let out_in = format!("{sbx}/out.lasm");
+    let exe = std::env::current_exe().map_err(|_| "current_exe".to_string())?;
+    let wrapper = std::env::var("LUCK_SANDBOX_WRAPPER").unwrap_or_else(|_| "scripts/luck-sandbox-worker.py".to_string());
+    let py = std::env::var("LUCK_SANDBOX_PYTHON").unwrap_or_else(|_| "/usr/bin/python3".to_string());
+    let output = std::process::Command::new(&py)
+        .arg(&wrapper).arg(&exe).arg(&sbx)
+        .env("LUCK_SRC", &in_path)
+        .env("LUCK_OUT", &out_in)
+        .env("LUCK_CACHE", "0")
+        .env("LUCK_TYPED", "1")
+        .output();
+    let res = match output {
+        Ok(o) if o.status.success() => {
+            match std::fs::read(&out_in) {
+                Ok(bytes) => {
+                    if std::fs::write(op, &bytes).is_ok() { Ok(()) } else { Err("write out failed".to_string()) }
+                }
+                Err(_) => Err("sandbox produced no output".to_string()),
+            }
+        }
+        Ok(o) => {
+            let msg = String::from_utf8_lossy(&o.stderr);
+            let msg: String = msg.chars().rev().take(200).collect::<String>().chars().rev().collect();
+            Err(format!("sandbox failed: {}", msg.trim()))
+        }
+        Err(e) => Err(format!("sandbox spawn failed: {e}")),
+    };
+    let _ = std::fs::remove_dir_all(&sbx);
+    res
+}
 fn serve_line(line: &str, w: &mut dyn std::io::Write) -> bool {
     if line.len() > 65536 { let _ = writeln!(w, "ERR line too long"); let _ = w.flush(); return true; }
     let mut it = line.splitn(2, '\t');
     let src = it.next().unwrap_or("");
     let out = it.next().unwrap_or("");
     if let Err(e) = serve_check(src, out) { let _ = writeln!(w, "ERR {e}"); let _ = w.flush(); return true; }
+    if std::env::var("LUCK_SERVE_SANDBOX").unwrap_or_default() == "1" {
+        let r = serve_sandbox_run(src, out);
+        let ok = match r {
+            Ok(()) => writeln!(w, "OK").is_ok(),
+            Err(e) => writeln!(w, "ERR {e}").is_ok(),
+        };
+        let _ = w.flush();
+        return ok;
+    }
     std::env::set_var("LUCK_SRC", src);
     std::env::set_var("LUCK_OUT", out);
     let mut st = State::new();
