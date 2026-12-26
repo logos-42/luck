@@ -56,7 +56,7 @@ CLI around a deterministic VM and verifiable assembly backend.
   Luck-ASM backend, and resource limits. Strings and arrays are reference-counted
   (O(1) clone); string indexing is O(1) after a lazy char-offset table; the
   compiler lowers `x = x + ...` chains to in-place `ADD_GLOBAL`/`ADD_LOCAL`.
-  Self-compiling `luckc.luck` takes ~0.08 s on the stack VM (333,341 VM
+  Self-compiling `luckc.luck` takes ~0.08 s on the stack VM (290,917 VM
 instructions; fits the default 1,000,000-step budget)
 compiler. Both compilers use branch-style boolean codegen, superinstructions
 (`LOCAL_CMP_*`, `LOCAL_LEN_CMP_*`, `INDEX_LL/GG/LG/GL`, `EQ_STR`, ...),
