@@ -107,22 +107,22 @@ fn tokenize(s) {
   let n = len(s)
   let i = 0
   while i < n {
-    let oc = ord(s[i])
-    if oc == 32 or oc == 9 or oc == 10 or oc == 13 or oc == 59 {
+    let cl = char_class_at(s, i)
+    if cl == 0 {
       set i = scan_span(s, i, " \t\n\r;")
     }
-    else if oc == 35 {
+    else if cl == 5 {
       set i = scan_until(s, i, "\n")
     }
-    else if oc == 47 {
-      if i + 1 < n and ord(s[i + 1]) == 47 {
+    else if cl == 4 {
+      if i + 1 < n and char_class_at(s, i + 1) == 4 {
         set i = scan_until(s, i, "\n")
       } else {
         set toks = append(toks, "/")
         set i = i + 1
       }
     }
-    else if oc == 34 {
+    else if cl == 3 {
       # 字符串字面量（保留转义）
       let t = "\""
       let j = i + 1
@@ -145,12 +145,12 @@ fn tokenize(s) {
       set toks = append(toks, t)
       set i = j + 1
     }
-    else if oc >= 48 and oc <= 57 {
+    else if cl == 2 {
       let j = scan_span(s, i, "0123456789")
       set toks = append(toks, slice(s, i, j))
       set i = j
     }
-    else if oc >= 97 and oc <= 122 or oc >= 65 and oc <= 90 or oc == 95 {
+    else if cl == 1 {
       let j = scan_span(s, i, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
       set toks = append(toks, slice(s, i, j))
       set i = j
@@ -179,32 +179,21 @@ fn emit(line) {
 
 # ── 行文本工具与指令融合（holographic 局部视野融合的轻量实现）────────────
 fn is_ident(t) {
-  if len(t) == 0 {
-    return 0
-  }
-  let o = ord(t[0])
-  if o >= 97 and o <= 122 or o >= 65 and o <= 90 or o == 95 {
+  if char_class(t) == 1 {
     return 1
   }
   return 0
 }
 
 fn is_num_lit(t) {
-  if len(t) == 0 {
-    return 0
-  }
-  let o = ord(t[0])
-  if o >= 48 and o <= 57 {
+  if char_class(t) == 2 {
     return 1
   }
   return 0
 }
 
 fn is_str_lit(t) {
-  if len(t) == 0 {
-    return 0
-  }
-  if ord(t[0]) == 34 {
+  if char_class(t) == 3 {
     return 1
   }
   return 0
@@ -248,45 +237,6 @@ fn is_local(name) {
 
 # 尝试把简单比较（ident CMP num/ident/str，或 ident CMP len(ident)）直接发射成融合指令。
 # 成功返回 1（并推进 POS），否则返回 0 由通用 gen_expr 处理。
-fn try_fused_cmp() {
-  let p0 = POS
-  if p0 + 2 >= len(TOKS) {
-    return 0
-  }
-  let lhs = TOKS[p0]
-  let op = TOKS[p0 + 1]
-  if is_ident(lhs) == 0 or is_cmp_tok(op) == 0 {
-    return 0
-  }
-  if is_local(lhs) == 0 {
-    return 0
-  }
-  # ident CMP len ( ident )
-  if p0 + 5 < len(TOKS) and TOKS[p0 + 2] == "len" and TOKS[p0 + 3] == "(" and TOKS[p0 + 5] == ")" and is_ident(TOKS[p0 + 4]) == 1 and is_local(TOKS[p0 + 4]) == 1 {
-    let _e = emit("LOCAL_LEN_CMP_" + cmp_tok_suffix(op) + " " + lhs + " " + TOKS[p0 + 4])
-    set POS = p0 + 6
-    return 1
-  }
-  let rhs = TOKS[p0 + 2]
-  let suf = cmp_tok_suffix(op)
-  if is_num_lit(rhs) == 1 {
-    let _e1 = emit("LOCAL_" + suf + " " + lhs + " " + rhs)
-    set POS = p0 + 3
-    return 1
-  }
-  if is_ident(rhs) == 1 and is_local(rhs) == 1 {
-    let _e2 = emit("LOCAL_CMP_" + suf + " " + lhs + " " + rhs)
-    set POS = p0 + 3
-    return 1
-  }
-  if is_str_lit(rhs) == 1 and op == "==" {
-    let _e3 = emit("LOCAL_EQ_STR " + lhs + " " + rhs)
-    set POS = p0 + 3
-    return 1
-  }
-  return 0
-}
-
 fn join_lines(lines) {
   let out = ""
   let i = 0
@@ -367,66 +317,75 @@ fn gen_array_literal() {
 
 fn gen_primary() {
   let t = TOKS[POS]
-  if t == "(" {
-    set POS = POS + 1
-    let _c8 = gen_expr(1)
-    let _c9 = expect(")")
-  }
-  else if t == "-" {
-    set POS = POS + 1
-    let _c10 = gen_postfix()
-    let _c11 = emit("NEG")
-  }
-  else if t == "[" {
-    let _c12 = gen_array_literal()
-  }
-  else if t[0] == "\"" {
-    set POS = POS + 1
-    let _c13 = emit("PUSH_STRING " + t)
-  }
-  else if is_digit(t[0]) == 1 {
+  let cl = char_class(t)
+  if cl == 2 {
     set POS = POS + 1
     let _c14 = emit("PUSH " + t)
   }
-  else {
+  else if cl == 3 {
     set POS = POS + 1
-    let nx = ""
-    if POS < len(TOKS) {
-      set nx = TOKS[POS]
+    let _c13 = emit("PUSH_STRING " + t)
+  }
+  else {
+    let special = 0
+    if cl == 6 {
+      if t == "(" {
+        set POS = POS + 1
+        let _c8 = gen_expr(1)
+        let _c9 = expect(")")
+        set special = 1
+      }
+      else if t == "-" {
+        set POS = POS + 1
+        let _c10 = gen_postfix()
+        let _c11 = emit("NEG")
+        set special = 1
+      }
+      else if t == "[" {
+        let _c12 = gen_array_literal()
+        set special = 1
+      }
     }
-    if nx == "[" and POS + 2 < len(TOKS) and TOKS[POS + 2] == "]" and is_ident(TOKS[POS + 1]) == 1 {
-      let ix = TOKS[POS + 1]
-      let iop = "INDEX_GG"
-      if is_local(t) == 1 and is_local(ix) == 1 {
-        set iop = "INDEX_LL"
-      }
-      else if is_local(t) == 1 {
-        set iop = "INDEX_LG"
-      }
-      else if is_local(ix) == 1 {
-        set iop = "INDEX_GL"
-      }
-      set POS = POS + 3
-      let _ixf = emit(iop + " " + t + " " + ix)
-    }
-    else if nx == "(" {
+    if special == 0 {
       set POS = POS + 1
-      let argc = 0
-      while POS < len(TOKS) and TOKS[POS] != ")" {
-        let _c15 = gen_expr(1)
-        set argc = argc + 1
-        if POS < len(TOKS) and TOKS[POS] == "," {
-          set POS = POS + 1
+      let nx = ""
+      if POS < len(TOKS) {
+        set nx = TOKS[POS]
+      }
+      if nx == "[" and POS + 2 < len(TOKS) and TOKS[POS + 2] == "]" and is_ident(TOKS[POS + 1]) == 1 {
+        let ix = TOKS[POS + 1]
+        let iop = "INDEX_GG"
+        if is_local(t) == 1 and is_local(ix) == 1 {
+          set iop = "INDEX_LL"
         }
+        else if is_local(t) == 1 {
+          set iop = "INDEX_LG"
+        }
+        else if is_local(ix) == 1 {
+          set iop = "INDEX_GL"
+        }
+        set POS = POS + 3
+        let _ixf = emit(iop + " " + t + " " + ix)
       }
-      let _c16 = expect(")")
-      if in_list(FUNCS, t) == 1 {
-        let _c17 = emit("CALL " + t + " " + str(argc))
+      else if nx == "(" {
+        set POS = POS + 1
+        let argc = 0
+        while POS < len(TOKS) and TOKS[POS] != ")" {
+          let _c15 = gen_expr(1)
+          set argc = argc + 1
+          if POS < len(TOKS) and TOKS[POS] == "," {
+            set POS = POS + 1
+          }
+        }
+        let _c16 = expect(")")
+        if in_list(FUNCS, t) == 1 {
+          let _c17 = emit("CALL " + t + " " + str(argc))
+        } else {
+          let _c18 = emit("BUILTIN " + t + " " + str(argc))
+        }
       } else {
-        let _c18 = emit("BUILTIN " + t + " " + str(argc))
+        let _c19 = load_var(t)
       }
-    } else {
-      let _c19 = load_var(t)
     }
   }
 }
@@ -600,9 +559,52 @@ fn ct_not(true_t) {
   }
 }
 
+# 与 try_fused_cmp 同形，但直接发射 "比较+条件跳转" 超级指令（LOCAL_JF/JT_OP 等）。
+fn try_fused_cmp_jump(target, jt) {
+  let p0 = POS
+  if p0 + 2 >= len(TOKS) {
+    return 0
+  }
+  let lhs = TOKS[p0]
+  let op = TOKS[p0 + 1]
+  if is_ident(lhs) == 0 or is_cmp_tok(op) == 0 {
+    return 0
+  }
+  if is_local(lhs) == 0 {
+    return 0
+  }
+  let suf = cmp_tok_suffix(op)
+  let fl = "JF"
+  if jt == 1 {
+    set fl = "JT"
+  }
+  if p0 + 5 < len(TOKS) and TOKS[p0 + 2] == "len" and TOKS[p0 + 3] == "(" and TOKS[p0 + 5] == ")" and is_ident(TOKS[p0 + 4]) == 1 and is_local(TOKS[p0 + 4]) == 1 {
+    let _jl = emit("LOCAL_LEN_CMP_" + fl + "_" + suf + " " + lhs + " " + TOKS[p0 + 4] + " " + target)
+    set POS = p0 + 6
+    return 1
+  }
+  let rhs = TOKS[p0 + 2]
+  if is_num_lit(rhs) == 1 {
+    let _j1 = emit("LOCAL_" + fl + "_" + suf + " " + lhs + " " + rhs + " " + target)
+    set POS = p0 + 3
+    return 1
+  }
+  if is_ident(rhs) == 1 and is_local(rhs) == 1 {
+    let _j2 = emit("LOCAL_CMP_" + fl + "_" + suf + " " + lhs + " " + rhs + " " + target)
+    set POS = p0 + 3
+    return 1
+  }
+  if is_str_lit(rhs) == 1 and op == "==" {
+    let _j3 = emit("LOCAL_EQ_STR_" + fl + " " + lhs + " " + rhs + " " + target)
+    set POS = p0 + 3
+    return 1
+  }
+  return 0
+}
+
 fn cf_atom(false_t) {
-  let fused = try_fused_cmp()
-  if fused == 0 {
+  let jf = try_fused_cmp_jump(false_t, 0)
+  if jf == 0 {
     let _e = gen_expr(1)
     if POS < len(TOKS) and cmp_kind(TOKS[POS]) == 1 {
       let op = TOKS[POS]
@@ -610,13 +612,13 @@ fn cf_atom(false_t) {
       let _e2 = gen_expr(1)
       let _o = emit(op_instr(op))
     }
+    let _j = emit("JZ " + false_t)
   }
-  let _j = emit("JZ " + false_t)
 }
 
 fn ct_atom(true_t) {
-  let fused = try_fused_cmp()
-  if fused == 0 {
+  let jf = try_fused_cmp_jump(true_t, 1)
+  if jf == 0 {
     let _e = gen_expr(1)
     if POS < len(TOKS) and cmp_kind(TOKS[POS]) == 1 {
       let op = TOKS[POS]
@@ -624,8 +626,8 @@ fn ct_atom(true_t) {
       let _e2 = gen_expr(1)
       let _o = emit(op_instr(op))
     }
+    let _j = emit("JNZ " + true_t)
   }
-  let _j = emit("JNZ " + true_t)
 }
 
 fn gen_if() {
@@ -676,10 +678,11 @@ fn skip_fn() {
   set POS = POS + 1
   let depth = 1
   while depth > 0 and POS < len(TOKS) {
-    if TOKS[POS] == "{" {
+    let tk = TOKS[POS]
+    if tk == "{" {
       set depth = depth + 1
     }
-    else if TOKS[POS] == "}" {
+    else if tk == "}" {
       set depth = depth - 1
     }
     set POS = POS + 1
@@ -821,10 +824,11 @@ fn scan_fn() {
   let start = POS - 1
   let depth = 1
   while depth > 0 and POS < len(TOKS) {
-    if TOKS[POS] == "{" {
+    let tk = TOKS[POS]
+    if tk == "{" {
       set depth = depth + 1
     }
-    else if TOKS[POS] == "}" {
+    else if tk == "}" {
       set depth = depth - 1
     }
     set POS = POS + 1

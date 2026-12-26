@@ -371,7 +371,7 @@ impl Gen {
                     }
                     "len" | "append" | "str" | "slice" | "index_of" | "ord" | "chr"
                     | "scan_span" | "scan_until" | "env" | "read_file" | "write_file"
-                    | "file_exists" | "to_string" => {
+                    | "file_exists" | "to_string" | "char_class" | "char_class_at" => {
                         Ok(format!("bi_{}({})", name, parts.join(", ")))
                     }
                     other => Err(format!("native backend: builtin {other:?} unsupported at line {l}")),
@@ -891,6 +891,51 @@ fn bi_index_of(hay: V, needle: V) -> V {
         _ => panic!("index_of requires an array or string"),
     }
 }
+fn cc_of(c: char) -> i128 {
+    let o = c as u32;
+    if o == 32 || o == 9 || o == 10 || o == 13 || o == 59 {
+        0
+    } else if (97..=122).contains(&o) || (65..=90).contains(&o) || o == 95 {
+        1
+    } else if (48..=57).contains(&o) {
+        2
+    } else if o == 34 {
+        3
+    } else if o == 47 {
+        4
+    } else if o == 35 {
+        5
+    } else {
+        6
+    }
+}
+
+fn bi_char_class(v: V) -> V {
+    match v {
+        V::S(s) => {
+            let cls = s.text.chars().next().map(cc_of).unwrap_or(0);
+            V::I(cls)
+        }
+        other => panic!("char_class requires a string, got {}", type_of(&other)),
+    }
+}
+
+fn bi_char_class_at(t: V, i: V) -> V {
+    let idx = i.as_i() as usize;
+    match t {
+        V::S(s) => {
+            if s.ascii {
+                let cls = s.text.as_bytes().get(idx).map(|b| cc_of(*b as char)).unwrap_or(0);
+                V::I(cls)
+            } else {
+                let cls = s.char_at(idx).map(cc_of).unwrap_or(0);
+                V::I(cls)
+            }
+        }
+        other => panic!("char_class_at requires a string, got {}", type_of(&other)),
+    }
+}
+
 fn ord_index(t: &V, i: &V) -> V {
     let idx = i.as_i() as usize;
     match t {

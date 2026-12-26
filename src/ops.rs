@@ -437,6 +437,28 @@ fn scan_run(text: &crate::value::StrData, start: usize, charset: &str, want_in: 
     }
 }
 
+/// 词法字符分类（供 char_class / char_class_at 使用）：
+/// 0=空白/分隔(空格\t\n\r;) 1=标识符首字符(字母/_/数字续接另判) 2=数字 3=引号
+/// 4=斜杠 5=井号 6=其他
+pub(crate) fn char_class_of(c: char) -> i128 {
+    let o = c as u32;
+    if o == 32 || o == 9 || o == 10 || o == 13 || o == 59 {
+        0
+    } else if (97..=122).contains(&o) || (65..=90).contains(&o) || o == 95 {
+        1
+    } else if (48..=57).contains(&o) {
+        2
+    } else if o == 34 {
+        3
+    } else if o == 47 {
+        4
+    } else if o == 35 {
+        5
+    } else {
+        6
+    }
+}
+
 pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
     if crate::phase::is_builtin(name) {
         return crate::phase::call(name, args);
@@ -524,6 +546,40 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
         }
         // 词法扫描原语：把"按字符集推进"的循环下沉到原生实现，
         // 供自举编译器 tokenizer 使用（O(run) 原生，替代 VM 里每字符数十条指令）。
+        "char_class" => {
+            expect_args(&args, 1, name)?;
+            let cls = match &args[0] {
+                Value::String(s) => s
+                    .as_str()
+                    .chars()
+                    .next()
+                    .map(char_class_of)
+                    .unwrap_or(0),
+                other => return Err(format!("char_class requires a string, got {}", other.type_name())),
+            };
+            Ok(Value::Number(Fraction::from_i128(cls)))
+        }
+        "char_class_at" => {
+            expect_args(&args, 2, name)?;
+            let text = match &args[0] {
+                Value::String(s) => s.clone(),
+                other => {
+                    return Err(format!(
+                        "char_class_at requires a string, got {}",
+                        other.type_name()
+                    ))
+                }
+            };
+            let idx = into_num(args[1].clone(), "char_class_at index")?
+                .to_nonneg_integer(usize::MAX)?;
+            let ch = if text.is_ascii() {
+                text.as_str().as_bytes().get(idx).map(|b| *b as char)
+            } else {
+                text.nth_char(idx)
+            };
+            let cls = ch.map(char_class_of).unwrap_or(0);
+            Ok(Value::Number(Fraction::from_i128(cls)))
+        }
         "index_of" => {
             expect_args(&args, 2, name)?;
             match &args[0] {

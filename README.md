@@ -26,8 +26,8 @@ CLI around a deterministic VM and verifiable assembly backend.
   Luck-ASM backend, and resource limits. Strings and arrays are reference-counted
   (O(1) clone); string indexing is O(1) after a lazy char-offset table; the
   compiler lowers `x = x + ...` chains to in-place `ADD_GLOBAL`/`ADD_LOCAL`.
-  Self-compiling `luckc.luck` takes ~0.08 s on the stack VM (843,735 VM
-instructions; fits the default 1,000,000-step budget) vs ~4 ms for the Rust
+  Self-compiling `luckc.luck` takes ~0.08 s on the stack VM (565,805 VM
+instructions; fits the default 1,000,000-step budget)
 compiler. Both compilers use branch-style boolean codegen, superinstructions
 (`LOCAL_CMP_*`, `LOCAL_LEN_CMP_*`, `INDEX_LL/GG/LG/GL`, `EQ_STR`, ...),
 in-place string/array accumulation (`ADD_*`, `APPEND_*`, copy-on-write safe),
@@ -40,7 +40,7 @@ windows ending in a terminator). Diagnostics: `LUCK_PROFILE=1`,
 Native backend (AOT): `lk compile prog.luck --target rust -o prog.rs` emits Rust
 source for the integer/string/array/control-flow subset (covers `luckc.luck`),
 then `rustc -O prog.rs -o prog` builds a native binary. The native `luckc`
-compiles `luckc.luck` in ~6 ms wall time with byte-identical output to the
+compiles `luckc.luck` in ~7-9 ms wall time with byte-identical output to the
 `lk`-driven self-compile.
 - **Engineering**: pure safe Rust, no `unsafe` (`#![forbid(unsafe_code)]`), no
   third-party crates; build artifacts are textual assembly.

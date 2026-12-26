@@ -20,7 +20,7 @@ Luck 用于数学建模、形式验证与语言实验，**不是**通用工程�
   `phase_majorana`、`phase_conj`、`phase_diff`、`flavor_osc`）与 P-NP 有限结构。
 - **运行时**：静态分析、常量折叠优化、可验证 Luck-ASM 后端、资源限制。字符串与数组
   引用计数共享（克隆 O(1)）；字符串下标首次访问后 O(1)；编译器把 `x = x + ...`
-  链下降为就地 `ADD_GLOBAL`/`ADD_LOCAL`。在栈式 VM 上自编译 `luckc.luck` 约 0.08 秒（843,735 条 VM 指令，落在默认
+  链下降为就地 `ADD_GLOBAL`/`ADD_LOCAL`。在栈式 VM 上自编译 `luckc.luck` 约 0.08 秒（565,805 条 VM 指令，落在默认
   100 万步预算内），Rust 编译器约 4 毫秒。两个编译器都使用分支式布尔代码生成、
   超级指令（`LOCAL_CMP_*`、`LOCAL_LEN_CMP_*`、`INDEX_LL/GG/LG/GL`、`EQ_STR` 等）、
   就地字符串/数组累加（`ADD_*`、`APPEND_*`，写时复制安全），VM 运行时跳过
@@ -31,7 +31,7 @@ Luck 用于数学建模、形式验证与语言实验，**不是**通用工程�
   `LUCK_HOLO=1`（各尺度层合并统计与相位 Z3 分桶）。
   原生后端（AOT）：`lk compile prog.luck --target rust -o prog.rs` 对整数/字符串/
   数组/控制流子集（覆盖 `luckc.luck`）生成 Rust 源码，`rustc -O prog.rs -o prog`
-  编译成原生二进制；原生 `luckc` 编译 `luckc.luck` 约 6 ms 墙钟，产物与
+  编译成原生二进制；原生 `luckc` 编译 `luckc.luck` 约 7–9 ms 墙钟，产物与
   `lk` 驱动自编译字节一致。
 - **工程**：纯安全 Rust，无 `unsafe`（`#![forbid(unsafe_code)]`）、无第三方依赖；
   构建产物为文本汇编。
