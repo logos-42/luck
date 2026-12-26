@@ -94,23 +94,11 @@ fn join_tokens(from, to) {
 
 # ── 词法分析 ────────────────────────────────────────────────────────────────
 fn tokenize(s) {
-  # 边界表式词法投影：一次 next_token 调用给出 [next_index, token_text, kind]；
-  # token 类别一次算好写入 KINDS（与 TOKS 平行），parser 只做整数查表。
-  let toks = []
-  let kinds = []
-  let n = len(s)
-  let i = 0
-  while i < n {
-    let r = next_token(s, i)
-    set i = r[0]
-    let tk = r[1]
-    if len(tk) > 0 {
-      set toks = append(toks, tk)
-      set kinds = append(kinds, r[2])
-    }
-  }
-  set KINDS = kinds
-  return toks
+  # 一次原生边界管线：返回 [toks, kinds, brace_end] 三张表（词法决策+类别+括号配对）。
+  let r = tokenize_all(s)
+  set KINDS = r[1]
+  set BRACE_END = r[2]
+  return r[0]
 }
 
 # ── 行文本工具与指令融合（holographic 局部视野融合的轻量实现）────────────
@@ -797,8 +785,16 @@ fn gen_functions() {
 
 # ── 编译入口 ────────────────────────────────────────────────────────────────
 fn compile(src) {
+  # 内容寻址缓存（LUCK_CACHE=1 时启用）：源串哈希作为边界键，命中直接返回缓存 asm。
+  let cache_on = env("LUCK_CACHE")
+  let cpath = ""
+  if cache_on == "1" {
+    set cpath = "lucky/hull_v1_" + hash_str(src) + ".lasm"
+    if file_exists(cpath) == 1 {
+      return read_file(cpath)
+    }
+  }
   set TOKS = tokenize(src)
-  set BRACE_END = brace_pairs(TOKS)
   set POS = 0
   set LABELS = 0
   set OUTLINES = []
@@ -815,7 +811,11 @@ fn compile(src) {
   let _c92 = gen_program()
   set OUTLINES = append(OUTLINES, "HALT")
   let _c94 = gen_functions()
-  return join_lines(OUTLINES)
+  let res = join_lines(OUTLINES)
+  if cache_on == "1" {
+    let _cw = write_file(cpath, res)
+  }
+  return res
 }
 
 # ── 驱动：读源文件 → 编译 → 写 Luck-ASM 产物 ───────────────────────────────

@@ -371,7 +371,7 @@ impl Gen {
                     }
                     "len" | "append" | "str" | "slice" | "index_of" | "ord" | "chr"
                     | "scan_span" | "scan_until" | "env" | "read_file" | "write_file"
-                    | "file_exists" | "to_string" | "char_class" | "char_class_at" | "next_token" | "brace_pairs" | "join_str" | "in_list" => {
+                    | "file_exists" | "to_string" | "char_class" | "char_class_at" | "next_token" | "brace_pairs" | "join_str" | "in_list" | "tokenize_all" | "hash_str" => {
                         Ok(format!("bi_{}({})", name, parts.join(", ")))
                     }
                     other => Err(format!("native backend: builtin {other:?} unsupported at line {l}")),
@@ -727,20 +727,26 @@ fn disp(v: &V) -> String {
 }
 
 fn add_v(a: V, b: V) -> V {
-    match (&a, &b) {
+    match (a, b) {
         (V::I(x), V::I(y)) => V::I(x + y),
-        (V::S(x), V::S(y)) => {
+        (V::S(mut x), V::S(y)) => {
+            if Rc::strong_count(&x) == 1 {
+                if let Some(sd) = Rc::get_mut(&mut x) {
+                    sd.text.push_str(&y.text);
+                    return V::S(x);
+                }
+            }
             let mut t = String::with_capacity(x.text.len() + y.text.len());
             t.push_str(&x.text);
             t.push_str(&y.text);
             V::s(t)
         }
         (V::A(x), V::A(y)) => {
-            let mut v = (**x).clone();
+            let mut v = (*x).clone();
             v.extend(y.iter().cloned());
             V::arr(v)
         }
-        _ => panic!("cannot add {} and {}", type_of(&a), type_of(&b)),
+        (a, b) => panic!("cannot add {} and {}", type_of(&a), type_of(&b)),
     }
 }
 
@@ -1155,6 +1161,170 @@ fn bi_join_str(items: V, sep: V) -> V {
         }
     }
     V::s(out)
+}
+
+fn tokenize_all_sd(sv: &Sd) -> V {
+    let n = sv.clen();
+    let mut toks: Vec<V> = Vec::new();
+    let mut kinds: Vec<V> = Vec::new();
+    let mut ends: Vec<i128> = Vec::new();
+    let mut stack: Vec<usize> = Vec::new();
+    let mut i = 0usize;
+    while i < n {
+        loop {
+            if i >= n {
+                break;
+            }
+            let cl = sv.char_at(i).map(cc_of).unwrap_or(0);
+            if cl == 0 {
+                i = sv.scan_str(i, " \t\n\r;", true);
+            } else if cl == 5 {
+                i = sv.scan_str(i, "\n", false);
+            } else if cl == 4 {
+                if i + 1 < n && sv.char_at(i + 1).map(cc_of) == Some(4) {
+                    i = sv.scan_str(i, "\n", false);
+                } else {
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+        if i >= n {
+            break;
+        }
+        let cl = sv.char_at(i).map(cc_of).unwrap_or(6);
+        let next: usize;
+        let tok: String;
+        let kd: i128;
+        if cl == 1 {
+            let j = sv.scan_str(
+                i,
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_",
+                true,
+            );
+            next = j;
+            tok = sv.slice_chars(i, j);
+            kd = 0;
+        } else if cl == 2 {
+            let j = sv.scan_str(i, "0123456789", true);
+            next = j;
+            tok = sv.slice_chars(i, j);
+            kd = 1;
+        } else if cl == 3 {
+            let mut t = String::from("\"");
+            let mut j = i + 1;
+            while j < n {
+                let k = sv.scan_str(j, "\"\\", false);
+                t.push_str(&sv.slice_chars(j, k));
+                if k >= n {
+                    j = k;
+                    break;
+                }
+                if sv.char_at(k) == Some('\\') && k + 1 < n {
+                    t.push_str(&sv.slice_chars(k, k + 2));
+                    j = k + 2;
+                } else {
+                    j = k;
+                    break;
+                }
+            }
+            t.push('"');
+            next = j + 1;
+            tok = t;
+            kd = 2;
+        } else {
+            let c1 = sv.char_at(i).map(|c| c.to_string()).unwrap_or_default();
+            let mut done = false;
+            let mut nx = i + 1;
+            let mut tk = c1.clone();
+            let mut k = 22i128;
+            if i + 1 < n {
+                let c2 = sv.char_at(i + 1).map(|c| c.to_string()).unwrap_or_default();
+                let two = format!("{c1}{c2}");
+                let two_kind = match two.as_str() {
+                    "==" => Some(3),
+                    "!=" => Some(4),
+                    "<=" => Some(6),
+                    ">=" => Some(8),
+                    _ => None,
+                };
+                if let Some(kv) = two_kind {
+                    nx = i + 2;
+                    tk = two;
+                    k = kv;
+                    done = true;
+                }
+            }
+            if !done {
+                k = match c1.as_str() {
+                    "<" => 5,
+                    ">" => 7,
+                    "+" => 9,
+                    "-" => 10,
+                    "*" => 11,
+                    "/" => 12,
+                    "%" => 13,
+                    "(" => 14,
+                    ")" => 15,
+                    "[" => 16,
+                    "]" => 17,
+                    "{" => 18,
+                    "}" => 19,
+                    "," => 20,
+                    "." => 21,
+                    "=" => 22,
+                    _ => 23,
+                };
+            }
+            next = nx;
+            tok = tk;
+            kd = k;
+        }
+        let idx = toks.len();
+        if tok == "{" {
+            stack.push(idx);
+        } else if tok == "}" {
+            if let Some(open) = stack.pop() {
+                ends[open] = idx as i128;
+            }
+        }
+        ends.push(-1);
+        toks.push(V::s(tok));
+        kinds.push(V::I(kd));
+        i = next;
+    }
+    V::arr(vec![
+        V::arr(toks),
+        V::arr(kinds),
+        V::arr(ends.into_iter().map(V::I).collect()),
+    ])
+}
+
+fn bi_hash_str(sv: V) -> V {
+    match &sv {
+        V::S(s) => {
+            let mut h: u64 = 0xcbf29ce484222325;
+            for b in s.text.as_bytes() {
+                h ^= *b as u64;
+                h = h.wrapping_mul(0x100000001b3);
+            }
+            let mut h2: u64 = 0x84222325cbf29ce4;
+            for b in s.text.as_bytes().iter().rev() {
+                h2 ^= *b as u64;
+                h2 = h2.wrapping_mul(0x100000001b3);
+            }
+            V::s(format!("{h:016x}{h2:016x}"))
+        }
+        other => panic!("hash_str requires a string, got {}", type_of(other)),
+    }
+}
+
+fn bi_tokenize_all(sv: V) -> V {
+    match &sv {
+        V::S(s) => tokenize_all_sd(s),
+        other => panic!("tokenize_all requires a string, got {}", type_of(other)),
+    }
 }
 
 fn bi_brace_pairs(toks: V) -> V {

@@ -569,6 +569,211 @@ fn lex_next_token(text: &crate::value::StrData, start: usize) -> (usize, String,
     (i + 1, c1, kd)
 }
 
+fn lex_piece_tokens(piece: &str) -> Option<Vec<(String, i128)>> {
+    let sd = crate::value::StrData::new(piece.to_string());
+    let n = sd.char_len_fast();
+    // 安全检查：块内不得有跨行未闭合字符串（否则回退到整源顺序词法）
+    let mut i = 0usize;
+    while i < n {
+        let cl = str_class_at(&sd, i);
+        if cl == 0 {
+            i = scan_run(&sd, i, " \t\n\r;", true);
+        } else if cl == 5 {
+            i = scan_run(&sd, i, "\n", false);
+        } else if cl == 4 {
+            if i + 1 < n && str_class_at(&sd, i + 1) == 4 {
+                i = scan_run(&sd, i, "\n", false);
+            } else {
+                i += 1;
+            }
+        } else if cl == 3 {
+            let mut j = i + 1;
+            let mut closed = false;
+            while j < n {
+                let k = scan_run(&sd, j, "\"\\", false);
+                if k >= n {
+                    j = k;
+                    break;
+                }
+                if str_char_at(&sd, k) == Some('\\') && k + 1 < n {
+                    j = k + 2;
+                } else {
+                    closed = true;
+                    j = k;
+                    break;
+                }
+            }
+            if !closed {
+                return None;
+            }
+            i = j + 1;
+        } else if cl == 1 {
+            i = scan_run(
+                &sd,
+                i,
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_",
+                true,
+            );
+        } else if cl == 2 {
+            i = scan_run(&sd, i, "0123456789", true);
+        } else {
+            i += 1;
+        }
+    }
+    let mut out: Vec<(String, i128)> = Vec::new();
+    let mut j = 0usize;
+    while j < n {
+        let (next, tok, kd) = lex_next_token(&sd, j);
+        if next <= j {
+            break;
+        }
+        j = next;
+        if !tok.is_empty() {
+            out.push((tok, kd));
+        }
+    }
+    Some(out)
+}
+
+fn build_tokenize_values(tok_texts: &[String], kinds_i: &[i128]) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
+    let toks: Vec<Value> = tok_texts.iter().map(|t| Value::string(t.clone())).collect();
+    let kinds: Vec<Value> = kinds_i
+        .iter()
+        .map(|k| Value::Number(Fraction::from_i128(*k)))
+        .collect();
+    let mut ends: Vec<i128> = vec![-1; tok_texts.len()];
+    let mut stack: Vec<usize> = Vec::new();
+    for (idx, t) in tok_texts.iter().enumerate() {
+        if t == "{" {
+            stack.push(idx);
+        } else if t == "}" {
+            if let Some(open) = stack.pop() {
+                ends[open] = idx as i128;
+            }
+        }
+    }
+    let braces: Vec<Value> = ends
+        .into_iter()
+        .map(|x| Value::Number(Fraction::from_i128(x)))
+        .collect();
+    (toks, kinds, braces)
+}
+
+fn split_newline_ranges(s: &str, threads: usize) -> Vec<(usize, usize)> {
+    let bytes = s.as_bytes();
+    let mut cuts: Vec<usize> = vec![0];
+    for (i, b) in bytes.iter().enumerate() {
+        if *b == b'\n' {
+            cuts.push(i + 1);
+        }
+    }
+    if *cuts.last().unwrap() != s.len() {
+        cuts.push(s.len());
+    }
+    let total = s.len();
+    let mut bounds: Vec<(usize, usize)> = Vec::new();
+    let mut start = 0usize;
+    let mut idx = 0usize;
+    for part in 1..threads {
+        let target = total * part / threads;
+        while idx < cuts.len() && cuts[idx] < target {
+            idx += 1;
+        }
+        let cut = if idx < cuts.len() { cuts[idx] } else { total };
+        if cut > start && cut < total {
+            bounds.push((start, cut));
+            start = cut;
+        }
+    }
+    if start < total {
+        bounds.push((start, total));
+    }
+    bounds
+}
+
+fn tokenize_all_values_parallel(
+    text: &crate::value::StrData,
+    threads: usize,
+) -> Option<(Vec<Value>, Vec<Value>, Vec<Value>)> {
+    let s = text.as_str();
+    let bounds = split_newline_ranges(s, threads);
+    if bounds.len() < 2 {
+        return None;
+    }
+    let pieces: Vec<String> = bounds.iter().map(|&(a, b)| s[a..b].to_string()).collect();
+    let mut results: Vec<Option<Vec<(String, i128)>>> = Vec::with_capacity(pieces.len());
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for piece in pieces {
+            handles.push(scope.spawn(move || lex_piece_tokens(&piece)));
+        }
+        for h in handles {
+            results.push(h.join().ok().flatten());
+        }
+    });
+    if results.iter().any(|r| r.is_none()) {
+        return None;
+    }
+    let mut tok_texts: Vec<String> = Vec::new();
+    let mut kinds_i: Vec<i128> = Vec::new();
+    for part in results.into_iter().flatten() {
+        for (t, k) in part {
+            tok_texts.push(t);
+            kinds_i.push(k);
+        }
+    }
+    Some(build_tokenize_values(&tok_texts, &kinds_i))
+}
+
+fn tokenize_all_values(text: &crate::value::StrData) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
+    if text.as_str().len() >= 4096 {
+        let threads = std::thread::available_parallelism()
+            .map(|x| x.get())
+            .unwrap_or(1)
+            .min(4);
+        if threads >= 2 {
+            if let Some(res) = tokenize_all_values_parallel(text, threads) {
+                return res;
+            }
+        }
+    }
+    tokenize_all_values_seq(text)
+}
+
+fn tokenize_all_values_seq(text: &crate::value::StrData) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
+    let n = text.char_len_fast();
+    let mut toks: Vec<Value> = Vec::new();
+    let mut kinds: Vec<Value> = Vec::new();
+    let mut ends: Vec<i128> = Vec::new();
+    let mut stack: Vec<usize> = Vec::new();
+    let mut i = 0usize;
+    while i < n {
+        let (next, tok, kd) = lex_next_token(text, i);
+        if next <= i {
+            break;
+        }
+        i = next;
+        if !tok.is_empty() {
+            let idx = toks.len();
+            if tok == "{" {
+                stack.push(idx);
+            } else if tok == "}" {
+                if let Some(open) = stack.pop() {
+                    ends[open] = idx as i128;
+                }
+            }
+            ends.push(-1);
+            toks.push(Value::string(tok));
+            kinds.push(Value::Number(Fraction::from_i128(kd)));
+        }
+    }
+    let braces: Vec<Value> = ends
+        .into_iter()
+        .map(|x| Value::Number(Fraction::from_i128(x)))
+        .collect();
+    (toks, kinds, braces)
+}
+
 pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
     if crate::phase::is_builtin(name) {
         return crate::phase::call(name, args);
@@ -772,6 +977,48 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
             let needle = &args[1];
             let found = items.iter().any(|v| v == needle);
             Ok(Value::Number(Fraction::from_i128(if found { 1 } else { 0 })))
+        }
+        "hash_str" => {
+            expect_args(&args, 1, name)?;
+            let text = match &args[0] {
+                Value::String(t) => t.as_str().to_string(),
+                other => {
+                    return Err(format!(
+                        "hash_str requires a string, got {}",
+                        other.type_name()
+                    ))
+                }
+            };
+            // FNV-1a 64-bit 扩展成 16 位十六进制（内容寻址缓存键，不依赖第三方 crate）
+            let mut h: u64 = 0xcbf29ce484222325;
+            for b in text.as_bytes() {
+                h ^= *b as u64;
+                h = h.wrapping_mul(0x100000001b3);
+            }
+            let mut h2: u64 = 0x84222325cbf29ce4;
+            for b in text.as_bytes().iter().rev() {
+                h2 ^= *b as u64;
+                h2 = h2.wrapping_mul(0x100000001b3);
+            }
+            Ok(Value::string(format!("{h:016x}{h2:016x}")))
+        }
+        "tokenize_all" => {
+            expect_args(&args, 1, name)?;
+            let text = match &args[0] {
+                Value::String(t) => t.clone(),
+                other => {
+                    return Err(format!(
+                        "tokenize_all requires a string, got {}",
+                        other.type_name()
+                    ))
+                }
+            };
+            let (toks, kinds, braces) = tokenize_all_values(&text);
+            Ok(Value::array(vec![
+                Value::array(toks),
+                Value::array(kinds),
+                Value::array(braces),
+            ]))
         }
         "join_str" => {
             expect_args(&args, 2, name)?;

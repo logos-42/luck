@@ -684,7 +684,7 @@ pub fn builtin_arity(name: &str) -> Option<usize> {
         | "norm_sq" | "cis_turns" | "spinor_u" | "gordon_xx"
         |        "len" | "type" | "str" | "to_string" | "keys" | "sum" | "mean"
         | "read_file" | "file_exists" | "env" | "chr"
-        | "ord" | "char_class" | "brace_pairs"
+        | "ord" | "char_class" | "brace_pairs" | "tokenize_all" | "hash_str"
         | "is_number" | "is_string" | "is_array" | "is_struct" | "is_tensor"
         | "is_phase" | "is_section" | "is_finite" | "is_nan" | "all_finite"
         | "phase_direction" | "phase_turns" | "phase_amplitude"
