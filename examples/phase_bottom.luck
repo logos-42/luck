@@ -1,0 +1,61 @@
+# phase_bottom.luck — 相位底层：流动空间的最底层是相位振动（中微子相位）
+#
+# 相位以圈数计（turns = θ / 2π）。下面每一项都从相位本身的数学直接推导：
+# 规范相位、绕数、U(1) 中的阶、Z_q 量子化、Majorana 自共轭、电荷共轭、
+# 相对相位，以及两味中微子振荡概率。
+
+# 规范相位 t mod 1 ∈ [0, 1)
+assert phase_canon(7/4) == 3/4
+assert phase_canon(-1/4) == 3/4
+assert phase_canon(1) == 0
+
+# 绕数（相位走过的整圈数）
+assert phase_winding(7/4) == 1
+assert phase_winding(-1/4) == -1
+assert phase_winding(3/4) == 0
+
+# U(1) 中的精确阶 = 最简有理分母：n*t ∈ Z 的最小 n
+assert phase_order(3/4) == 4
+assert phase_order(2/3) == 3
+assert phase_order(4) == 1
+assert phase_order(-1/6) == 6
+# 非有理（浮点）相位没有有限阶 → 0
+assert phase_order(sqrt(2)) == 0
+
+# Z_q 量子化：q·t ∈ Z（接 P-NP 的 ZMod q / cycle_phase）
+assert phase_quantized(3/4, 4) == 1
+assert phase_quantized(3/4, 2) == 0
+assert phase_quantized(1/3, 3) == 1
+
+# Majorana 自共轭相位：2t ∈ Z（phase = ±1，与 closure 同判据）
+assert phase_majorana(0) == 1
+assert phase_majorana(1/2) == 1
+assert phase_majorana(1) == 1
+assert phase_majorana(1/4) == 0
+assert closure(1/2) == -1            # 半圈：费米型（Majorana 符号 -1）
+
+# 电荷共轭与相对相位
+assert phase_conj(1/4) == 3/4
+assert phase_conj(0) == 0
+assert phase_conj(1/2) == 1/2         # 自共轭
+assert phase_diff(1/4, 1/2) == 3/4
+assert phase_diff(1/2, 1/4) == 1/4
+
+# 相位合成与截面（已有的一等相位变量）
+let p = phase_along(1/4, [1, 0])
+assert phase_turns(p) == 1/4
+assert phase_direction(p) == [1, 0]
+let s = section(p, [1, 0])
+assert phase_turns(section_phase(s)) == 1/4
+
+# 两味中微子振荡 P = sin²(2π·mixing)·sin²(2π·phase)
+# 最大混合 mixing = 1/8 → sin²(2θ) = 1/2；phase = 1/4 → sin² = 1
+assert flavor_osc(1/8, 1/4) == 1/2
+assert flavor_osc(1/8, 1/2) == 0
+assert flavor_osc(1/8, 0) == 0
+assert flavor_osc(1/4, 1/4) == 1
+assert flavor_osc(1/8, 1/8) == 1/4
+# 非特殊角走 IEEE-754 三角：mixing=1/8, phase=1/16 → 0.5*sin²(π/8)
+assert close(flavor_osc(1/8, 1/16), 1/4 - sqrt(2)/8, 1e-12)
+
+print 1

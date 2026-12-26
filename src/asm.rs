@@ -122,6 +122,14 @@ pub enum AsmInstr {
     ColorSinglet,
     ColorTriality,
     TidalGradient,
+    PhaseCanon,
+    PhaseWinding,
+    PhaseOrder,
+    PhaseConj,
+    PhaseMajorana,
+    PhaseDiff,
+    PhaseQuantized,
+    FlavorOsc,
     Eq,
     Ne,
     Lt,
@@ -286,6 +294,14 @@ impl AsmInstr {
             AsmInstr::ColorSinglet => "COLOR_SINGLET".to_string(),
             AsmInstr::ColorTriality => "COLOR_TRIALITY".to_string(),
             AsmInstr::TidalGradient => "TIDAL_GRADIENT".to_string(),
+            AsmInstr::PhaseCanon => "PHASE_CANON".to_string(),
+            AsmInstr::PhaseWinding => "PHASE_WINDING".to_string(),
+            AsmInstr::PhaseOrder => "PHASE_ORDER".to_string(),
+            AsmInstr::PhaseConj => "PHASE_CONJ".to_string(),
+            AsmInstr::PhaseMajorana => "PHASE_MAJORANA".to_string(),
+            AsmInstr::PhaseDiff => "PHASE_DIFF".to_string(),
+            AsmInstr::PhaseQuantized => "PHASE_QUANTIZED".to_string(),
+            AsmInstr::FlavorOsc => "FLAVOR_OSC".to_string(),
             AsmInstr::Eq => "EQ".to_string(),
             AsmInstr::Ne => "NE".to_string(),
             AsmInstr::Lt => "LT".to_string(),
@@ -1108,6 +1124,35 @@ impl<'a> Compiler<'a> {
                         _ => unreachable!(),
                     });
                 }
+                "phase_canon" | "phase_winding" | "phase_order" | "phase_conj"
+                | "phase_majorana" => {
+                    if args.len() != 1 {
+                        return Err(LangError::at(*line, format!("{name} expects 1 argument")));
+                    }
+                    self.compile_expr(&args[0])?;
+                    self.emit(match name.as_str() {
+                        "phase_canon" => AsmInstr::PhaseCanon,
+                        "phase_winding" => AsmInstr::PhaseWinding,
+                        "phase_order" => AsmInstr::PhaseOrder,
+                        "phase_conj" => AsmInstr::PhaseConj,
+                        "phase_majorana" => AsmInstr::PhaseMajorana,
+                        _ => unreachable!(),
+                    });
+                }
+                "phase_diff" | "phase_quantized" | "flavor_osc" => {
+                    if args.len() != 2 {
+                        return Err(LangError::at(*line, format!("{name} expects 2 arguments")));
+                    }
+                    for arg in args {
+                        self.compile_expr(arg)?;
+                    }
+                    self.emit(match name.as_str() {
+                        "phase_diff" => AsmInstr::PhaseDiff,
+                        "phase_quantized" => AsmInstr::PhaseQuantized,
+                        "flavor_osc" => AsmInstr::FlavorOsc,
+                        _ => unreachable!(),
+                    });
+                }
                 "min_energy_budget" => {
                     if args.len() != 5 {
                         return Err(LangError::at(*line, "min_energy_budget expects 5 arguments"));
@@ -1550,11 +1595,12 @@ fn fixed_stack_effect(ins: &AsmInstr) -> Option<(usize, usize)> {
         Neg | Abs | Sqrt | Sin | Cos | Tan | Asin | Acos | Atan | Sinh | Cosh | Tanh
         | Atanh | Exp | Ln | Ceil | Round | Sign | Conj | Re | Im | Arg | NormSq
         | CisTurns | SpinorU | GordonXX | Closure | SpinorSign | Threshold | Floor
-        | ChargeFlux | WilsonLoop | Not => (1, 1),
+        | ChargeFlux | WilsonLoop | PhaseCanon | PhaseWinding | PhaseOrder | PhaseConj
+        | PhaseMajorana | Not => (1, 1),
         Add | Sub | Mul | Div | Mod | PowOp | Min | Max | Atan2 | Complex | Polar
         | Gamma | Rapidity | GordonTx | GordonDet | Norm2 | Pass3 | Capacity | GordonTT
-        | MinDepth | Pow | Hypercharge | WeakCharge | And | Or | Eq | Ne | Lt | Le | Gt
-        | Ge => (2, 1),
+        | MinDepth | Pow | Hypercharge | WeakCharge | PhaseDiff | PhaseQuantized | FlavorOsc
+        | And | Or | Eq | Ne | Lt | Le | Gt | Ge => (2, 1),
         NewtonianPhi | EscapeVelocity | OrbitalVelocity | SchwarzschildRadius | Norm3
         | ProperTime | FlowDeviation | DefectMu | FreqDepth | ColorSinglet | ColorTriality
         | TidalGradient => (3, 1),
@@ -2116,6 +2162,8 @@ fn check_asm_token_count(op: &str, len: usize) -> Result<(), String> {
         | "ENERGY_MIN" | "MIN_ENERGY_BUDGET" | "RANK2_MASS_SQ" | "LORENTZ_FORCE"
         | "LORENTZ_POWER" | "CHARGE_FLUX" | "WILSON_LOOP" | "HYPERCHARGE"
         | "WEAK_CHARGE" | "COLOR_SINGLET" | "COLOR_TRIALITY" | "TIDAL_GRADIENT"
+        | "PHASE_CANON" | "PHASE_WINDING" | "PHASE_ORDER" | "PHASE_CONJ"
+        | "PHASE_MAJORANA" | "PHASE_DIFF" | "PHASE_QUANTIZED" | "FLAVOR_OSC"
         | "EQ" | "NE"
         | "LT" | "LE" | "GT" | "GE" | "NOT" | "AND" | "OR" | "RET" | "HALT"
         | "PRINT" | "ASSERT_TRUE" | "PUSH_COST" | "PUSH_STEPS" | "PUSH_KAPPA" => {
@@ -2315,6 +2363,14 @@ pub fn parse_asm(source: &str) -> Result<Vec<AsmInstr>, LangError> {
             "COLOR_SINGLET" => AsmInstr::ColorSinglet,
             "COLOR_TRIALITY" => AsmInstr::ColorTriality,
             "TIDAL_GRADIENT" => AsmInstr::TidalGradient,
+            "PHASE_CANON" => AsmInstr::PhaseCanon,
+            "PHASE_WINDING" => AsmInstr::PhaseWinding,
+            "PHASE_ORDER" => AsmInstr::PhaseOrder,
+            "PHASE_CONJ" => AsmInstr::PhaseConj,
+            "PHASE_MAJORANA" => AsmInstr::PhaseMajorana,
+            "PHASE_DIFF" => AsmInstr::PhaseDiff,
+            "PHASE_QUANTIZED" => AsmInstr::PhaseQuantized,
+            "FLAVOR_OSC" => AsmInstr::FlavorOsc,
             "EQ" => AsmInstr::Eq,
             "NE" => AsmInstr::Ne,
             "LT" => AsmInstr::Lt,
@@ -3640,6 +3696,60 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                 let v1 = pop_num(&mut stack)?;
                 stack.push(Value::Number(
                     crate::sectors::tidal_gradient(&v1, &v2, &d).map_err(LangError::new)?,
+                ));
+            }
+            AsmInstr::PhaseCanon => {
+                let t = pop_num(&mut stack)?;
+                stack.push(Value::Number(
+                    crate::phase::phase_canon(&t).map_err(LangError::new)?,
+                ));
+            }
+            AsmInstr::PhaseWinding => {
+                let t = pop_num(&mut stack)?;
+                stack.push(Value::Number(
+                    crate::phase::phase_winding(&t).map_err(LangError::new)?,
+                ));
+            }
+            AsmInstr::PhaseOrder => {
+                let t = pop_num(&mut stack)?;
+                stack.push(Value::Number(
+                    crate::phase::phase_order(&t).map_err(LangError::new)?,
+                ));
+            }
+            AsmInstr::PhaseConj => {
+                let t = pop_num(&mut stack)?;
+                stack.push(Value::Number(
+                    crate::phase::phase_conj(&t).map_err(LangError::new)?,
+                ));
+            }
+            AsmInstr::PhaseMajorana => {
+                let t = pop_num(&mut stack)?;
+                stack.push(Value::bool(
+                    crate::phase::phase_majorana(&t).map_err(LangError::new)?,
+                ));
+            }
+            AsmInstr::PhaseDiff => {
+                let b = pop_num(&mut stack)?;
+                let a = pop_num(&mut stack)?;
+                stack.push(Value::Number(
+                    crate::phase::phase_diff(&a, &b).map_err(LangError::new)?,
+                ));
+            }
+            AsmInstr::PhaseQuantized => {
+                let qv = pop_num(&mut stack)?;
+                let t = pop_num(&mut stack)?;
+                let q = qv
+                    .to_i128_exact()
+                    .ok_or_else(|| err("PHASE_QUANTIZED requires an exact integer q".to_string()))?;
+                stack.push(Value::bool(
+                    crate::phase::phase_quantized(&t, q).map_err(LangError::new)?,
+                ));
+            }
+            AsmInstr::FlavorOsc => {
+                let phase = pop_num(&mut stack)?;
+                let mixing = pop_num(&mut stack)?;
+                stack.push(Value::Number(
+                    crate::phase::flavor_osc(&mixing, &phase).map_err(LangError::new)?,
                 ));
             }
             AsmInstr::Not => {

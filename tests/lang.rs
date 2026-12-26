@@ -1988,3 +1988,161 @@ fn pnp_constant_folding_optimizes_without_changing_outputs() {
     assert!(run_asm(&err_asm).is_err());
     assert!(run_source(err_src).is_err());
 }
+
+#[test]
+fn phase_bottom_layer_primitives() {
+    // 相位底层：规范相位、绕数、U(1) 阶、Z_q 量子化、Majorana、共轭、相对相位、中微子振荡。
+    let src = r#"
+        assert phase_canon(7/4) == 3/4
+        assert phase_canon(-1/4) == 3/4
+        assert phase_canon(1) == 0
+        assert phase_winding(7/4) == 1
+        assert phase_winding(-1/4) == -1
+        assert phase_order(3/4) == 4
+        assert phase_order(2/3) == 3
+        assert phase_order(4) == 1
+        assert phase_order(sqrt(2)) == 0
+        assert phase_quantized(3/4, 4) == 1
+        assert phase_quantized(3/4, 2) == 0
+        assert phase_majorana(1/2) == 1
+        assert phase_majorana(1/4) == 0
+        assert phase_conj(1/4) == 3/4
+        assert phase_diff(1/4, 1/2) == 3/4
+        assert flavor_osc(1/8, 1/4) == 1/2
+        assert flavor_osc(1/8, 1/2) == 0
+        assert flavor_osc(1/4, 1/4) == 1
+        assert flavor_osc(1/8, 1/8) == 1/4
+        print 5
+    "#;
+    assert_eq!(run(src).outputs, vec!["5 = 5".to_string()]);
+
+    // 错误路径：q 必须 >= 1；参数缺失/类型错都要报错。
+    assert!(run_source("assert phase_quantized(1/2, 0) == 1\n").is_err());
+    assert!(run_source("assert phase_order() == 1\n").is_err());
+    assert!(run_source("assert phase_canon(1i) == 0\n").is_err());
+
+    // 相位底层也有专用 ASM 操作码。
+    let asm = compile_source(
+        "let q = 4\nassert phase_quantized(3/4, q) == 1\nassert phase_order(3/4) == q\nassert phase_canon(7/4) == 3/4\nprint 1\n",
+        "asm",
+    )
+    .unwrap();
+    for op in ["PHASE_QUANTIZED", "PHASE_ORDER", "PHASE_CANON"] {
+        assert!(asm.contains(op), "missing {op} in:\n{asm}");
+    }
+    let parsed = parse_asm(&asm).unwrap();
+    verify_asm(&parsed).unwrap();
+    assert_eq!(run_asm(&parsed).unwrap().outputs, vec!["1 = 1".to_string()]);
+
+    // 示例文件必须在 Luck VM 与优化路径下一致。
+    let ex = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/phase_bottom.luck"),
+    )
+    .unwrap();
+    let res = run(&ex);
+    let asm = compile_source(&ex, "asm").unwrap();
+    let via_asm = run_asm(&parse_asm(&asm).unwrap()).unwrap();
+    assert_eq!(res.outputs, via_asm.outputs);
+}
+
+#[test]
+fn build_cache_lucky_package() {
+    // 自带 SHA-256 的已知向量。
+    assert_eq!(
+        luck::cache::sha256_hex(b""),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    assert_eq!(
+        luck::cache::sha256_hex(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+
+    let dir = std::env::temp_dir().join(format!("luck_cache_test_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let src_path = dir.join("prog.luck");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(&src_path, "let x = 1 + 2\nprint x\nassert x == 3\n").unwrap();
+
+    let first = luck::cache::build_file(src_path.to_str().unwrap(), &dir).unwrap();
+    assert!(!first.cached);
+    assert!(first.bytes > 0);
+    assert!(dir.join(&first.artifact).exists());
+    assert!(dir.join("manifest.tsv").exists());
+    let text = fs::read_to_string(dir.join(&first.artifact)).unwrap();
+    let via_asm = run_asm(&parse_asm(&text).unwrap()).unwrap();
+    assert_eq!(via_asm.outputs, vec!["x = 3".to_string()]);
+
+    // 第二次命中缓存，键与外层产物不变。
+    let second = luck::cache::build_file(src_path.to_str().unwrap(), &dir).unwrap();
+    assert!(second.cached);
+    assert_eq!(second.hash, first.hash);
+    assert_eq!(second.artifact, first.artifact);
+    assert_eq!(second.bytes, first.bytes);
+
+    // 源文件改变 → 新键、重新编译。
+    fs::write(&src_path, "let x = 1 + 2\nprint x + 10\n").unwrap();
+    let third = luck::cache::build_file(src_path.to_str().unwrap(), &dir).unwrap();
+    assert!(!third.cached);
+    assert_ne!(third.hash, first.hash);
+    assert_ne!(third.artifact, first.artifact);
+
+    // 产物被破坏 → 不能当命中，必须重编并恢复。
+    fs::write(dir.join(&third.artifact), "GARBAGE\n").unwrap();
+    let fourth = luck::cache::build_file(src_path.to_str().unwrap(), &dir).unwrap();
+    assert!(!fourth.cached);
+    assert_eq!(fourth.hash, third.hash);
+    let repaired = fs::read_to_string(dir.join(&fourth.artifact)).unwrap();
+    assert!(parse_asm(&repaired).is_ok());
+
+    // 清理：只允许看起来像构建目录的目录。
+    assert!(luck::cache::clean_cache(&dir).unwrap());
+    assert!(!dir.exists());
+    assert!(luck::cache::clean_cache(&dir).unwrap() == false);
+    let other = dir.clone();
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("keep.txt"), "x").unwrap();
+    assert!(luck::cache::clean_cache(&other).is_err());
+    let _ = fs::remove_dir_all(&other);
+}
+
+#[test]
+fn self_hosted_compiler_runs_on_luck_vm() {
+    // luck_in_luck.luck 是 Luck 写的 mini-Luck→Luck-ASM 编译器（bootstrap level 0）：
+    // 在 Luck VM 里运行它，取出它生成的 ASM，再 verify + run。
+    let src = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/luck_in_luck.luck"),
+    )
+    .unwrap();
+    let res = run(&src);
+    let joined = res.outputs.join("\n");
+    let lines: Vec<&str> = joined.lines().collect();
+    let start = lines
+        .iter()
+        .position(|l| l.ends_with("===LUCKASM_BEGIN==="))
+        .expect("missing begin marker");
+    let end = lines
+        .iter()
+        .position(|l| l.ends_with("===LUCKASM_END==="))
+        .expect("missing end marker");
+    let mut body: Vec<&str> = lines[start + 1..end].to_vec();
+    assert!(!body.is_empty());
+    let prefix = "program = ";
+    assert!(body[0].starts_with(prefix), "{:?}", body[0]);
+    body[0] = &body[0][prefix.len()..];
+    let asm_text = body.join("\n") + "\n";
+    let instrs = parse_asm(&asm_text).unwrap();
+    let report = verify_asm(&instrs).unwrap();
+    assert_eq!(report.functions, 0);
+    assert!(report.builtins.is_empty());
+    let out = run_asm(&instrs).unwrap();
+    assert!(
+        out.outputs.iter().any(|o| o == "a = 55"),
+        "{:?}",
+        out.outputs
+    );
+    assert!(
+        out.outputs.iter().any(|o| o == "b + a = 144"),
+        "{:?}",
+        out.outputs
+    );
+}

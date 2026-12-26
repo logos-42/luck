@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::env;
 use std::fs;
 use std::io::{self, BufRead, Write};
@@ -20,6 +22,8 @@ fn usage() -> String {
         "  run-asm <file.asm> [--json] [--no-summary]",
         "  verify-asm <file.asm> [--json]",
         "  asm-opt <file.asm> [-o <file>]",
+        "  build <file.luck> [--dir lucky] [--json]",
+        "  clean [--dir lucky]",
         "  fmt <file.luck> [--write|--check]",
         "  bench <file.luck> [--iterations N] [--json]",
         "  repl",
@@ -33,6 +37,8 @@ fn usage() -> String {
         "  luck run examples/program.luck",
         "  luck compile examples/program.luck --target asm",
         "  luck run-asm out.asm",
+        "  luck build examples/program.luck",
+        "  luck run-asm lucky/program-<hash>.lasm",
         "  luck bench examples/program.luck --iterations 1000",
     ]
     .join("\n")
@@ -397,6 +403,60 @@ fn cmd_fmt(args: &[String]) -> Result<i32, LangError> {
     }
 }
 
+fn arg_value(args: &[String], flag: &str) -> Option<String> {
+    let idx = args.iter().position(|a| a == flag)?;
+    args.get(idx + 1).cloned()
+}
+
+fn cmd_build(args: &[String]) -> Result<i32, LangError> {
+    let file = args
+        .iter()
+        .find(|a| !a.starts_with('-') && arg_value(args, "--dir").as_deref() != Some(a.as_str()))
+        .or_else(|| args.first())
+        .ok_or_else(|| LangError::new("build: missing file.luck"))?;
+    if file.starts_with('-') {
+        return Err(LangError::new("build: missing file.luck"));
+    }
+    let dir = arg_value(args, "--dir").unwrap_or_else(|| luck::cache::DEFAULT_CACHE_DIR.to_string());
+    let json = args.iter().any(|a| a == "--json");
+    let out = luck::cache::build_file(file, std::path::Path::new(&dir))?;
+    if json {
+        println!(
+            "{{\"ok\": true, \"source\": \"{}\", \"hash\": \"{}\", \"artifact\": \"{}\", \"cached\": {}, \"bytes\": {}, \"compile_ns\": {}, \"total_ns\": {}}}",
+            json_escape(&out.source),
+            out.hash,
+            json_escape(&out.artifact),
+            out.cached,
+            out.bytes,
+            out.compile_ns,
+            out.total_ns
+        );
+    } else {
+        println!(
+            "{} {} -> {}/{} ({} bytes, compile {:.3} ms, total {:.3} ms)",
+            if out.cached { "cached" } else { "compiled" },
+            out.source,
+            dir.trim_end_matches('/'),
+            out.artifact,
+            out.bytes,
+            out.compile_ns as f64 / 1e6,
+            out.total_ns as f64 / 1e6
+        );
+    }
+    Ok(0)
+}
+
+fn cmd_clean(args: &[String]) -> Result<i32, LangError> {
+    let dir = arg_value(args, "--dir").unwrap_or_else(|| luck::cache::DEFAULT_CACHE_DIR.to_string());
+    let removed = luck::cache::clean_cache(std::path::Path::new(&dir))?;
+    if removed {
+        println!("removed {dir}");
+    } else {
+        println!("nothing to clean at {dir}");
+    }
+    Ok(0)
+}
+
 fn is_statement_start(line: &str) -> bool {
     let first = line.split_whitespace().next().unwrap_or("");
     matches!(
@@ -538,6 +598,8 @@ fn main() {
         "run-asm" => cmd_run_asm(rest),
         "verify-asm" => cmd_verify_asm(rest),
         "asm-opt" => cmd_asm_opt(rest),
+        "build" | "b" => cmd_build(rest),
+        "clean" | "distclean" => cmd_clean(rest),
         "fmt" => cmd_fmt(rest),
         "bench" | "benchmark" => cmd_bench(rest),
         "repl" => cmd_repl(),

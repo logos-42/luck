@@ -1,9 +1,12 @@
+#![forbid(unsafe_code)]
+
 use std::collections::BTreeMap;
 use std::fmt;
 
 pub mod analyzer;
 pub mod asm;
 pub mod ast;
+pub mod cache;
 pub mod constfold;
 pub mod fraction;
 pub mod ops;
@@ -12,6 +15,7 @@ pub mod sectors;
 pub mod modules;
 pub mod optimizer;
 pub mod parser;
+pub mod phase;
 pub mod value;
 
 use crate::analyzer::{analyze, analyze_or_error, Analysis};

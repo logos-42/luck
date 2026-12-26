@@ -65,13 +65,72 @@ jumps, `repeat 0` / `while <const false>` are dropped, and unfolded builtins
 disappear from `--stats`. Runtime errors of a folded query are never swallowed
 (an erroring query is left unfolded), and `print` labels stay verbatim.
 
+Phase bottom layer (the bottom of the flow-space ontology is phase vibration —
+the neutrino phase; all in turns `turns = θ/2π`): `phase_canon(t)` = `t mod 1`,
+`phase_winding(t)` = `floor(t)`, `phase_order(t)` = exact order in U(1)
+(denominator of the reduced fraction; 0 for non-rational floats),
+`phase_quantized(t, q)` = `q·t ∈ ℤ` (ties to P-NP `ZMod q`), `phase_majorana(t)`
+= self-conjugate phase `2t ∈ ℤ`, `phase_conj(t)` = `-t mod 1`,
+`phase_diff(a, b)`, and `flavor_osc(mixing, phase)` =
+`sin²(2π·mixing)·sin²(2π·phase)` (two-flavour neutrino oscillation, exact at
+1/8-turn multiples). ASM opcodes: `PHASE_CANON`, `PHASE_WINDING`,
+`PHASE_ORDER`, `PHASE_CONJ`, `PHASE_MAJORANA`, `PHASE_DIFF`, `PHASE_QUANTIZED`,
+`FLAVOR_OSC`. See `examples/phase_bottom.luck`.
+
 For the underlying formulas and Lean references, see the source and comments in
 [`src/ops.rs`](src/ops.rs), [`src/asm.rs`](src/asm.rs), and the source tree.
+
+## Build package (`lucky/`) and memory safety
+
+`luck build <file.luck> [--dir lucky] [--json]` writes a content-addressed build
+package into `lucky/` (the Luck analogue of Rust's `target/`):
+
+- cache key = SHA-256 over compiler version + target + parsed, import-resolved
+  program text (comments/whitespace do not change it; any statement, literal,
+  module or import change does);
+- artifact = `<stem>-<hash16>.lasm` (verified Luck-ASM text), index =
+  `lucky/manifest.tsv`;
+- an up-to-date entry is reused after re-verifying the artifact (`parse_asm` +
+  `verify_asm`); a corrupt or hand-edited artifact is rebuilt, never trusted;
+  writes are atomic (temp file + rename);
+- `luck clean [--dir lucky]` removes the package and refuses directories that
+  are not build packages;
+- memory safety: `luck` is pure safe Rust — `#![forbid(unsafe_code)]` on the
+  library and binary, no third-party crates, so out-of-bounds/use-after-free
+  cannot occur without an `unsafe` block (there is none). User-input errors
+  (division by zero, domain/size errors, stack underflow, `LUCK_MAX_*` budgets)
+  are `Result` errors, not panics. The compiler binary is ~2.4 MB and each
+  `.lasm` artifact is a few-to-tens of KB of text (no native code generation),
+  so build packages stay small.
+
+## Self-hosting bootstrap (level 0)
+
+`examples/luck_in_luck.luck` is a compiler written in Luck that compiles a
+mini-Luck subset (`let`/`set`/`print`/`assert`/`if`/`while`; integer
+expressions with `+ - * / %`, comparisons, parentheses, unary minus) into
+Luck-ASM text. Run it in the Luck VM, take the text between
+`===LUCKASM_BEGIN===` / `===LUCKASM_END===`, then verify and execute it:
+
+```
+luck run examples/luck_in_luck.luck --no-summary
+luck verify-asm out.lasm
+luck run-asm out.lasm
+```
+
+The generated ASM for the embedded Fibonacci program prints `a = 55` and
+`b + a = 144`. This is bootstrap level 0: the compiler itself is ordinary Luck
+(functions, arrays, strings) while the subset it compiles is a strict fragment
+of it; full self-hosting would need the subset to cover strings/arrays/functions
+and the language to expose file I/O. It is a real end-to-end self-host check of
+the pipeline: Luck source → Luck-written compiler running on the Luck VM →
+textual Luck-ASM → verified and executed by the same VM.
 
 ## Performance
 
 The compiler and VM are deterministic, and exact arithmetic stays exact up to
-the configured `LUCK_MAX_VALUE_BITS` limit.
+the configured `LUCK_MAX_VALUE_BITS` limit. `luck build` turns a rebuild into a
+cache hit (artifact re-verification) when the program's content hash is
+unchanged.
 
 ## Boundary
 

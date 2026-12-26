@@ -1226,6 +1226,24 @@ impl Number {
         }
     }
 
+    /// 精确最简有理数的分母（作为整数 Number）；浮点 / 复数返回 None。
+    ///
+    /// 用于相位阶（U(1) 中 `n·t ∈ Z` 的最小 `n`）：有理相位的分母即其阶。
+    pub fn exact_denominator(&self) -> Option<Self> {
+        match self {
+            Self::Rat(r) => match r {
+                BigRat::Small { den, .. } => {
+                    Some(Self::Rat(BigRat::small_from_parts(*den as i128, 1)?))
+                }
+                BigRat::Big { den, .. } => Some(Self::Rat(BigRat::Big {
+                    num: BigInt::one(),
+                    den: den.clone(),
+                })),
+            },
+            _ => None,
+        }
+    }
+
     pub fn is_integer(&self) -> bool {
         match self {
             Self::Rat(r) => r.is_integer(),

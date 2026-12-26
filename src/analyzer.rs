@@ -643,6 +643,9 @@ fn check_bool(
 /// 固定元数的内建函数（不含可变参数 `det_n`、`dot_n` 和
 /// `phase_along`）。
 pub fn builtin_arity(name: &str) -> Option<usize> {
+    if let Some(n) = crate::phase::arity(name) {
+        return Some(n);
+    }
     if let Some(n) = crate::sectors::arity(name) {
         return Some(n);
     }
