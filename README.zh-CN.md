@@ -11,6 +11,63 @@ Luck 用于数学建模、形式验证与语言实验，**不是**通用工程�
 或物理实验报告。它提供 `luck`（简称 `lk`）命令行工具，核心是确定性 VM 与
 可验证的汇编后端。
 
+## 安装
+
+一行 curl 安装（下载仓库 tarball、用 cargo release 编译、安装 `luck` 与 `lk`
+别名；若 `/usr/local/bin` 可写则装到那里，否则装到 `~/.local/bin`，并自动把该目录
+加入 shell PATH）：
+
+```
+curl -fsSL https://raw.githubusercontent.com/logos-42/luck/master/scripts/install.sh | sh
+```
+
+可用环境变量：
+
+```
+LUCK_INSTALL_DIR=$HOME/.local/bin  # 自定义安装目录
+LUCK_REF=v0.1.4                    # 分支 / tag / commit（默认 master）
+LUCK_REPO_URL=https://github.com/logos-42/luck
+LUCK_NO_PATH_EDIT=1                # 不修改 shell rc 文件
+```
+
+若没有 `cargo`，安装脚本会自动通过 rustup 安装最小 Rust 工具链。依赖：POSIX sh、
+curl（或 wget）、tar、Rust（纯标准库，无第三方 crate）。
+
+## 源码编译
+
+```
+git clone https://github.com/logos-42/luck.git
+cd luck
+./scripts/build.sh                 # cargo build --release
+LUCK_BUILD_TESTS=1 ./scripts/build.sh   # 同时 cargo test（69 tests）
+LUCK_BUILD_INSTALL=1 ./scripts/build.sh # 安装到 LUCK_INSTALL_DIR
+```
+
+等价手写命令：
+
+```
+cargo build --release
+cargo test
+install -m 0755 target/release/luck /usr/local/bin/luck
+ln -sf luck /usr/local/bin/lk
+```
+
+运行 / 编译：
+
+```
+luck --version
+luck run examples/hello.luck
+luck run-asm lucky/opt_s1.lasm
+luck compile prog.luck --target rust -o prog.rs && rustc -O prog.rs -o prog
+```
+
+native 自举编译器：
+
+```
+LUCK_TYPED=1 luck compile examples/selfhost/luckc.luck --target rust -o /tmp/luckc.rs
+rustc -O /tmp/luckc.rs -o /tmp/luckc
+```
+
 ## 核心特征
 
 - **精确数值**：任意精度有理数、IEEE-754 浮点与复数。

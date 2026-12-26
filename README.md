@@ -13,6 +13,64 @@ experiments. It is **not** a general-purpose engineering language, a hardware
 controller, or a physics experiment report. It provides the `luck` (alias `lk`)
 CLI around a deterministic VM and verifiable assembly backend.
 
+## Install
+
+One-line curl installer (downloads the repo tarball, builds with cargo in release
+mode, installs `luck` and the `lk` alias into `/usr/local/bin` if writable,
+otherwise `~/.local/bin`, and adds that directory to your shell PATH):
+
+```
+curl -fsSL https://raw.githubusercontent.com/logos-42/luck/master/scripts/install.sh | sh
+```
+
+Options (environment variables):
+
+```
+LUCK_INSTALL_DIR=$HOME/.local/bin  # custom destination
+LUCK_REF=v0.1.4                    # branch, tag or commit (default: master)
+LUCK_REPO_URL=https://github.com/logos-42/luck
+LUCK_NO_PATH_EDIT=1                # do not modify shell rc files
+```
+
+If `cargo` is missing, the installer bootstraps a minimal Rust toolchain via
+rustup automatically. Requirements: POSIX sh, curl (or wget), tar, and Rust
+(std-only crate, no third-party dependencies).
+
+## Build from source
+
+```
+git clone https://github.com/logos-42/luck.git
+cd luck
+./scripts/build.sh                 # cargo build --release
+LUCK_BUILD_TESTS=1 ./scripts/build.sh   # also cargo test (69 tests)
+LUCK_BUILD_INSTALL=1 ./scripts/build.sh # install to LUCK_INSTALL_DIR
+```
+
+Manual equivalent:
+
+```
+cargo build --release
+cargo test
+install -m 0755 target/release/luck /usr/local/bin/luck
+ln -sf luck /usr/local/bin/lk
+```
+
+Run / compile:
+
+```
+luck --version
+luck run examples/hello.luck
+luck run-asm lucky/opt_s1.lasm
+luck compile prog.luck --target rust -o prog.rs && rustc -O prog.rs -o prog
+```
+
+Native self-host compiler:
+
+```
+LUCK_TYPED=1 luck compile examples/selfhost/luckc.luck --target rust -o /tmp/luckc.rs
+rustc -O /tmp/luckc.rs -o /tmp/luckc
+```
+
 ## Core traits
 
 - **Exact numbers**: arbitrary-precision rationals, IEEE-754 floats, and complex numbers.
