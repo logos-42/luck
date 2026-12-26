@@ -3,71 +3,10 @@
 [English](README.md) | [简体中文](README.zh-CN.md)
 
 Luck 是一个**相位振动引力控制与数学编程语言**，带有可验证的栈式汇编后端。
-数值系统支持精确任意精度有理数、IEEE-754 浮点数和复数。
+数值系统支持精确任意精度有理数、IEEE-754 浮点数和复数，并提供 `luck`
+（简称 `lk`）命令行工具。
 
 它是一个形式代数与数学编程语言，**不是**硬件控制器，也不是实验报告。
-
-## 使用
-
-命令行工具为 `luck`，也可简写为 `lk`，两者命令完全一致。直接运行示例：
-
-```bash
-lk run examples/program.luck
-lk check examples/overlap.luck
-lk compile examples/program.luck --target asm
-lk run-asm examples/assembly_demo.asm
-lk run examples/four_forces.luck
-lk run-asm examples/forces_demo.asm
-lk bench examples/program.luck --iterations 1000
-```
-
-把上面的 `lk` 换成 `luck` 即可。
-
-### 命令
-
-| 命令 | 用途 |
-|---|---|
-| `run <file.luck> [--json] [--no-summary] [-v]` | 执行程序 |
-| `check <file.luck> [--json]` | 静态分析与优化后的计划 |
-| `compile <file.luck> [--target plan\|asm] [--json] [--stats] [-o <file>]` | 编译为计划或 Luck-ASM |
-| `run-asm <file.asm>` | 验证并执行 Luck-ASM |
-| `verify-asm <file.asm>` | 静态验证 Luck-ASM |
-| `asm-opt <file.asm> [-o <file>]` | 保持语义的 ASM 窥孔优化 |
-| `fmt <file.luck> [--write\|--check]` | 格式化 / 往返一致性检查 |
-| `bench <file.luck> [--iterations N] [--json]` | 基准测试编译与运行速度 |
-| `repl` | 交互式 REPL（`:help`、`:reset`、`:show`、`:quit`） |
-| `version` | 打印版本 |
-
-运行时资源限制可通过环境变量配置：`LUCK_MAX_STEPS`、`LUCK_MAX_STACK`、
-`LUCK_MAX_CALL_DEPTH`、`LUCK_MAX_OUTPUTS`、`LUCK_MAX_VALUE_BITS`。
-
-## 快速示例
-
-```luck
-phase p = 0
-mu m = 0
-
-assert closure(p) == 1
-shift p by 1/2
-assert closure(p) == -1
-assert spinor_sign(p) == 0
-shift p by 1/2
-assert spinor_sign(p) == -1      # U(2*pi) = -I
-shift p by 1
-assert spinor_sign(p) == 1       # U(4*pi) = +I
-
-field flow = [0, 1, 0]
-region A = {0, 1}
-region B = {1, 2}
-snapshot ref = flow
-
-flatten A
-update m using B from ref
-assert mu m == 3/4
-assert rci m == 3
-```
-
-保存为 `hello.luck`，然后执行 `lk run hello.luck`。
 
 ## 语言概览
 
@@ -83,7 +22,7 @@ assert rci m == 3
 - **数学能力**：几何、最高 32 阶行列式、任意秩张量、洛伦兹/Gordon 度规、
   相位振动查询、谱与质量计算、微分几何和场 PDE 辅助函数。
 - **运行时**：静态分析、保持语义的优化器（含常量 P-NP / 扇区查询的编译期折叠）、
-  可验证的栈式汇编后端、资源限制，以及 `bench`/`compile --stats`。
+  可验证的栈式汇编后端与资源限制。
 
 核心相位振动关系：
 
@@ -115,39 +54,15 @@ Luck-ASM 操作码同时可用）：
 
 常量折叠：优化器对「纯函数 + 常量参数」的内建直接求值（P-NP 的 Walsh/NOR
 有限格点质量与分支势、`ZMod` 周期相位、扇区代数），常量分支条件变成字面量跳转，
-`repeat 0` 与 `while <常量 false>` 被消去；求值失败（运行期本该报错的查询）
-保留原表达式不被吞掉，`print` 的标签文本保持原样。
+`repeat 0` 与 `while <常量 false>` 被消去，未折叠内建从 `--stats` 中消失；
+求值失败（运行期本该报错的查询）保留原表达式不被吞掉，`print` 的标签文本保持原样。
 
 底层公式与 Lean 引用可参阅 [`src/ops.rs`](src/ops.rs)、
-[`src/asm.rs`](src/asm.rs) 以及示例程序。
-
-## 示例
-
-| 文件 | 展示内容 |
-|---|---|
-| `examples/phase_vibration.luck` | 相位闭合、旋量、`R_ci`、3σ 线、缺陷窗口、度规与全息关系 |
-| `examples/geometry_math.luck` | 精确数值、复数、向量、行列式、洛伦兹/Gordon 度规 |
-| `examples/phase_fields.luck` | 方向相位、结构体、张量、PDE、曲率 |
-| `examples/phase_spectrum.luck` | 特征多项式、谱、质量阶梯、流场平流 |
-| `examples/pnp_structures.luck` | P-NP 极性、绕数、周期相位、Walsh/NOR 谱、有限网格质量 |
-| `examples/modules/main.luck` | 模块、可见性、`use`、模块内 Luck 物理状态 |
-| `examples/program.luck` | 函数、递归、循环、条件、精确数学、引力控制 |
-| `examples/control_flow.luck` | `for` 范围、`break`/`continue`、嵌套循环、内建函数 |
-| `examples/assembly_demo.asm` | 手写 Luck-ASM：循环、调用、断言、输出 |
-| `examples/four_forces.luck` | 四力扇区：引力流动剪切、电磁洛伦兹力/规范回路、弱超荷、强对易子与颜色、耦合 |
-| `examples/pnp_optimizer.luck` | P-NP 有限格点分支势与 `ZMod` 相位的编译期折叠与死分支消去 |
-| `examples/forces_demo.asm` | 手写 Luck-ASM：四力扇区操作码 |
-
-运行任意示例：`lk run <文件>` 或 `lk run-asm <文件.asm>`。
+[`src/asm.rs`](src/asm.rs) 以及源码目录。
 
 ## 性能
 
-```bash
-lk bench examples/program.luck --iterations 1000
-```
-
 编译器与 VM 是确定性的；在 `LUCK_MAX_VALUE_BITS` 限制内精确算术保持精确。
-使用 `lk compile <文件> --stats` 可查看编译各阶段耗时。
 
 ## 边界
 

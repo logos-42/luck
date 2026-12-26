@@ -4,73 +4,11 @@
 
 Luck is a **phase-vibration-rooted gravity-control and mathematical programming
 language** with a verified stack-assembly backend. It supports exact
-arbitrary-precision rationals, IEEE-754 floats, and complex numbers.
+arbitrary-precision rationals, IEEE-754 floats, and complex numbers, and
+provides the `luck` (short alias `lk`) command-line tool.
 
 It is a formal algebra and mathematical-programming language, **not** a hardware
 controller or an experimental report.
-
-## Usage
-
-The command-line tool is `luck`, with the short alias `lk`. Both take the same
-commands. Run a program directly with:
-
-```bash
-lk run examples/program.luck
-lk check examples/overlap.luck
-lk compile examples/program.luck --target asm
-lk run-asm examples/assembly_demo.asm
-lk run examples/four_forces.luck
-lk run-asm examples/forces_demo.asm
-lk bench examples/program.luck --iterations 1000
-```
-
-Use `luck` anywhere in place of `lk`.
-
-### Commands
-
-| Command | Purpose |
-|---|---|
-| `run <file.luck> [--json] [--no-summary] [-v]` | execute a program |
-| `check <file.luck> [--json]` | static analysis and optimized plan |
-| `compile <file.luck> [--target plan\|asm] [--json] [--stats] [-o <file>]` | compile to a plan or Luck-ASM |
-| `run-asm <file.asm>` | verify and execute Luck-ASM |
-| `verify-asm <file.asm>` | statically verify Luck-ASM |
-| `asm-opt <file.asm> [-o <file>]` | semantics-preserving ASM peephole optimizer |
-| `fmt <file.luck> [--write\|--check]` | formatter / round-trip check |
-| `bench <file.luck> [--iterations N] [--json]` | benchmark compilation and execution |
-| `repl` | interactive REPL (`:help`, `:reset`, `:show`, `:quit`) |
-| `version` | print version |
-
-Runtime limits are controlled with `LUCK_MAX_STEPS`, `LUCK_MAX_STACK`,
-`LUCK_MAX_CALL_DEPTH`, `LUCK_MAX_OUTPUTS`, and `LUCK_MAX_VALUE_BITS`.
-
-## Quick example
-
-```luck
-phase p = 0
-mu m = 0
-
-assert closure(p) == 1
-shift p by 1/2
-assert closure(p) == -1
-assert spinor_sign(p) == 0
-shift p by 1/2
-assert spinor_sign(p) == -1      # U(2*pi) = -I
-shift p by 1
-assert spinor_sign(p) == 1       # U(4*pi) = +I
-
-field flow = [0, 1, 0]
-region A = {0, 1}
-region B = {1, 2}
-snapshot ref = flow
-
-flatten A
-update m using B from ref
-assert mu m == 3/4
-assert rci m == 3
-```
-
-Save it as `hello.luck` and run it with `lk run hello.luck`.
 
 ## Language overview
 
@@ -89,7 +27,7 @@ Save it as `hello.luck` and run it with `lk run hello.luck`.
   calculations, differential geometry, and field PDE helpers.
 - **Runtime**: static analysis, semantics-preserving optimizer (including
   compile-time folding of constant P-NP/sector queries), verifiable
-  stack-assembly backend, resource limits, and `bench`/`compile --stats`.
+  stack-assembly backend, and resource limits.
 
 Core phase-vibration relations:
 
@@ -123,41 +61,17 @@ flow field `C`; available as high-level builtins and Luck-ASM opcodes):
 Constant folding: the optimizer evaluates pure builtins with constant arguments
 (P-NP Walsh/NOR finite-grid masses, branch potentials, `ZMod` cycle phases,
 sector algebra) at compile time, so constant branch conditions become literal
-jumps, `repeat 0` / `while <const false>` are dropped, and `--stats` shows
-unfolded builtins gone. Runtime errors of a folded query are never swallowed
+jumps, `repeat 0` / `while <const false>` are dropped, and unfolded builtins
+disappear from `--stats`. Runtime errors of a folded query are never swallowed
 (an erroring query is left unfolded), and `print` labels stay verbatim.
 
 For the underlying formulas and Lean references, see the source and comments in
-[`src/ops.rs`](src/ops.rs), [`src/asm.rs`](src/asm.rs), and the example programs.
-
-## Examples
-
-| File | Demonstrates |
-|---|---|
-| `examples/phase_vibration.luck` | phase closure, spinor, `R_ci`, 3σ line, defect window, metric and holographic relations |
-| `examples/geometry_math.luck` | exact numbers, complex math, vectors, determinants, Lorentz/Gordon metrics |
-| `examples/phase_fields.luck` | directional phases, structs, tensors, PDEs, curvature |
-| `examples/phase_spectrum.luck` | characteristic polynomials, spectra, mass ladders, flow advection |
-| `examples/pnp_structures.luck` | P-NP polarity, winding, cycle phase, Walsh/NOR spectra, finite-grid mass |
-| `examples/modules/main.luck` | modules, visibility, `use`, Luck-flavored module state |
-| `examples/program.luck` | functions, recursion, loops, conditionals, exact math, gravity controls |
-| `examples/control_flow.luck` | `for` ranges, `break`/`continue`, nested loops, built-ins |
-| `examples/assembly_demo.asm` | hand-written Luck-ASM with loops, calls, assertions, output |
-| `examples/four_forces.luck` | four-force sectors: gravity flow shear, EM Lorentz force/Wilson loop, SU(2) hypercharge, SU(3) commutators and colour, couplings |
-| `examples/pnp_optimizer.luck` | compile-time folding of P-NP finite-grid branch potentials and `ZMod` phases; dead-branch elimination |
-| `examples/forces_demo.asm` | hand-written Luck-ASM using the four-force sector opcodes |
-
-Run any example with `lk run <file>` or `lk run-asm <file.asm>`.
+[`src/ops.rs`](src/ops.rs), [`src/asm.rs`](src/asm.rs), and the source tree.
 
 ## Performance
 
-```bash
-lk bench examples/program.luck --iterations 1000
-```
-
 The compiler and VM are deterministic, and exact arithmetic stays exact up to
-the configured `LUCK_MAX_VALUE_BITS` limit. Use `lk compile <file> --stats` for
-per-stage compilation timings.
+the configured `LUCK_MAX_VALUE_BITS` limit.
 
 ## Boundary
 
