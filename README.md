@@ -19,11 +19,44 @@ CLI around a deterministic VM and verifiable assembly backend.
 - **Language**: variables and control flow, functions, arrays, structs, tensors,
   modules, plus gravity-control and phase-sector statements.
 - **Math**: geometry, determinants, tensors, metrics, spectral/mass calculations,
-  PDEs, four-force sectors, and P-NP finite structures.
+  PDEs, four-force sectors, phase bottom layer (`phase_canon`, `phase_winding`,
+  `phase_order`, `phase_quantized`, `phase_majorana`, `phase_conj`, `phase_diff`,
+  `flavor_osc`), and P-NP finite structures.
 - **Runtime**: static analysis, constant-folding optimization, a verifiable
   Luck-ASM backend, and resource limits.
-- **Engineering**: pure safe Rust, no `unsafe`, no third-party crates; build
-  artifacts are textual assembly.
+- **Engineering**: pure safe Rust, no `unsafe` (`#![forbid(unsafe_code)]`), no
+  third-party crates; build artifacts are textual assembly.
+- **I/O**: `read_file(path)` (≤ 64 MB), `write_file(path, text)` → bytes,
+  `file_exists(path)`, `env(name)`. `pi`/`tau`/`e` are reserved constants and
+  cannot be declared as variables or parameters (static error).
+
+## Build package (`lucky/`) and self-hosting
+
+`luck build <file.luck> [--dir lucky]` writes a content-addressed build package
+into `lucky/` (the Luck analogue of Rust's `target/`): artifact
+`<stem>-<hash16>.lasm` plus `manifest.tsv`; the cache key is the SHA-256 of
+compiler version + target + parsed, import-resolved program text. A cache hit
+only re-verifies the artifact (`parse_asm` + `verify_asm`), a corrupt artifact is
+rebuilt, writes are atomic, and `luck clean [--dir lucky]` removes the package.
+
+`examples/selfhost/luckc.luck` is a compiler written in Luck (functions, recursion,
+strings, arrays, `and`/`or`/`not`, builtins, file I/O) that compiles a fragment
+of Luck to Luck-ASM. Self-hosting fixpoint, run on the server:
+
+```
+LUCK_SRC=examples/selfhost/luckc.luck LUCK_OUT=lucky/luckc_s1.lasm LUCK_MAX_STEPS=200000000 \
+  lk run examples/selfhost/luckc.luck
+LUCK_SRC=examples/selfhost/luckc.luck LUCK_OUT=lucky/luckc_s2.lasm LUCK_MAX_STEPS=500000000 \
+  lk run-asm lucky/luckc_s1.lasm
+cmp lucky/luckc_s1.lasm lucky/luckc_s2.lasm   # byte-identical fixpoint
+```
+
+The fragment excludes structs, tensors, modules, `for`/`break`/`continue`,
+`repeat`, phase/field/gravity statements and P-NP/sector builtins; declarations
+inside functions are function-scoped; `luckc` is a single-pass code generator
+without the Rust pipeline's analyzer/optimizer, and self-compilation takes ~5 s
+on the stack VM (hence the raised `LUCK_MAX_STEPS`). `examples/luck_in_luck.luck`
+is the smaller level-0 bootstrap (embedded source string).
 
 ## Boundaries
 

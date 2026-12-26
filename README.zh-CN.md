@@ -15,9 +15,40 @@ Luck 用于数学建模、形式验证与语言实验，**不是**通用工程�
 
 - **精确数值**：任意精度有理数、IEEE-754 浮点与复数。
 - **语言**：变量与控制流、函数、数组、结构体、张量、模块，以及引力控制与相位扇区语句。
-- **数学**：几何、行列式、张量、度规、谱与质量计算、PDE、四力扇区与 P-NP 有限结构。
+- **数学**：几何、行列式、张量、度规、谱与质量计算、PDE、四力扇区、相位底层
+  （`phase_canon`、`phase_winding`、`phase_order`、`phase_quantized`、
+  `phase_majorana`、`phase_conj`、`phase_diff`、`flavor_osc`）与 P-NP 有限结构。
 - **运行时**：静态分析、常量折叠优化、可验证 Luck-ASM 后端、资源限制。
-- **工程**：纯安全 Rust，无 `unsafe`、无第三方依赖；构建产物为文本汇编。
+- **工程**：纯安全 Rust，无 `unsafe`（`#![forbid(unsafe_code)]`）、无第三方依赖；
+  构建产物为文本汇编。
+- **I/O**：`read_file(path)`（≤ 64 MB）、`write_file(path, text)` → 字节数、
+  `file_exists(path)`、`env(name)`。`pi`/`tau`/`e` 是保留常量，不能用作变量名或
+  参数名（直接报静态错误）。
+
+## 构建包（`lucky/`）与自举
+
+`luck build <file.luck> [--dir lucky]` 把编译产物以内容寻址方式写进 `lucky/`
+（相当于 Rust 的 `target/`）：产物 `<stem>-<hash16>.lasm` + 索引 `manifest.tsv`；
+缓存键 = SHA-256（编译器版本 + 目标 + 解析并展开 import 后的程序文本）。命中时
+只重新校验产物（`parse_asm` + `verify_asm`），产物损坏会重编，写入是原子的；
+`luck clean [--dir lucky]` 删除构建包。
+
+`examples/selfhost/luckc.luck` 是用 Luck 写的编译器（函数与递归、字符串、数组、
+`and`/`or`/`not`、内建、文件 I/O），把 Luck 的一个片段编译成 Luck-ASM。
+服务器上的自举不动点：
+
+```
+LUCK_SRC=examples/selfhost/luckc.luck LUCK_OUT=lucky/luckc_s1.lasm LUCK_MAX_STEPS=200000000 \
+  lk run examples/selfhost/luckc.luck
+LUCK_SRC=examples/selfhost/luckc.luck LUCK_OUT=lucky/luckc_s2.lasm LUCK_MAX_STEPS=500000000 \
+  lk run-asm lucky/luckc_s1.lasm
+cmp lucky/luckc_s1.lasm lucky/luckc_s2.lasm   # 字节相同的不动点
+```
+
+该片段不含 struct、张量、模块、`for`/`break`/`continue`、`repeat`、相位/场/引力
+语句以及 P-NP/扇区内建；函数内声明按函数作用域处理；`luckc` 是单趟代码
+生成器，没有 Rust 管线的分析与优化器，且在栈式 VM 上自编译约 5 秒（所以要调高
+`LUCK_MAX_STEPS`）。`examples/luck_in_luck.luck` 是更小的 level 0 自举（源码嵌字符串）。
 
 ## 边界
 

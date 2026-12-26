@@ -2146,3 +2146,117 @@ fn self_hosted_compiler_runs_on_luck_vm() {
         out.outputs
     );
 }
+
+#[test]
+fn file_io_and_env_builtins() {
+    let dir = std::env::temp_dir().join(format!("luck_io_test_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("io.txt");
+    let p = path.to_str().unwrap();
+    let first = format!(
+        r#"
+        assert file_exists("{p}") == 0
+        let n = write_file("{p}", "hello\nluck")
+        assert n == 10
+        assert file_exists("{p}") == 1
+        print 1
+    "#
+    );
+    assert_eq!(run(&first).outputs, vec!["1 = 1".to_string()]);
+    let src = format!(
+        r#"
+        let s = read_file("{p}")
+        assert len(s) == 10
+        assert s == "hello\nluck"
+        print 1
+    "#
+    );
+    let asm = compile_source(&src, "asm").unwrap();
+    let via = run_asm(&parse_asm(&asm).unwrap()).unwrap();
+    assert_eq!(via.outputs, vec!["1 = 1".to_string()]);
+
+    assert!(run_source("let s = read_file(\"/nonexistent/luck_missing_file.txt\")\n").is_err());
+    assert!(run_source("let n = write_file(1, \"x\")\n").is_err());
+    assert!(run_source("let n = env(1)\n").is_err());
+    assert!(run_source("let x = file_exists([1])\n").is_err());
+
+    std::env::set_var("LUCK_TEST_ENV_VAR", "phase42");
+    let r = run("let v = env(\"LUCK_TEST_ENV_VAR\")\nprint v\n");
+    assert_eq!(r.outputs, vec!["v = phase42".to_string()]);
+    std::env::remove_var("LUCK_TEST_ENV_VAR");
+    let r = run("let v = env(\"LUCK_TEST_ENV_NOT_SET_XYZ\")\nassert v == \"\"\n");
+    assert_eq!(r.steps, 0);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reserved_constant_names_are_rejected() {
+    for bad in [
+        "let pi = 0\n",
+        "let e = 1\n",
+        "let tau = 2\n",
+        "fn f(pi) { return pi }\n",
+        "let x = 1\nfor e in 0..2 {\n  print e\n}\n",
+    ] {
+        let a = analyze_source(bad).unwrap();
+        assert!(!a.errors.is_empty(), "expected error for {bad:?}");
+    }
+    let r = run("assert pi > 3\nassert e > 2\nassert tau > 6\n");
+    assert_eq!(r.steps, 0);
+}
+
+#[test]
+fn luckc_self_hosted_compiler_compiles_functions_strings_arrays() {
+    // luckc.luck（Luck 写的编译器）通过 read_file/env/write_file 读入并编译
+    // 一个使用函数、字符串、数组、短路条件的程序，产物必须通过 verify_asm 且可执行。
+    let dir = std::env::temp_dir().join(format!("luckc_test_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let src_path = dir.join("in.luck");
+    let out_path = dir.join("out.lasm");
+    let prog = r#"
+fn add(x, y) {
+  return x + y
+}
+fn greet(name) {
+  return "hi " + name
+}
+let xs = [1, 2, 3]
+let total = add(xs[0], xs[2])
+print total
+print greet("luck")
+if total == 4 and xs[1] == 2 {
+  print 7
+}
+"#;
+    fs::write(&src_path, prog).unwrap();
+    let compiler = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/selfhost/luckc.luck"),
+    )
+    .unwrap();
+    std::env::set_var("LUCK_SRC", src_path.to_str().unwrap());
+    std::env::set_var("LUCK_OUT", out_path.to_str().unwrap());
+    let r = run_source(&compiler);
+    std::env::remove_var("LUCK_SRC");
+    std::env::remove_var("LUCK_OUT");
+    let r = r.unwrap();
+    assert!(
+        r.outputs.iter().any(|o| o.contains("luckc done")),
+        "{:?}",
+        r.outputs
+    );
+    let asm = fs::read_to_string(&out_path).unwrap();
+    let instrs = parse_asm(&asm).unwrap();
+    let report = verify_asm(&instrs).unwrap();
+    assert_eq!(report.functions, 2);
+    let out = run_asm(&instrs).unwrap();
+    assert!(out.outputs.iter().any(|o| o == "total = 4"), "{:?}", out.outputs);
+    assert!(
+        out.outputs.iter().any(|o| o == "greet ( \"luck\" ) = hi luck"),
+        "{:?}",
+        out.outputs
+    );
+    assert!(out.outputs.iter().any(|o| o == "7 = 7"), "{:?}", out.outputs);
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -1,0 +1,678 @@
+# luckc.luck — Luck 自举编译器（level 1）
+#
+# 用 Luck 写的 Luck 编译器：把 Luck 子集编译成 Luck-ASM 文本，并可通过
+# read_file/write_file 读源文件、写产物文件；路径来自 env("LUCK_SRC") /
+# env("LUCK_OUT")，缺省为 examples/selfhost/luckc.luck -> lucky/luckc_out.lasm。
+#
+# 子集覆盖：函数定义与递归调用（FUNC/LABEL/RET/CALL，含参数与局部变量）、
+# let/set/print/assert/return、if/else（含 else if）、while、整数四则与比较、
+# and/or/not（短路）、字符串字面量（带转义）、字符串拼接与比较、数组字面量、
+# 索引 a[i]、内建调用（len/append/str/slice/read_file/write_file/file_exists/env）。
+# 与 Rust 版 Luck 的差异：声明按函数作用域处理（没有块级遮蔽），不支持
+# struct/tensor/for/break/continue 与相位/场语句——恰好够编译本文件自身。
+#
+# 自举验证（服务器）：
+#   LUCK_SRC=examples/selfhost/luckc.luck LUCK_OUT=lucky/luckc_s1.lasm lk run examples/selfhost/luckc.luck
+#   LUCK_SRC=examples/selfhost/luckc.luck LUCK_OUT=lucky/luckc_s2.lasm lk run-asm lucky/luckc_s1.lasm
+#   cmp lucky/luckc_s1.lasm lucky/luckc_s2.lasm   # 不动点：自己编译自己得到同一产物
+
+let TOKS = []
+let POS = 0
+let LABELS = 0
+let OUT = ""
+let FUNCS = []
+let LOCALS = []
+let IN_FN = 0
+let FN_NAMES = []
+let FN_PARAMS = []
+let FN_BODY_START = []
+let FN_BODY_END = []
+
+# ── 小工具 ──────────────────────────────────────────────────────────────────
+fn in_chars(c, chars) {
+  let i = 0
+  let n = len(chars)
+  while i < n {
+    if c == chars[i] {
+      return 1
+    }
+    set i = i + 1
+  }
+  return 0
+}
+
+fn is_digit(c) {
+  return in_chars(c, "0123456789")
+}
+
+fn is_alpha(c) {
+  return in_chars(c, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_")
+}
+
+fn is_alnum(c) {
+  if is_alpha(c) == 1 {
+    return 1
+  }
+  return is_digit(c)
+}
+
+fn in_list(arr, x) {
+  let i = 0
+  while i < len(arr) {
+    if arr[i] == x {
+      return 1
+    }
+    set i = i + 1
+  }
+  return 0
+}
+
+fn has_tok() {
+  if POS < len(TOKS) {
+    return 1
+  }
+  return 0
+}
+
+fn peek_is(t) {
+  if POS < len(TOKS) and TOKS[POS] == t {
+    return 1
+  }
+  return 0
+}
+
+fn expect(t) {
+  if POS < len(TOKS) and TOKS[POS] == t {
+    set POS = POS + 1
+  }
+}
+
+fn q_escape(s) {
+  let out = ""
+  let i = 0
+  let n = len(s)
+  while i < n {
+    let c = s[i]
+    if c == "\"" {
+      set out = out + "\\\""
+    }
+    else if c == "\\" {
+      set out = out + "\\\\"
+    }
+    else {
+      set out = out + c
+    }
+    set i = i + 1
+  }
+  return out
+}
+
+fn join_tokens(from, to) {
+  let out = ""
+  let k = from
+  while k < to {
+    if out == "" {
+      set out = TOKS[k]
+    } else {
+      set out = out + " " + TOKS[k]
+    }
+    set k = k + 1
+  }
+  return out
+}
+
+# ── 词法分析 ────────────────────────────────────────────────────────────────
+fn tokenize(s) {
+  let toks = []
+  let n = len(s)
+  let i = 0
+  while i < n {
+    let c = s[i]
+    if c == " " or c == "\t" or c == "\n" or c == "\r" or c == ";" {
+      set i = i + 1
+    }
+    else if c == "#" {
+      let j = i
+      while j < n and s[j] != "\n" {
+        set j = j + 1
+      }
+      set i = j
+    }
+    else if c == "/" {
+      let two = ""
+      if i + 1 < n {
+        set two = s[i] + s[i + 1]
+      }
+      if two == "//" {
+        let j = i
+        while j < n and s[j] != "\n" {
+          set j = j + 1
+        }
+        set i = j
+      } else {
+        set toks = append(toks, "/")
+        set i = i + 1
+      }
+    }
+    else if c == "\"" {
+      let j = i + 1
+      let t = "\""
+      while j < n and s[j] != "\"" {
+        if s[j] == "\\" and j + 1 < n {
+          set t = t + s[j] + s[j + 1]
+          set j = j + 2
+        } else {
+          set t = t + s[j]
+          set j = j + 1
+        }
+      }
+      set t = t + "\""
+      set toks = append(toks, t)
+      set i = j + 1
+    }
+    else if is_digit(c) == 1 {
+      let j = i
+      let t = ""
+      while j < n and is_digit(s[j]) == 1 {
+        set t = t + s[j]
+        set j = j + 1
+      }
+      set toks = append(toks, t)
+      set i = j
+    }
+    else if is_alpha(c) == 1 {
+      let j = i
+      let t = ""
+      while j < n and is_alnum(s[j]) == 1 {
+        set t = t + s[j]
+        set j = j + 1
+      }
+      set toks = append(toks, t)
+      set i = j
+    }
+    else {
+      let two = ""
+      if i + 1 < n {
+        set two = s[i] + s[i + 1]
+      }
+      if two == "<=" or two == ">=" or two == "==" or two == "!=" {
+        set toks = append(toks, two)
+        set i = i + 2
+      } else {
+        set toks = append(toks, c)
+        set i = i + 1
+      }
+    }
+  }
+  return toks
+}
+
+# ── 发射器 ──────────────────────────────────────────────────────────────────
+fn emit(line) {
+  set OUT = OUT + line + "\n"
+}
+
+fn new_label(prefix) {
+  set LABELS = LABELS + 1
+  return prefix + str(LABELS)
+}
+
+fn load_var(name) {
+  if in_list(LOCALS, name) == 1 {
+    let _c1 = emit("LOAD_LOCAL " + name)
+  } else {
+    let _c2 = emit("LOAD_GLOBAL " + name)
+  }
+}
+
+fn store_var(name) {
+  if in_list(LOCALS, name) == 1 {
+    let _c3 = emit("STORE_LOCAL " + name)
+  } else {
+    let _c4 = emit("STORE_GLOBAL " + name)
+  }
+}
+
+# ── 表达式 ──────────────────────────────────────────────────────────────────
+fn prec(t) {
+  if t == "+" or t == "-" {
+    return 2
+  }
+  if t == "*" or t == "/" or t == "%" {
+    return 3
+  }
+  return 0
+}
+
+fn op_instr(t) {
+  if t == "+" { return "ADD" }
+  if t == "-" { return "SUB" }
+  if t == "*" { return "MUL" }
+  if t == "/" { return "DIV" }
+  if t == "%" { return "MOD" }
+  if t == "==" { return "EQ" }
+  if t == "!=" { return "NE" }
+  if t == "<" { return "LT" }
+  if t == "<=" { return "LE" }
+  if t == ">" { return "GT" }
+  return "GE"
+}
+
+fn cmp_kind(t) {
+  if t == "==" or t == "!=" or t == "<" or t == "<=" or t == ">" or t == ">=" {
+    return 1
+  }
+  return 0
+}
+
+fn gen_array_literal() {
+  set POS = POS + 1
+  let count = 0
+  while has_tok() == 1 and peek_is("]") == 0 {
+    let _c5 = gen_expr(1)
+    set count = count + 1
+    if peek_is(",") == 1 {
+      set POS = POS + 1
+    }
+  }
+  let _c6 = expect("]")
+  let _c7 = emit("MAKE_ARRAY " + str(count))
+}
+
+fn gen_primary() {
+  let t = TOKS[POS]
+  if t == "(" {
+    set POS = POS + 1
+    let _c8 = gen_expr(1)
+    let _c9 = expect(")")
+  }
+  else if t == "-" {
+    set POS = POS + 1
+    let _c10 = gen_postfix()
+    let _c11 = emit("NEG")
+  }
+  else if t == "[" {
+    let _c12 = gen_array_literal()
+  }
+  else if t[0] == "\"" {
+    set POS = POS + 1
+    let _c13 = emit("PUSH_STRING " + t)
+  }
+  else if is_digit(t[0]) == 1 {
+    set POS = POS + 1
+    let _c14 = emit("PUSH " + t)
+  }
+  else {
+    set POS = POS + 1
+    if has_tok() == 1 and TOKS[POS] == "(" {
+      set POS = POS + 1
+      let argc = 0
+      while has_tok() == 1 and TOKS[POS] != ")" {
+        let _c15 = gen_expr(1)
+        set argc = argc + 1
+        if has_tok() == 1 and TOKS[POS] == "," {
+          set POS = POS + 1
+        }
+      }
+      let _c16 = expect(")")
+      if in_list(FUNCS, t) == 1 {
+        let _c17 = emit("CALL " + t + " " + str(argc))
+      } else {
+        let _c18 = emit("BUILTIN " + t + " " + str(argc))
+      }
+    } else {
+      let _c19 = load_var(t)
+    }
+  }
+}
+
+fn gen_postfix() {
+  let _c20 = gen_primary()
+  while peek_is("[") == 1 {
+    set POS = POS + 1
+    let _c21 = gen_expr(1)
+    let _c22 = expect("]")
+    let _c23 = emit("INDEX_GET")
+  }
+}
+
+fn gen_expr(minp) {
+  let _c24 = gen_postfix()
+  let more = 1
+  while more == 1 {
+    if has_tok() == 0 {
+      set more = 0
+    }
+    else if prec(TOKS[POS]) >= minp and prec(TOKS[POS]) > 0 {
+      let op = TOKS[POS]
+      set POS = POS + 1
+      let _c25 = gen_expr(prec(op) + 1)
+      let _c26 = emit(op_instr(op))
+    }
+    else {
+      set more = 0
+    }
+  }
+}
+
+# ── 条件（and/or 短路，not，比较，裸表达式）────────────────────────────────
+fn gen_cmp() {
+  let _c27 = gen_expr(1)
+  if has_tok() == 1 and cmp_kind(TOKS[POS]) == 1 {
+    let op = TOKS[POS]
+    set POS = POS + 1
+    let _c28 = gen_expr(1)
+    let _c29 = emit(op_instr(op))
+  }
+}
+
+fn gen_not() {
+  if peek_is("not") == 1 {
+    set POS = POS + 1
+    let _c30 = gen_not()
+    let _c31 = emit("NOT")
+  } else {
+    let _c32 = gen_cmp()
+  }
+}
+
+fn gen_and() {
+  let _c33 = gen_not()
+  while peek_is("and") == 1 {
+    set POS = POS + 1
+    let zero_l = new_label("andz")
+    let end_l = new_label("andend")
+    let _c34 = emit("JZ " + zero_l)
+    let _c35 = gen_not()
+    let _c36 = emit("JMP " + end_l)
+    let _c37 = emit("LABEL " + zero_l)
+    let _c38 = emit("PUSH 0")
+    let _c39 = emit("LABEL " + end_l)
+  }
+}
+
+fn gen_or() {
+  let _c40 = gen_and()
+  while peek_is("or") == 1 {
+    set POS = POS + 1
+    let one_l = new_label("orz")
+    let end_l = new_label("orend")
+    let _c41 = emit("JNZ " + one_l)
+    let _c42 = gen_and()
+    let _c43 = emit("JMP " + end_l)
+    let _c44 = emit("LABEL " + one_l)
+    let _c45 = emit("PUSH 1")
+    let _c46 = emit("LABEL " + end_l)
+  }
+}
+
+fn gen_bool() {
+  let _c47 = gen_or()
+}
+
+# ── 语句 ────────────────────────────────────────────────────────────────────
+fn gen_block() {
+  while has_tok() == 1 and peek_is("}") == 0 {
+    let _c48 = gen_stmt()
+  }
+  let _c49 = expect("}")
+}
+
+fn gen_if() {
+  set POS = POS + 1
+  let _c50 = gen_bool()
+  let else_l = new_label("else")
+  let end_l = new_label("endif")
+  let _c51 = emit("JZ " + else_l)
+  let _c52 = expect("{")
+  let _c53 = gen_block()
+  if peek_is("else") == 1 {
+    set POS = POS + 1
+    let _c54 = emit("JMP " + end_l)
+    let _c55 = emit("LABEL " + else_l)
+    if peek_is("if") == 1 {
+      let _c56 = gen_if()
+    } else {
+      let _c57 = expect("{")
+      let _c58 = gen_block()
+    }
+    let _c59 = emit("LABEL " + end_l)
+  } else {
+    let _c60 = emit("LABEL " + else_l)
+    let _c61 = emit("LABEL " + end_l)
+  }
+}
+
+fn gen_while() {
+  set POS = POS + 1
+  let start_l = new_label("while")
+  let end_l = new_label("endwhile")
+  let _c62 = emit("LABEL " + start_l)
+  let _c63 = gen_bool()
+  let _c64 = emit("JZ " + end_l)
+  let _c65 = expect("{")
+  let _c66 = gen_block()
+  let _c67 = emit("JMP " + start_l)
+  let _c68 = emit("LABEL " + end_l)
+}
+
+fn skip_fn() {
+  set POS = POS + 1
+  while has_tok() == 1 and TOKS[POS] != "{" {
+    set POS = POS + 1
+  }
+  set POS = POS + 1
+  let depth = 1
+  while depth > 0 and POS < len(TOKS) {
+    if TOKS[POS] == "{" {
+      set depth = depth + 1
+    }
+    else if TOKS[POS] == "}" {
+      set depth = depth - 1
+    }
+    set POS = POS + 1
+  }
+}
+
+fn gen_stmt() {
+  if peek_is("let") == 1 {
+    set POS = POS + 1
+    let name = TOKS[POS]
+    if IN_FN == 1 and in_list(LOCALS, name) == 0 {
+      set LOCALS = append(LOCALS, name)
+    }
+    set POS = POS + 2
+    let _c69 = gen_expr(1)
+    let _c70 = store_var(name)
+  }
+  else if peek_is("set") == 1 {
+    set POS = POS + 1
+    let name = TOKS[POS]
+    set POS = POS + 2
+    let _c69s = gen_expr(1)
+    let _c70s = store_var(name)
+  }
+  else if peek_is("print") == 1 {
+    set POS = POS + 1
+    let from = POS
+    let _c71 = gen_expr(1)
+    let _c72 = emit("PRINT_NAMED \"" + q_escape(join_tokens(from, POS)) + "\"")
+  }
+  else if peek_is("assert") == 1 {
+    set POS = POS + 1
+    let _c73 = gen_bool()
+    let _c74 = emit("ASSERT_TRUE")
+  }
+  else if peek_is("return") == 1 {
+    set POS = POS + 1
+    let _c75 = gen_expr(1)
+    let _c76 = emit("RET")
+  }
+  else if peek_is("if") == 1 {
+    let _c77 = gen_if()
+  }
+  else if peek_is("while") == 1 {
+    let _c78 = gen_while()
+  }
+  else if peek_is("fn") == 1 {
+    let _c79 = skip_fn()
+  }
+  else {
+    set POS = POS + 1
+  }
+}
+
+# ── 函数收集：预扫描顶层 fn（名字、参数、函数体 token 区间）─────────────────
+fn scan_fn() {
+  set POS = POS + 1
+  let name = TOKS[POS]
+  set POS = POS + 1
+  let params = []
+  let _c80 = expect("(")
+  while has_tok() == 1 and peek_is(")") == 0 {
+    set params = append(params, TOKS[POS])
+    set POS = POS + 1
+    if peek_is(",") == 1 {
+      set POS = POS + 1
+    }
+  }
+  let _c81 = expect(")")
+  let _c82 = expect("{")
+  let start = POS - 1
+  let depth = 1
+  while depth > 0 and POS < len(TOKS) {
+    if TOKS[POS] == "{" {
+      set depth = depth + 1
+    }
+    else if TOKS[POS] == "}" {
+      set depth = depth - 1
+    }
+    set POS = POS + 1
+  }
+  let end = POS - 1
+  set FN_NAMES = append(FN_NAMES, name)
+  set FUNCS = append(FUNCS, name)
+  set FN_PARAMS = append(FN_PARAMS, params)
+  set FN_BODY_START = append(FN_BODY_START, start)
+  set FN_BODY_END = append(FN_BODY_END, end)
+}
+
+fn pre_scan() {
+  set POS = 0
+  let depth = 0
+  while POS < len(TOKS) {
+    let t = TOKS[POS]
+    if t == "{" {
+      set depth = depth + 1
+      set POS = POS + 1
+    }
+    else if t == "}" {
+      set depth = depth - 1
+      set POS = POS + 1
+    }
+    else if t == "fn" and depth == 0 {
+      let _c83 = scan_fn()
+    }
+    else {
+      set POS = POS + 1
+    }
+  }
+}
+
+fn gen_program() {
+  set POS = 0
+  let depth = 0
+  while POS < len(TOKS) {
+    if TOKS[POS] == "fn" and depth == 0 {
+      let _c84 = skip_fn()
+    }
+    else if TOKS[POS] == "{" {
+      set depth = depth + 1
+      set POS = POS + 1
+    }
+    else if TOKS[POS] == "}" {
+      set depth = depth - 1
+      set POS = POS + 1
+    }
+    else {
+      let before = POS
+      let _c85 = gen_stmt()
+      if POS == before {
+        set POS = POS + 1
+      }
+    }
+  }
+}
+
+fn gen_functions() {
+  let k = 0
+  while k < len(FN_NAMES) {
+    let name = FN_NAMES[k]
+    let params = FN_PARAMS[k]
+    let start = FN_BODY_START[k]
+    let end = FN_BODY_END[k]
+    set IN_FN = 1
+    set LOCALS = []
+    let p = 0
+    while p < len(params) {
+      set LOCALS = append(LOCALS, params[p])
+      set p = p + 1
+    }
+    let sig = "FUNC " + name
+    let ip = 0
+    while ip < len(params) {
+      set sig = sig + " " + params[ip]
+      set ip = ip + 1
+    }
+    let _c86 = emit(sig)
+    let _c87 = emit("LABEL fn_" + name)
+    set POS = start + 1
+    while POS < end {
+      let before = POS
+      let _c88 = gen_stmt()
+      if POS == before {
+        set POS = POS + 1
+      }
+    }
+    let _c89 = emit("PUSH 0")
+    let _c90 = emit("RET")
+    set IN_FN = 0
+    set LOCALS = []
+    set k = k + 1
+  }
+}
+
+# ── 编译入口 ────────────────────────────────────────────────────────────────
+fn compile(src) {
+  set TOKS = tokenize(src)
+  set POS = 0
+  set LABELS = 0
+  set OUT = ""
+  set FUNCS = []
+  set FN_NAMES = []
+  set FN_PARAMS = []
+  set FN_BODY_START = []
+  set FN_BODY_END = []
+  set IN_FN = 0
+  set LOCALS = []
+  let _c91 = pre_scan()
+  let _c92 = gen_program()
+  let _c93 = emit("HALT")
+  let _c94 = gen_functions()
+  return OUT
+}
+
+# ── 驱动：读源文件 → 编译 → 写 Luck-ASM 产物 ───────────────────────────────
+let src_path = env("LUCK_SRC")
+if src_path == "" {
+  set src_path = "examples/selfhost/luckc.luck"
+}
+let out_path = env("LUCK_OUT")
+if out_path == "" {
+  set out_path = "lucky/luckc_out.lasm"
+}
+let source = read_file(src_path)
+let asm = compile(source)
+let written = write_file(out_path, asm)
+assert written == len(asm)
+print "luckc done"

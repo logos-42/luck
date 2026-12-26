@@ -88,6 +88,12 @@ pub(crate) fn analyze_flat(program: &[Stmt]) -> Analysis {
                         if !seen_params.insert(p.clone()) {
                             a.errors.push(format!("line {}: duplicate parameter {:?} in function {:?}", f.line, p, f.name));
                         }
+                        if reserved_constant(p) {
+                            a.errors.push(format!(
+                                "line {}: parameter {:?} is a built-in constant and cannot be used as a name",
+                                f.line, p
+                            ));
+                        }
                     }
                     a.functions.insert(f.name.clone(), f.params.clone());
                 }
@@ -275,7 +281,19 @@ fn var_defined(scopes: &[BTreeSet<String>], name: &str) -> bool {
     scopes.iter().any(|s| s.contains(name))
 }
 
+/// 内建数值常量名（解析器里 `pi`/`tau`/`e` 永远解析为常量）不能用作变量名，
+/// 否则 `let pi = 0; set pi = pi + 1` 会被静默当成 π。直接报静态错误。
+fn reserved_constant(name: &str) -> bool {
+    matches!(name, "pi" | "tau" | "e")
+}
+
 fn declare_var(a: &mut Analysis, scopes: &mut [BTreeSet<String>], name: String, line: usize, allow_duplicate_shadow: bool) {
+    if reserved_constant(&name) {
+        a.errors.push(format!(
+            "line {line}: {name:?} is a built-in constant and cannot be declared as a variable"
+        ));
+        return;
+    }
     let current = scopes.last_mut().unwrap();
     if current.contains(&name) && !allow_duplicate_shadow {
         a.errors.push(format!("line {line}: variable {name:?} already declared in this scope"));
@@ -658,7 +676,8 @@ pub fn builtin_arity(name: &str) -> Option<usize> {
         | "sinh" | "cosh" | "tanh" | "atanh" | "exp" | "ln"
         | "ceil" | "round" | "sign" | "conj" | "re" | "im" | "arg"
         | "norm_sq" | "cis_turns" | "spinor_u" | "gordon_xx"
-        | "len" | "type" | "str" | "to_string" | "keys" | "sum" | "mean"
+        |        "len" | "type" | "str" | "to_string" | "keys" | "sum" | "mean"
+        | "read_file" | "file_exists" | "env"
         | "is_number" | "is_string" | "is_array" | "is_struct" | "is_tensor"
         | "is_phase" | "is_section" | "is_finite" | "is_nan" | "all_finite"
         | "phase_direction" | "phase_turns" | "phase_amplitude"
@@ -670,6 +689,7 @@ pub fn builtin_arity(name: &str) -> Option<usize> {
         | "tensor_norm" | "char_poly" | "cayley_hamilton_residual" | "eigen_sym"
         | "mass_spectrum" | "kinetic_energy" => Some(1),
         "min" | "max" | "pow" | "pass3" | "capacity" | "min_depth" | "gordon_tt"
+        | "write_file"
         | "atan2" | "complex" | "polar" | "gamma" | "rapidity" | "gordon_tx"
         | "gordon_det" | "norm2"
         | "section" | "phase_combine" | "get" | "has_field" | "append" | "concat"

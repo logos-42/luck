@@ -428,6 +428,80 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
         return crate::pnp_math::call(name, args);
     }
     match name {
+        // 文件 I/O 与进程环境（自举编译器需要读源文件、写产物）
+        "read_file" => {
+            expect_args(&args, 1, name)?;
+            let path = match &args[0] {
+                Value::String(s) => s.as_str(),
+                other => {
+                    return Err(format!(
+                        "read_file requires a string path, got {}",
+                        other.type_name()
+                    ))
+                }
+            };
+            const MAX_READ_BYTES: u64 = 64 * 1024 * 1024;
+            if let Ok(meta) = std::fs::metadata(path) {
+                if meta.len() > MAX_READ_BYTES {
+                    return Err(format!(
+                        "read_file: {path:?} is {} bytes, limit is {MAX_READ_BYTES}",
+                        meta.len()
+                    ));
+                }
+            }
+            let text = std::fs::read_to_string(path)
+                .map_err(|e| format!("read_file {path:?}: {e}"))?;
+            Ok(Value::String(text))
+        }
+        "write_file" => {
+            expect_args(&args, 2, name)?;
+            let path = match &args[0] {
+                Value::String(s) => s.as_str(),
+                other => {
+                    return Err(format!(
+                        "write_file requires a string path, got {}",
+                        other.type_name()
+                    ))
+                }
+            };
+            let text = match &args[1] {
+                Value::String(s) => s.as_str(),
+                other => {
+                    return Err(format!(
+                        "write_file requires string content, got {}",
+                        other.type_name()
+                    ))
+                }
+            };
+            std::fs::write(path, text).map_err(|e| format!("write_file {path:?}: {e}"))?;
+            Ok(Value::Number(Fraction::from_i128(text.len() as i128)))
+        }
+        "file_exists" => {
+            expect_args(&args, 1, name)?;
+            let path = match &args[0] {
+                Value::String(s) => s.as_str(),
+                other => {
+                    return Err(format!(
+                        "file_exists requires a string path, got {}",
+                        other.type_name()
+                    ))
+                }
+            };
+            Ok(Value::bool(std::path::Path::new(path).exists()))
+        }
+        "env" => {
+            expect_args(&args, 1, name)?;
+            let key = match &args[0] {
+                Value::String(s) => s.as_str(),
+                other => {
+                    return Err(format!(
+                        "env requires a string name, got {}",
+                        other.type_name()
+                    ))
+                }
+            };
+            Ok(Value::String(std::env::var(key).unwrap_or_default()))
+        }
         "len" => {
             expect_args(&args, 1, name)?;
             let n = match &args[0] {
