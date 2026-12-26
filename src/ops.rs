@@ -977,6 +977,12 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
                     ))
                 }
             };
+            if let Some(parent) = std::path::Path::new(path).parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| format!("write_file {path:?}: {e}"))?;
+                }
+            }
             std::fs::write(path, text).map_err(|e| format!("write_file {path:?}: {e}"))?;
             Ok(Value::Number(Fraction::from_i128(text.len() as i128)))
         }

@@ -1713,17 +1713,33 @@ fn bi_read_file(p: V) -> V {
     match p {
         V::S(s) => match std::fs::read_to_string(&s.text) {
             Ok(t) => V::s(t),
-            Err(e) => panic!("read_file {}: {e}", s.text),
+            Err(e) => {
+                eprintln!("read_file {}: {e}", s.text);
+                std::process::exit(1);
+            }
         },
         _ => panic!("read_file requires a string"),
     }
 }
 fn bi_write_file(p: V, text: V) -> V {
     match (p, text) {
-        (V::S(p), V::S(t)) => match std::fs::write(&p.text, &t.text) {
-            Ok(()) => vi(t.text.len() as i128),
-            Err(e) => panic!("write_file {}: {e}", p.text),
-        },
+        (V::S(p), V::S(t)) => {
+            if let Some(parent) = std::path::Path::new(&p.text).parent() {
+                if !parent.as_os_str().is_empty() {
+                    if let Err(e) = std::fs::create_dir_all(parent) {
+                        eprintln!("write_file {}: {e}", p.text);
+                        std::process::exit(1);
+                    }
+                }
+            }
+            match std::fs::write(&p.text, &t.text) {
+                Ok(()) => vi(t.text.len() as i128),
+                Err(e) => {
+                    eprintln!("write_file {}: {e}", p.text);
+                    std::process::exit(1);
+                }
+            }
+        }
         _ => panic!("write_file requires strings"),
     }
 }

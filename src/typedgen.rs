@@ -1580,11 +1580,35 @@ fn l_scan_until(s: &LS, start: i64, set: &LS) -> i64 { s.scan_str(start as usize
 #[inline(always)]
 fn l_env(name: &LS) -> LS { l_str_of(&std::env::var(&name.text).unwrap_or_default()) }
 #[inline(always)]
-fn l_read_file(p: &LS) -> LS { l_str_of(&std::fs::read_to_string(&p.text).unwrap_or_default()) }
+fn l_read_file(p: &LS) -> LS {
+    match std::fs::read_to_string(&p.text) {
+        Ok(t) => l_str_of(&t),
+        Err(e) => {
+            eprintln!("read_file {}: {e}", p.text);
+            std::process::exit(1);
+        }
+    }
+}
 #[inline(always)]
 fn l_file_exists(p: &LS) -> i64 { if std::path::Path::new(&p.text).exists() { 1 } else { 0 } }
 #[inline(always)]
-fn l_write_file(p: &LS, c: &LS) -> i64 { if std::fs::write(&p.text, &c.text).is_ok() { c.text.len() as i64 } else { -1 } }
+fn l_write_file(p: &LS, c: &LS) -> i64 {
+    if let Some(parent) = std::path::Path::new(&p.text).parent() {
+        if !parent.as_os_str().is_empty() {
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                eprintln!("write_file {}: {e}", p.text);
+                std::process::exit(1);
+            }
+        }
+    }
+    match std::fs::write(&p.text, &c.text) {
+        Ok(()) => c.text.len() as i64,
+        Err(e) => {
+            eprintln!("write_file {}: {e}", p.text);
+            std::process::exit(1);
+        }
+    }
+}
 #[inline(always)]
 fn l_join_str(arr: &Arc<Vec<LS>>, sep: &LS) -> LS {
     let mut out = String::new();

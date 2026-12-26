@@ -114,7 +114,7 @@ rustc -O /tmp/luckc.rs -o /tmp/luckc
   `lk` 驱动自编译字节一致。
 - **工程**：纯安全 Rust，无 `unsafe`（`#![forbid(unsafe_code)]`）、无第三方依赖；
   构建产物为文本汇编。
-- **I/O**：`read_file(path)`（≤ 64 MB）、`write_file(path, text)` → 字节数、
+- **I/O**：`read_file(path)`（≤ 64 MB）、`write_file(path, text)` → 字节数（自动创建父目录）、
   `file_exists(path)`、`env(name)`。`pi`/`tau`/`e` 是保留常量，不能用作变量名或
   参数名（直接报静态错误）。
 
