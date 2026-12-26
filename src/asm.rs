@@ -66,6 +66,9 @@ pub enum AsmInstr {
     /// 由高层编译器只在 rhs 不引用 x 时生成。
     AddGlobal(String),
     AddLocal(String),
+    /// `x = append(x, e)` 优化：就地 push（数组 Rc::make_mut），O(1) 摊还。
+    AppendGlobal(String),
+    AppendLocal(String),
     /// 超级指令：局部/全局变量与立即数比较（合并 LOAD_* + PUSH + CMP）。
     CmpLocal(String, CmpKind, Fraction),
     CmpGlobal(String, CmpKind, Fraction),
@@ -259,6 +262,8 @@ impl AsmInstr {
             AsmInstr::LoadGlobal(n) => format!("LOAD_GLOBAL {n}"),
             AsmInstr::AddGlobal(n) => format!("ADD_GLOBAL {n}"),
             AsmInstr::AddLocal(n) => format!("ADD_LOCAL {n}"),
+            AsmInstr::AppendGlobal(n) => format!("APPEND_GLOBAL {n}"),
+            AsmInstr::AppendLocal(n) => format!("APPEND_LOCAL {n}"),
             AsmInstr::CmpLocal(n, k, imm) => {
                 format!("LOCAL_{} {} {}", k.op_name(), n, imm.display_exact())
             }
@@ -616,7 +621,14 @@ impl<'a> Compiler<'a> {
             }
             Stmt::Set { name, expr, line } => {
                 let slot = self.resolve(name, *line)?;
-                if let Some(terms) = add_assign_terms(name, expr) {
+                if let Some(elem) = append_self_arg(name, expr) {
+                    // `x = append(x, e)`：就地 push，避免每次重建整数组。
+                    self.compile_expr(elem)?;
+                    match &slot {
+                        Slot::Global(k) => self.emit(AsmInstr::AppendGlobal(k.clone())),
+                        Slot::Local(k) => self.emit(AsmInstr::AppendLocal(k.clone())),
+                    }
+                } else if let Some(terms) = add_assign_terms(name, expr) {
                     // `x = x + t1 + t2 + ...`（且各 t 不引用 x）：逐项求出后就地累加。
                     for term in terms {
                         self.compile_expr(term)?;
@@ -679,8 +691,7 @@ impl<'a> Compiler<'a> {
             Stmt::If { cond, then_body, else_body, .. } => {
                 let else_lbl = self.new_label("else");
                 let end_lbl = self.new_label("endif");
-                self.compile_bool(cond)?;
-                self.emit(AsmInstr::Jz(else_lbl.clone()));
+                self.compile_cond_false(cond, &else_lbl)?;
                 self.compile_block(then_body, true)?;
                 self.emit(AsmInstr::Jmp(end_lbl.clone()));
                 self.emit(AsmInstr::Label(else_lbl));
@@ -695,8 +706,7 @@ impl<'a> Compiler<'a> {
                     continue_label: start.clone(),
                 });
                 self.emit(AsmInstr::Label(start.clone()));
-                self.compile_bool(cond)?;
-                self.emit(AsmInstr::Jz(end.clone()));
+                self.compile_cond_false(cond, &end)?;
                 self.compile_block(body, true)?;
                 self.emit(AsmInstr::Jmp(start));
                 self.emit(AsmInstr::Label(end));
@@ -823,6 +833,66 @@ impl<'a> Compiler<'a> {
         } else {
             self.emit(AsmInstr::LoadGlobal(name.to_string()));
         }
+    }
+
+    /// 分支式条件编译：把 `and`/`or`/`not` 直接编译成条件跳转链（不物化 1/0），
+    /// 消除每个连接词的 PUSH 1/0 + JMP + 中间标签。语义与 compile_bool 一致。
+    fn compile_cond_false(&mut self, expr: &BoolExpr, false_lbl: &str) -> Result<(), LangError> {
+        match expr {
+            BoolExpr::Compare { left, op, right, .. } => {
+                self.compile_expr(left)?;
+                self.compile_expr(right)?;
+                self.emit(cmp_instr(*op));
+                self.emit(AsmInstr::Jz(false_lbl.to_string()));
+            }
+            BoolExpr::Truthy { expr, .. } => {
+                self.compile_expr(expr)?;
+                self.emit(AsmInstr::Push(Fraction::zero()));
+                self.emit(AsmInstr::Ne);
+                self.emit(AsmInstr::Jz(false_lbl.to_string()));
+            }
+            BoolExpr::Not(inner, _) => self.compile_cond_true(inner, false_lbl)?,
+            BoolExpr::And(left, right, _) => {
+                self.compile_cond_false(left, false_lbl)?;
+                self.compile_cond_false(right, false_lbl)?;
+            }
+            BoolExpr::Or(left, right, _) => {
+                let true_lbl = self.new_label("or_true");
+                self.compile_cond_true(left, &true_lbl)?;
+                self.compile_cond_false(right, false_lbl)?;
+                self.emit(AsmInstr::Label(true_lbl));
+            }
+        }
+        Ok(())
+    }
+
+    fn compile_cond_true(&mut self, expr: &BoolExpr, true_lbl: &str) -> Result<(), LangError> {
+        match expr {
+            BoolExpr::Compare { left, op, right, .. } => {
+                self.compile_expr(left)?;
+                self.compile_expr(right)?;
+                self.emit(cmp_instr(*op));
+                self.emit(AsmInstr::Jnz(true_lbl.to_string()));
+            }
+            BoolExpr::Truthy { expr, .. } => {
+                self.compile_expr(expr)?;
+                self.emit(AsmInstr::Push(Fraction::zero()));
+                self.emit(AsmInstr::Ne);
+                self.emit(AsmInstr::Jnz(true_lbl.to_string()));
+            }
+            BoolExpr::Not(inner, _) => self.compile_cond_false(inner, true_lbl)?,
+            BoolExpr::Or(left, right, _) => {
+                self.compile_cond_true(left, true_lbl)?;
+                self.compile_cond_true(right, true_lbl)?;
+            }
+            BoolExpr::And(left, right, _) => {
+                let skip = self.new_label("and_false");
+                self.compile_cond_false(left, &skip)?;
+                self.compile_cond_true(right, true_lbl)?;
+                self.emit(AsmInstr::Label(skip));
+            }
+        }
+        Ok(())
     }
 
     fn compile_bool(&mut self, expr: &BoolExpr) -> Result<(), LangError> {
@@ -1346,6 +1416,17 @@ pub fn compile_program(program: &[Stmt], analysis: &Analysis) -> Result<Vec<AsmI
 /// 中间结果。
 const FOLD_MAX_BITS: usize = 64;
 
+fn cmp_instr(op: CmpOp) -> AsmInstr {
+    match op {
+        CmpOp::Eq => AsmInstr::Eq,
+        CmpOp::Ne => AsmInstr::Ne,
+        CmpOp::Lt => AsmInstr::Lt,
+        CmpOp::Le => AsmInstr::Le,
+        CmpOp::Gt => AsmInstr::Gt,
+        CmpOp::Ge => AsmInstr::Ge,
+    }
+}
+
 fn cmp_kind_of(ins: &AsmInstr) -> Option<CmpKind> {
     match ins {
         AsmInstr::Eq => Some(CmpKind::Eq),
@@ -1800,7 +1881,7 @@ fn fixed_stack_effect(ins: &AsmInstr) -> Option<(usize, usize)> {
         MakeStruct(_, keys) => (keys.len(), 1),
         IndexGet | PhaseAlong => (2, 1),
         SetField(..) | StoreGlobal(..) | StoreLocal(..) | Print | PrintNamed(..)
-        | AssertTrue | AddGlobal(..) | AddLocal(..) => (1, 0),
+        | AssertTrue | AddGlobal(..) | AddLocal(..) | AppendGlobal(..) | AppendLocal(..) => (1, 0),
         CmpLocal(..) | CmpGlobal(..) | LocalEqStr(..) | GlobalEqStr(..) => (0, 1),
         CmpLocalLocal(..) | CmpLocalLen(..) | LocalLen(..) => (0, 1),
         IndexLocalLocal(..) | IndexGlobalGlobal(..) | IndexLocalGlobal(..)
@@ -2214,6 +2295,7 @@ pub fn verify_asm(instrs: &[AsmInstr]) -> Result<AsmReport, LangError> {
                 }
             }
             AsmInstr::AddGlobal(name)
+            | AsmInstr::AppendGlobal(name)
             | AsmInstr::CmpGlobal(name, ..)
             | AsmInstr::GlobalEqStr(name, _)
             | AsmInstr::IndexGlobalGlobal(name, _)
@@ -2277,6 +2359,7 @@ pub fn verify_asm(instrs: &[AsmInstr]) -> Result<AsmReport, LangError> {
             }
             AsmInstr::LoadLocal(name)
             | AsmInstr::AddLocal(name)
+            | AsmInstr::AppendLocal(name)
             | AsmInstr::CmpLocal(name, ..)
             | AsmInstr::LocalEqStr(name, _)
             | AsmInstr::LocalLen(name) => {
@@ -2425,7 +2508,7 @@ fn check_asm_token_count(op: &str, len: usize) -> Result<(), String> {
         | "INDEX_GG" | "INDEX_LG" | "INDEX_GL" => exact(3),
         "KAPPA" | "PUSH" | "PUSH_STRING" | "LOAD_FIELD" | "MAKE_ARRAY"
         | "SET_FIELD" | "LOAD_GLOBAL" | "LOAD_LOCAL" | "STORE_GLOBAL"
-        | "ADD_GLOBAL" | "ADD_LOCAL"
+        | "ADD_GLOBAL" | "ADD_LOCAL" | "APPEND_GLOBAL" | "APPEND_LOCAL"
         | "STORE_LOCAL" | "JMP" | "JZ" | "JNZ" | "LABEL" | "PRINT_NAMED"
         | "PRINT_FIELD" | "PUSH_MU" | "PUSH_MASSFACTOR" | "PUSH_RCI" | "EQ_STR" | "LOCAL_LEN" => {
             exact(2)
@@ -2615,6 +2698,8 @@ pub fn parse_asm(source: &str) -> Result<Vec<AsmInstr>, LangError> {
             "LOAD_GLOBAL" => AsmInstr::LoadGlobal(need(&toks, 1, "name")?.to_string()),
             "ADD_GLOBAL" => AsmInstr::AddGlobal(need(&toks, 1, "name")?.to_string()),
             "ADD_LOCAL" => AsmInstr::AddLocal(need(&toks, 1, "name")?.to_string()),
+            "APPEND_GLOBAL" => AsmInstr::AppendGlobal(need(&toks, 1, "name")?.to_string()),
+            "APPEND_LOCAL" => AsmInstr::AppendLocal(need(&toks, 1, "name")?.to_string()),
             "LOAD_LOCAL" => AsmInstr::LoadLocal(need(&toks, 1, "name")?.to_string()),
             "STORE_GLOBAL" => AsmInstr::StoreGlobal(need(&toks, 1, "name")?.to_string()),
             "STORE_LOCAL" => AsmInstr::StoreLocal(need(&toks, 1, "name")?.to_string()),
@@ -3472,6 +3557,32 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                     .cloned()
                     .ok_or_else(|| err(format!("unknown local variable {name:?}")))?;
                 stack.push(v);
+            }
+            AsmInstr::AppendGlobal(name) | AsmInstr::AppendLocal(name) => {
+                let v = pop_value(&mut stack)?;
+                let slot: &mut Value = match ins {
+                    AsmInstr::AppendGlobal(_) => globals
+                        .get_mut(name)
+                        .ok_or_else(|| err(format!("unknown variable {name:?}")))?,
+                    _ => {
+                        let frame = frames
+                            .last_mut()
+                            .ok_or_else(|| err("APPEND_LOCAL outside function".to_string()))?;
+                        frame
+                            .locals
+                            .get_mut(name)
+                            .ok_or_else(|| err(format!("unknown local variable {name:?}")))? 
+                    }
+                };
+                match &mut *slot {
+                    Value::Array(cur) => Rc::make_mut(cur).push(v),
+                    other => {
+                        return Err(err(format!(
+                            "append requires an array, got {}",
+                            other.type_name()
+                        )))
+                    }
+                }
             }
             AsmInstr::AddGlobal(name) | AsmInstr::AddLocal(name) => {
                 let rhs = pop_value(&mut stack)?;
@@ -4447,6 +4558,7 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
             .collect();
         rows.sort_by(|a, b| b.0.cmp(&a.0));
         rows.truncate(400);
+        eprintln!("-- LUCK_PROFILE total executed: {executed} --");
         eprintln!("-- LUCK_PROFILE top instructions (count pc instruction) --");
         for (c, pc) in rows {
             eprintln!("{c}\t{pc}\t{}", render_asm(&instrs[pc..pc + 1]));
@@ -4472,6 +4584,20 @@ pub fn fluctuation_energy(region: &[usize], values: &[Fraction]) -> Fraction {
         total = total + d.clone() * d;
     }
     total
+}
+
+/// 识别 `x = append(x, e)`：append 的第一个参数就是被赋值变量本身。
+fn append_self_arg<'a>(name: &str, expr: &'a Expr) -> Option<&'a Expr> {
+    if let Expr::Call { name: cname, args, .. } = expr {
+        if cname == "append" && args.len() == 2 {
+            if let Expr::Var(v, _) = &args[0] {
+                if v == name {
+                    return Some(&args[1]);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// 识别 `x = x + t1 + t2 + ...`（左结合加法链，最左项是同一个变量 `x`），

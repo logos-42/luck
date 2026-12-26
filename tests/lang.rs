@@ -2300,3 +2300,31 @@ fn string_array_runtime_and_add_accumulation() {
     assert!(run_source("let x = chr(-1)\n").is_err());
     assert!(run_source("let x = chr(1114112)\n").is_err());
 }
+
+#[test]
+fn append_in_place_is_copy_on_write_and_cond_branch_codegen() {
+    let src = r#"
+        let xs = [1]
+        let ys = xs
+        set xs = append(xs, 2)
+        assert len(ys) == 1
+        assert len(xs) == 2
+        let s = "ab"
+        set s = s + "c"
+        assert s == "abc"
+        let n = 0
+        if n == 0 or n > 5 { print "zero" }
+        if not (n == 1) and n <= 0 { print "branch" }
+    "#;
+    let r = run(src);
+    assert_eq!(r.outputs, vec!["\"zero\" = zero", "\"branch\" = branch"]);
+    let asm = compile_source(src, "asm").unwrap();
+    assert!(asm.contains("APPEND_GLOBAL"), "{asm}");
+    assert!(asm.contains("ADD_GLOBAL"), "{asm}");
+    let parsed = parse_asm(&asm).unwrap();
+    verify_asm(&parsed).unwrap();
+    assert_eq!(
+        run_asm(&parsed).unwrap().outputs,
+        vec!["\"zero\" = zero", "\"branch\" = branch"]
+    );
+}

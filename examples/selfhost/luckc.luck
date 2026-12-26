@@ -19,7 +19,7 @@
 let TOKS = []
 let POS = 0
 let LABELS = 0
-let OUT = ""
+let OUTLINES = []
 let FUNCS = []
 let LOCALS = []
 let IN_FN = 0
@@ -222,7 +222,125 @@ fn tokenize(s) {
 
 # ── 发射器 ──────────────────────────────────────────────────────────────────
 fn emit(line) {
-  set OUT = OUT + line + "\n"
+  set OUTLINES = append(OUTLINES, line)
+}
+
+# ── 行文本工具与指令融合（holographic 局部视野融合的轻量实现）────────────
+fn is_ident(t) {
+  if len(t) == 0 {
+    return 0
+  }
+  let o = ord(t[0])
+  if o >= 97 and o <= 122 or o >= 65 and o <= 90 or o == 95 {
+    return 1
+  }
+  return 0
+}
+
+fn is_num_lit(t) {
+  if len(t) == 0 {
+    return 0
+  }
+  let o = ord(t[0])
+  if o >= 48 and o <= 57 {
+    return 1
+  }
+  return 0
+}
+
+fn is_str_lit(t) {
+  if len(t) == 0 {
+    return 0
+  }
+  if ord(t[0]) == 34 {
+    return 1
+  }
+  return 0
+}
+
+fn is_cmp_tok(t) {
+  if t == "==" or t == "!=" or t == "<" or t == "<=" or t == ">" or t == ">=" {
+    return 1
+  }
+  return 0
+}
+
+fn cmp_tok_suffix(t) {
+  if t == "==" {
+    return "EQ"
+  }
+  if t == "!=" {
+    return "NE"
+  }
+  if t == "<" {
+    return "LT"
+  }
+  if t == "<=" {
+    return "LE"
+  }
+  if t == ">" {
+    return "GT"
+  }
+  return "GE"
+}
+
+fn is_local(name) {
+  if IN_FN == 1 and in_list(LOCALS, name) == 1 {
+    return 1
+  }
+  return 0
+}
+
+# 尝试把简单比较（ident CMP num/ident/str，或 ident CMP len(ident)）直接发射成融合指令。
+# 成功返回 1（并推进 POS），否则返回 0 由通用 gen_expr 处理。
+fn try_fused_cmp() {
+  let p0 = POS
+  if p0 + 2 >= len(TOKS) {
+    return 0
+  }
+  let lhs = TOKS[p0]
+  let op = TOKS[p0 + 1]
+  if is_ident(lhs) == 0 or is_cmp_tok(op) == 0 {
+    return 0
+  }
+  if is_local(lhs) == 0 {
+    return 0
+  }
+  # ident CMP len ( ident )
+  if p0 + 5 < len(TOKS) and TOKS[p0 + 2] == "len" and TOKS[p0 + 3] == "(" and TOKS[p0 + 5] == ")" and is_ident(TOKS[p0 + 4]) == 1 and is_local(TOKS[p0 + 4]) == 1 {
+    let _e = emit("LOCAL_LEN_CMP_" + cmp_tok_suffix(op) + " " + lhs + " " + TOKS[p0 + 4])
+    set POS = p0 + 6
+    return 1
+  }
+  let rhs = TOKS[p0 + 2]
+  let suf = cmp_tok_suffix(op)
+  if is_num_lit(rhs) == 1 {
+    let _e1 = emit("LOCAL_" + suf + " " + lhs + " " + rhs)
+    set POS = p0 + 3
+    return 1
+  }
+  if is_ident(rhs) == 1 and is_local(rhs) == 1 {
+    let _e2 = emit("LOCAL_CMP_" + suf + " " + lhs + " " + rhs)
+    set POS = p0 + 3
+    return 1
+  }
+  if is_str_lit(rhs) == 1 and op == "==" {
+    let _e3 = emit("LOCAL_EQ_STR " + lhs + " " + rhs)
+    set POS = p0 + 3
+    return 1
+  }
+  return 0
+}
+
+fn join_lines(lines) {
+  let out = ""
+  let i = 0
+  let n = len(lines)
+  while i < n {
+    set out = out + lines[i] + "\n"
+    set i = i + 1
+  }
+  return out
 }
 
 fn new_label(prefix) {
@@ -431,12 +549,116 @@ fn gen_block() {
   let _c49 = expect("}")
 }
 
+# ── 分支式条件代码生成（and/or 短路成跳转链，不物化 1/0）──────────────────
+fn gen_cond_false(target) {
+  let _g = cf_or(target)
+}
+
+fn has_top_or() {
+  # 向前看：在条件结束（'{' 或语句结束）前是否有顶层 or
+  let k = POS
+  let go = 1
+  let found = 0
+  while go == 1 {
+    if k >= len(TOKS) {
+      set go = 0
+    }
+    else if TOKS[k] == "{" {
+      set go = 0
+    }
+    else if TOKS[k] == "or" {
+      set found = 1
+      set go = 0
+    }
+    else {
+      set k = k + 1
+    }
+  }
+  return found
+}
+
+fn cf_or(false_t) {
+  if has_top_or() == 0 {
+    # 单链（纯 and 或原子）：任一为假 → 跳 false_t；全真 → 落空
+    let _a = cf_not(false_t)
+    while peek_is("and") == 1 {
+      set POS = POS + 1
+      let _b = cf_not(false_t)
+    }
+  } else {
+    let end_l = new_label("orend")
+    let _a = cf_chain(end_l)
+    while peek_is("or") == 1 {
+      set POS = POS + 1
+      let _b = cf_chain(end_l)
+    }
+    let _j = emit("JMP " + false_t)
+    let _l = emit("LABEL " + end_l)
+  }
+}
+
+fn cf_chain(true_l) {
+  let skip = new_label("andfalse")
+  let _a = cf_not(skip)
+  while peek_is("and") == 1 {
+    set POS = POS + 1
+    let _b = cf_not(skip)
+  }
+  let _j = emit("JMP " + true_l)
+  let _l = emit("LABEL " + skip)
+}
+
+fn cf_not(false_t) {
+  if peek_is("not") == 1 {
+    set POS = POS + 1
+    let _x = ct_not(false_t)
+  } else {
+    let _y = cf_atom(false_t)
+  }
+}
+
+fn ct_not(true_t) {
+  if peek_is("not") == 1 {
+    set POS = POS + 1
+    let _x = cf_not(true_t)
+  } else {
+    let _y = ct_atom(true_t)
+  }
+}
+
+fn cf_atom(false_t) {
+  let fused = try_fused_cmp()
+  if fused == 0 {
+    let _e = gen_expr(1)
+    if has_tok() == 1 and cmp_kind(TOKS[POS]) == 1 {
+      let op = TOKS[POS]
+      set POS = POS + 1
+      let _e2 = gen_expr(1)
+      let _o = emit(op_instr(op))
+    }
+  }
+  let _j = emit("JZ " + false_t)
+}
+
+fn ct_atom(true_t) {
+  let fused = try_fused_cmp()
+  if fused == 0 {
+    let _e = gen_expr(1)
+    if has_tok() == 1 and cmp_kind(TOKS[POS]) == 1 {
+      let op = TOKS[POS]
+      set POS = POS + 1
+      let _e2 = gen_expr(1)
+      let _o = emit(op_instr(op))
+    }
+  }
+  let _j = emit("JNZ " + true_t)
+}
+
 fn gen_if() {
   set POS = POS + 1
-  let _c50 = gen_bool()
   let else_l = new_label("else")
   let end_l = new_label("endif")
-  let _c51 = emit("JZ " + else_l)
+  let _cf = gen_cond_false(else_l)
   let _c52 = expect("{")
   let _c53 = gen_block()
   if peek_is("else") == 1 {
@@ -461,8 +683,7 @@ fn gen_while() {
   let start_l = new_label("while")
   let end_l = new_label("endwhile")
   let _c62 = emit("LABEL " + start_l)
-  let _c63 = gen_bool()
-  let _c64 = emit("JZ " + end_l)
+  let _cf = gen_cond_false(end_l)
   let _c65 = expect("{")
   let _c66 = gen_block()
   let _c67 = emit("JMP " + start_l)
@@ -502,8 +723,42 @@ fn gen_stmt() {
     set POS = POS + 1
     let name = TOKS[POS]
     set POS = POS + 2
-    let _c69s = gen_expr(1)
-    let _c70s = store_var(name)
+    let did = 0
+    if POS + 3 < len(TOKS) and TOKS[POS] == "append" and TOKS[POS + 1] == "(" and TOKS[POS + 2] == name and TOKS[POS + 3] == "," {
+      set POS = POS + 4
+      let _e = gen_expr(1)
+      let _cl = expect(")")
+      if IN_FN == 1 and in_list(LOCALS, name) == 1 {
+        let _ap = emit("APPEND_LOCAL " + name)
+      } else {
+        let _ap2 = emit("APPEND_GLOBAL " + name)
+      }
+      set did = 1
+    }
+    if did == 0 and POS + 1 < len(TOKS) and TOKS[POS] == name and TOKS[POS + 1] == "+" {
+      # x = x + t1 + t2 ...：就地累加（ADD_LOCAL/ADD_GLOBAL）
+      set POS = POS + 2
+      let _t = gen_expr(2)
+      if is_local(name) == 1 {
+        let _a1 = emit("ADD_LOCAL " + name)
+      } else {
+        let _a2 = emit("ADD_GLOBAL " + name)
+      }
+      while has_tok() == 1 and TOKS[POS] == "+" {
+        set POS = POS + 1
+        let _t2 = gen_expr(2)
+        if is_local(name) == 1 {
+          let _a3 = emit("ADD_LOCAL " + name)
+        } else {
+          let _a4 = emit("ADD_GLOBAL " + name)
+        }
+      }
+      set did = 1
+    }
+    if did == 0 {
+      let _e = gen_expr(1)
+      let _s = store_var(name)
+    }
   }
   else if peek_is("print") == 1 {
     set POS = POS + 1
@@ -660,7 +915,7 @@ fn compile(src) {
   set TOKS = tokenize(src)
   set POS = 0
   set LABELS = 0
-  set OUT = ""
+  set OUTLINES = []
   set FUNCS = []
   set FN_NAMES = []
   set FN_PARAMS = []
@@ -672,7 +927,7 @@ fn compile(src) {
   let _c92 = gen_program()
   let _c93 = emit("HALT")
   let _c94 = gen_functions()
-  return OUT
+  return join_lines(OUTLINES)
 }
 
 # ── 驱动：读源文件 → 编译 → 写 Luck-ASM 产物 ───────────────────────────────

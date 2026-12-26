@@ -26,11 +26,12 @@ CLI around a deterministic VM and verifiable assembly backend.
   Luck-ASM backend, and resource limits. Strings and arrays are reference-counted
   (O(1) clone); string indexing is O(1) after a lazy char-offset table; the
   compiler lowers `x = x + ...` chains to in-place `ADD_GLOBAL`/`ADD_LOCAL`.
-  Self-compiling `luckc.luck` (0.98M VM instructions, under the default 1M
-  budget) takes ~0.3 s on the stack VM vs ~4 ms for the Rust compiler.
-  The optimizer also fuses typed stack-balanced superinstructions
-  (`LOCAL_CMP_*`, `LOCAL_LEN_CMP_*`, `INDEX_LL/GG/LG/GL`, `EQ_STR`, ...) and the
-  VM skips `LABEL` pseudo-instructions at run time.
+  Self-compiling `luckc.luck` takes ~0.1 s on the stack VM (~1.1M VM instructions;
+set `LUCK_MAX_STEPS>=2000000`) vs ~4 ms for the Rust compiler. Both compilers
+use branch-style boolean codegen, superinstructions (`LOCAL_CMP_*`,
+`LOCAL_LEN_CMP_*`, `INDEX_LL/GG/LG/GL`, `EQ_STR`, ...), in-place string/array
+accumulation (`ADD_*`, `APPEND_*`, copy-on-write safe) and the VM skips `LABEL`
+pseudo-instructions at run time.
 - **Engineering**: pure safe Rust, no `unsafe` (`#![forbid(unsafe_code)]`), no
   third-party crates; build artifacts are textual assembly.
 - **I/O**: `read_file(path)` (≤ 64 MB), `write_file(path, text)` → bytes,
