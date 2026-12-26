@@ -10,6 +10,7 @@ pub mod cache;
 pub mod constfold;
 pub mod fraction;
 pub mod holo;
+pub mod rustgen;
 pub mod ops;
 pub mod pnp_math;
 pub mod sectors;
@@ -176,6 +177,7 @@ pub fn compile_source(source: &str, target: &str) -> Result<String, LangError> {
             let instrs = compile_program(&optimized, &analysis)?;
             Ok(render_asm(&instrs))
         }
+        "rust" => crate::rustgen::emit_rust(&optimized).map_err(LangError::new),
         other => Err(LangError::new(format!("unknown compile target {other:?}"))),
     }
 }

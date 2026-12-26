@@ -37,6 +37,11 @@ a state-phase holographic tail-merge pass (`src/holo.rs`: key = viewType +
 scope + static stack depth, cost = factorized mass, merge only balanced pure
 windows ending in a terminator). Diagnostics: `LUCK_PROFILE=1`,
 `LUCK_SAMPLE=1`, `LUCK_HOLO=1`.
+Native backend (AOT): `lk compile prog.luck --target rust -o prog.rs` emits Rust
+source for the integer/string/array/control-flow subset (covers `luckc.luck`),
+then `rustc -O prog.rs -o prog` builds a native binary. The native `luckc`
+compiles `luckc.luck` in ~6 ms wall time with byte-identical output to the
+`lk`-driven self-compile.
 - **Engineering**: pure safe Rust, no `unsafe` (`#![forbid(unsafe_code)]`), no
   third-party crates; build artifacts are textual assembly.
 - **I/O**: `read_file(path)` (≤ 64 MB), `write_file(path, text)` → bytes,

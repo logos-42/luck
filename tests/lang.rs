@@ -2370,3 +2370,14 @@ HALT
     let r0 = run_asm(&instrs).unwrap();
     assert_eq!(r.outputs, r0.outputs);
 }
+
+#[test]
+fn native_rust_backend_subset_smoke() {
+    let src = "let a = 1\nlet b = a + 2\nprint b\n";
+    let rs = compile_source(src, "rust").unwrap();
+    assert!(rs.contains("fn main()"), "{rs}");
+    assert!(rs.contains("lits_init"), "{rs}");
+    assert!(rs.contains("add_v"), "{rs}");
+    // 不在原生子集内的构造应显式报错而不是静默降级
+    assert!(compile_source("let p = phase(1)\n", "rust").is_err());
+}

@@ -704,16 +704,19 @@ impl<'a> Compiler<'a> {
                 self.emit(AsmInstr::Label(end_lbl));
             }
             Stmt::While { cond, body, .. } => {
+                // 循环旋转：先跳到检查点，body 末尾直接落入检查点（去掉了每次迭代的回边 JMP）。
                 let start = self.new_label("while");
+                let check = self.new_label("whilecheck");
                 let end = self.new_label("endwhile");
+                self.emit(AsmInstr::Jmp(check.clone()));
+                self.emit(AsmInstr::Label(start.clone()));
                 self.loops.push(LoopCtx {
                     break_label: end.clone(),
-                    continue_label: start.clone(),
+                    continue_label: check.clone(),
                 });
-                self.emit(AsmInstr::Label(start.clone()));
-                self.compile_cond_false(cond, &end)?;
                 self.compile_block(body, true)?;
-                self.emit(AsmInstr::Jmp(start));
+                self.emit(AsmInstr::Label(check.clone()));
+                self.compile_cond_true(cond, &start)?;
                 self.emit(AsmInstr::Label(end));
                 self.loops.pop();
             }

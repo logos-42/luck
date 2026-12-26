@@ -224,6 +224,7 @@ fn cmd_compile(args: &[String]) -> Result<i32, LangError> {
     let output = match target.as_str() {
         "plan" | "luck" | "gca" => render_program(&optimized),
         "asm" | "assembly" => render_asm(&compile_program(&optimized, &analysis)?),
+        "rust" => crate::rustgen::emit_rust(&optimized).map_err(LangError::new)?,
         other => return Err(LangError::new(format!("unknown compile target {other:?}"))),
     };
     if let Some(path) = output_path {

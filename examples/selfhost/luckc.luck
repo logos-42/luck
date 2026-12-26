@@ -237,7 +237,10 @@ fn cmp_tok_suffix(t) {
 }
 
 fn is_local(name) {
-  if IN_FN == 1 and in_list(LOCALS, name) == 1 {
+  if IN_FN == 0 {
+    return 0
+  }
+  if index_of(LOCALS, name) >= 0 {
     return 1
   }
   return 0
@@ -351,10 +354,10 @@ fn cmp_kind(t) {
 fn gen_array_literal() {
   set POS = POS + 1
   let count = 0
-  while has_tok() == 1 and peek_is("]") == 0 {
+  while POS < len(TOKS) and TOKS[POS] != "]" {
     let _c5 = gen_expr(1)
     set count = count + 1
-    if peek_is(",") == 1 {
+    if POS < len(TOKS) and TOKS[POS] == "," {
       set POS = POS + 1
     }
   }
@@ -388,7 +391,7 @@ fn gen_primary() {
   else {
     set POS = POS + 1
     let nx = ""
-    if has_tok() == 1 {
+    if POS < len(TOKS) {
       set nx = TOKS[POS]
     }
     if nx == "[" and POS + 2 < len(TOKS) and TOKS[POS + 2] == "]" and is_ident(TOKS[POS + 1]) == 1 {
@@ -409,10 +412,10 @@ fn gen_primary() {
     else if nx == "(" {
       set POS = POS + 1
       let argc = 0
-      while has_tok() == 1 and TOKS[POS] != ")" {
+      while POS < len(TOKS) and TOKS[POS] != ")" {
         let _c15 = gen_expr(1)
         set argc = argc + 1
-        if has_tok() == 1 and TOKS[POS] == "," {
+        if POS < len(TOKS) and TOKS[POS] == "," {
           set POS = POS + 1
         }
       }
@@ -430,7 +433,7 @@ fn gen_primary() {
 
 fn gen_postfix() {
   let _c20 = gen_primary()
-  while peek_is("[") == 1 {
+  while POS < len(TOKS) and TOKS[POS] == "[" {
     set POS = POS + 1
     let _c21 = gen_expr(1)
     let _c22 = expect("]")
@@ -442,7 +445,7 @@ fn gen_expr(minp) {
   let _c24 = gen_postfix()
   let more = 1
   while more == 1 {
-    if has_tok() == 0 {
+    if POS >= len(TOKS) {
       set more = 0
     }
     else if prec(TOKS[POS]) >= minp and prec(TOKS[POS]) > 0 {
@@ -460,7 +463,7 @@ fn gen_expr(minp) {
 # ── 条件（and/or 短路，not，比较，裸表达式）────────────────────────────────
 fn gen_cmp() {
   let _c27 = gen_expr(1)
-  if has_tok() == 1 and cmp_kind(TOKS[POS]) == 1 {
+  if POS < len(TOKS) and cmp_kind(TOKS[POS]) == 1 {
     let op = TOKS[POS]
     set POS = POS + 1
     let _c28 = gen_expr(1)
@@ -469,7 +472,7 @@ fn gen_cmp() {
 }
 
 fn gen_not() {
-  if peek_is("not") == 1 {
+  if POS < len(TOKS) and TOKS[POS] == "not" {
     set POS = POS + 1
     let _c30 = gen_not()
     let _c31 = emit("NOT")
@@ -480,7 +483,7 @@ fn gen_not() {
 
 fn gen_and() {
   let _c33 = gen_not()
-  while peek_is("and") == 1 {
+  while POS < len(TOKS) and TOKS[POS] == "and" {
     set POS = POS + 1
     let zero_l = new_label("andz")
     let end_l = new_label("andend")
@@ -495,7 +498,7 @@ fn gen_and() {
 
 fn gen_or() {
   let _c40 = gen_and()
-  while peek_is("or") == 1 {
+  while POS < len(TOKS) and TOKS[POS] == "or" {
     set POS = POS + 1
     let one_l = new_label("orz")
     let end_l = new_label("orend")
@@ -514,7 +517,7 @@ fn gen_bool() {
 
 # ── 语句 ────────────────────────────────────────────────────────────────────
 fn gen_block() {
-  while has_tok() == 1 and peek_is("}") == 0 {
+  while POS < len(TOKS) and TOKS[POS] != "}" {
     let _c48 = gen_stmt()
   }
   let _c49 = expect("}")
@@ -552,14 +555,14 @@ fn cf_or(false_t) {
   if has_top_or() == 0 {
     # 单链（纯 and 或原子）：任一为假 → 跳 false_t；全真 → 落空
     let _a = cf_not(false_t)
-    while peek_is("and") == 1 {
+    while POS < len(TOKS) and TOKS[POS] == "and" {
       set POS = POS + 1
       let _b = cf_not(false_t)
     }
   } else {
     let end_l = new_label("orend")
     let _a = cf_chain(end_l)
-    while peek_is("or") == 1 {
+    while POS < len(TOKS) and TOKS[POS] == "or" {
       set POS = POS + 1
       let _b = cf_chain(end_l)
     }
@@ -571,7 +574,7 @@ fn cf_or(false_t) {
 fn cf_chain(true_l) {
   let skip = new_label("andfalse")
   let _a = cf_not(skip)
-  while peek_is("and") == 1 {
+  while POS < len(TOKS) and TOKS[POS] == "and" {
     set POS = POS + 1
     let _b = cf_not(skip)
   }
@@ -580,7 +583,7 @@ fn cf_chain(true_l) {
 }
 
 fn cf_not(false_t) {
-  if peek_is("not") == 1 {
+  if POS < len(TOKS) and TOKS[POS] == "not" {
     set POS = POS + 1
     let _x = ct_not(false_t)
   } else {
@@ -589,7 +592,7 @@ fn cf_not(false_t) {
 }
 
 fn ct_not(true_t) {
-  if peek_is("not") == 1 {
+  if POS < len(TOKS) and TOKS[POS] == "not" {
     set POS = POS + 1
     let _x = cf_not(true_t)
   } else {
@@ -601,7 +604,7 @@ fn cf_atom(false_t) {
   let fused = try_fused_cmp()
   if fused == 0 {
     let _e = gen_expr(1)
-    if has_tok() == 1 and cmp_kind(TOKS[POS]) == 1 {
+    if POS < len(TOKS) and cmp_kind(TOKS[POS]) == 1 {
       let op = TOKS[POS]
       set POS = POS + 1
       let _e2 = gen_expr(1)
@@ -615,7 +618,7 @@ fn ct_atom(true_t) {
   let fused = try_fused_cmp()
   if fused == 0 {
     let _e = gen_expr(1)
-    if has_tok() == 1 and cmp_kind(TOKS[POS]) == 1 {
+    if POS < len(TOKS) and cmp_kind(TOKS[POS]) == 1 {
       let op = TOKS[POS]
       set POS = POS + 1
       let _e2 = gen_expr(1)
@@ -632,11 +635,11 @@ fn gen_if() {
   let _cf = gen_cond_false(else_l)
   let _c52 = expect("{")
   let _c53 = gen_block()
-  if peek_is("else") == 1 {
+  if POS < len(TOKS) and TOKS[POS] == "else" {
     set POS = POS + 1
     let _c54 = emit("JMP " + end_l)
     let _c55 = emit("LABEL " + else_l)
-    if peek_is("if") == 1 {
+    if POS < len(TOKS) and TOKS[POS] == "if" {
       let _c56 = gen_if()
     } else {
       let _c57 = expect("{")
@@ -667,7 +670,7 @@ fn gen_while() {
 
 fn skip_fn() {
   set POS = POS + 1
-  while has_tok() == 1 and TOKS[POS] != "{" {
+  while POS < len(TOKS) and TOKS[POS] != "{" {
     set POS = POS + 1
   }
   set POS = POS + 1
@@ -685,7 +688,7 @@ fn skip_fn() {
 
 fn gen_stmt() {
   let st = ""
-  if has_tok() == 1 {
+  if POS < len(TOKS) {
     set st = TOKS[POS]
   }
   if st == "let" {
@@ -723,7 +726,7 @@ fn gen_stmt() {
       } else {
         let _a2 = emit("ADD_GLOBAL " + name)
       }
-      while has_tok() == 1 and TOKS[POS] == "+" {
+      while POS < len(TOKS) and TOKS[POS] == "+" {
         set POS = POS + 1
         let _t2 = gen_expr(2)
         if is_local(name) == 1 {
@@ -744,7 +747,7 @@ fn gen_stmt() {
       } else {
         let _d2 = emit("ADD_GLOBAL " + name)
       }
-      while has_tok() == 1 and TOKS[POS] == "-" {
+      while POS < len(TOKS) and TOKS[POS] == "-" {
         set POS = POS + 1
         let _dt2 = gen_expr(2)
         let _ng2 = emit("NEG")
@@ -806,10 +809,10 @@ fn scan_fn() {
   set POS = POS + 1
   let params = []
   let _c80 = expect("(")
-  while has_tok() == 1 and peek_is(")") == 0 {
+  while POS < len(TOKS) and TOKS[POS] != ")" {
     set params = append(params, TOKS[POS])
     set POS = POS + 1
-    if peek_is(",") == 1 {
+    if POS < len(TOKS) and TOKS[POS] == "," {
       set POS = POS + 1
     }
   }

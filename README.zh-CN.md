@@ -29,6 +29,10 @@ Luck 用于数学建模、形式验证与语言实验，**不是**通用工程�
   代价 = 因子化质量，只合并以终止指令收尾的平衡纯窗口）。
   诊断：`LUCK_PROFILE=1`（指令计数）、`LUCK_SAMPLE=1`（按 pc 的墙钟采样）、
   `LUCK_HOLO=1`（各尺度层合并统计与相位 Z3 分桶）。
+  原生后端（AOT）：`lk compile prog.luck --target rust -o prog.rs` 对整数/字符串/
+  数组/控制流子集（覆盖 `luckc.luck`）生成 Rust 源码，`rustc -O prog.rs -o prog`
+  编译成原生二进制；原生 `luckc` 编译 `luckc.luck` 约 6 ms 墙钟，产物与
+  `lk` 驱动自编译字节一致。
 - **工程**：纯安全 Rust，无 `unsafe`（`#![forbid(unsafe_code)]`）、无第三方依赖；
   构建产物为文本汇编。
 - **I/O**：`read_file(path)`（≤ 64 MB）、`write_file(path, text)` → 字节数、
