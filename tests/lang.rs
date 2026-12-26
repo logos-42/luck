@@ -2328,3 +2328,45 @@ fn append_in_place_is_copy_on_write_and_cond_branch_codegen() {
         vec!["\"zero\" = zero", "\"branch\" = branch"]
     );
 }
+
+#[test]
+fn holographic_scale_tail_merge_is_state_phase_safe() {
+    // 两个分支具有完全相同的平衡尾部（同样的作用域与入口栈深/相位 Z3）→ 应共享尾部。
+    let src = "\
+PUSH 0
+STORE_GLOBAL x
+LOAD_GLOBAL x
+JZ L1
+PUSH 10
+STORE_GLOBAL a
+LOAD_GLOBAL a
+PUSH 1
+ADD
+STORE_GLOBAL b
+JMP END
+LABEL L1
+PUSH 20
+STORE_GLOBAL a
+LOAD_GLOBAL a
+PUSH 1
+ADD
+STORE_GLOBAL b
+JMP END
+PUSH 0
+LABEL END
+LOAD_GLOBAL b
+PRINT
+HALT
+";
+    let instrs = parse_asm(src).unwrap();
+    let opt = crate::asm::optimize_asm(&instrs);
+    let text = crate::asm::render_asm(&opt);
+    assert!(text.contains("holo_tail_"), "{text}");
+    assert!(opt.len() < instrs.len(), "tail merge should remove instructions");
+    verify_asm(&opt).unwrap();
+    let r = run_asm(&opt).unwrap();
+    assert_eq!(r.outputs, vec!["21".to_string()]);
+    // 原程序（未合并）结果必须相同
+    let r0 = run_asm(&instrs).unwrap();
+    assert_eq!(r.outputs, r0.outputs);
+}

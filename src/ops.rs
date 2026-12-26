@@ -418,6 +418,25 @@ fn complex_sum_phases(phases: Vec<PhaseValue>, weights: Vec<f64>, normals: Optio
     })
 }
 
+/// 扫描原语实现：ASCII 串走字节索引快路径（char 索引 == 字节索引），
+/// 非 ASCII 回退到 char 向量。
+fn scan_run(text: &crate::value::StrData, start: usize, charset: &str, want_in: bool) -> usize {
+    if text.is_ascii() {
+        let bytes = text.as_str().as_bytes();
+        let mut mask = [false; 256];
+        for b in charset.bytes() {
+            mask[b as usize] = true;
+        }
+        let mut j = start.min(bytes.len());
+        while j < bytes.len() && mask[bytes[j] as usize] == want_in {
+            j += 1;
+        }
+        j
+    } else {
+        text.scan_chars(start, charset, want_in)
+    }
+}
+
 pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
     if crate::phase::is_builtin(name) {
         return crate::phase::call(name, args);
@@ -502,6 +521,70 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
                 }
             };
             Ok(Value::string(std::env::var(key).unwrap_or_default()))
+        }
+        // 词法扫描原语：把"按字符集推进"的循环下沉到原生实现，
+        // 供自举编译器 tokenizer 使用（O(run) 原生，替代 VM 里每字符数十条指令）。
+        "index_of" => {
+            expect_args(&args, 2, name)?;
+            match &args[0] {
+                Value::Array(a) => {
+                    let idx = a
+                        .iter()
+                        .position(|v| v == &args[1])
+                        .map(|i| i as i128)
+                        .unwrap_or(-1);
+                    Ok(Value::Number(Fraction::from_i128(idx)))
+                }
+                Value::String(sv) => match &args[1] {
+                    Value::String(needle) => {
+                        let idx = if needle.as_str().is_empty() {
+                            0i128
+                        } else {
+                            sv.as_str()
+                                .find(needle.as_str())
+                                .map(|b| sv.as_str()[..b].chars().count() as i128)
+                                .unwrap_or(-1)
+                        };
+                        Ok(Value::Number(Fraction::from_i128(idx)))
+                    }
+                    other => Err(format!(
+                        "index_of string haystack requires a string needle, got {}",
+                        other.type_name()
+                    )),
+                },
+                other => Err(format!(
+                    "index_of requires an array or string, got {}",
+                    other.type_name()
+                )),
+            }
+        }
+        "scan_span" => {
+            expect_args(&args, 3, name)?;
+            let text = match &args[0] {
+                Value::String(s) => s.clone(),
+                other => return Err(format!("scan_span requires a string, got {}", other.type_name())),
+            };
+            let start = into_num(args[1].clone(), "scan_span start")?.to_nonneg_integer(usize::MAX)?;
+            let allowed = match &args[2] {
+                Value::String(a) => a.as_str().to_string(),
+                other => return Err(format!("scan_span requires a string charset, got {}", other.type_name())),
+            };
+            let j = scan_run(&text, start, &allowed, true);
+            Ok(Value::Number(Fraction::from_i128(j as i128)))
+        }
+        "scan_until" => {
+            expect_args(&args, 3, name)?;
+            let text = match &args[0] {
+                Value::String(s) => s.clone(),
+                other => return Err(format!("scan_until requires a string, got {}", other.type_name())),
+            };
+            let start = into_num(args[1].clone(), "scan_until start")?.to_nonneg_integer(usize::MAX)?;
+            let stops = match &args[2] {
+                Value::String(a) => a.as_str().to_string(),
+                other => return Err(format!("scan_until requires a string charset, got {}", other.type_name())),
+            };
+            let j = scan_run(&text, start, &stops, false);
+            Ok(Value::Number(Fraction::from_i128(j as i128)))
         }
         "ord" => {
             expect_args(&args, 1, name)?;
@@ -613,11 +696,11 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
                     Ok(Value::array(a[start..end].to_vec()))
                 }
                 Value::String(s) => {
-                    let chars: Vec<char> = s.as_str().chars().collect();
-                    if end > chars.len() {
-                        return Err(format!("slice end {end} out of bounds (length {})", chars.len()));
+                    let total = s.char_len_fast();
+                    if end > total {
+                        return Err(format!("slice end {end} out of bounds (length {total})"));
                     }
-                    Ok(Value::string(chars[start..end].iter().collect::<String>()))
+                    Ok(Value::string(s.slice_chars(start, end)))
                 }
                 other => Err(format!("slice requires an array or string, got {}", other.type_name())),
             }

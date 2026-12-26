@@ -443,6 +443,8 @@ fn quote_asm(s: &str) -> String {
             '\\' => out.push_str("\\\\"),
             '"' => out.push_str("\\\""),
             '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
             _ => out.push(ch),
         }
     }
@@ -629,9 +631,12 @@ impl<'a> Compiler<'a> {
                         Slot::Local(k) => self.emit(AsmInstr::AppendLocal(k.clone())),
                     }
                 } else if let Some(terms) = add_assign_terms(name, expr) {
-                    // `x = x + t1 + t2 + ...`（且各 t 不引用 x）：逐项求出后就地累加。
-                    for term in terms {
+                    // `x = x + t1 - t2 + ...`（且各 t 不引用 x）：逐项求出后就地累加。
+                    for (term, is_sub) in terms {
                         self.compile_expr(term)?;
+                        if is_sub {
+                            self.emit(AsmInstr::Neg);
+                        }
                         match &slot {
                             Slot::Global(k) => self.emit(AsmInstr::AddGlobal(k.clone())),
                             Slot::Local(k) => self.emit(AsmInstr::AddLocal(k.clone())),
@@ -1708,7 +1713,7 @@ pub fn optimize_asm(instrs: &[AsmInstr]) -> Vec<AsmInstr> {
             i += 1;
         }
         if !changed {
-            return out;
+            return crate::holo::holographic_tail_merge(&out);
         }
         current = out;
     }
@@ -1740,6 +1745,8 @@ fn split_asm_line(line: &str) -> Result<Vec<String>, LangError> {
                     match next {
                         'n' => s.push('\n'),
                         't' => s.push('\t'),
+                        'r' => s.push('\r'),
+                        '0' => s.push('\0'),
                         '"' => s.push('"'),
                         '\\' => s.push('\\'),
                         _ => {
@@ -1869,7 +1876,7 @@ fn check_stack_target(
 }
 
 /// 返回非控制流、非动态维数指令的固定栈效果 `(弹出数, 压入数)`。
-fn fixed_stack_effect(ins: &AsmInstr) -> Option<(usize, usize)> {
+pub(crate) fn fixed_stack_effect(ins: &AsmInstr) -> Option<(usize, usize)> {
     use AsmInstr::*;
     Some(match ins {
         Field(..) | Region(..) | Snapshot(..) | Mu(..) | Kappa(..) | Flatten(..)
@@ -3283,6 +3290,11 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
     // 可选执行剖面：LUCK_PROFILE=1 时按 pc 统计执行次数，结束时输出热指令到 stderr。
     let profile = std::env::var("LUCK_PROFILE").is_ok();
     let mut pc_counts: Vec<u64> = if profile { vec![0; instrs.len()] } else { Vec::new() };
+    // 可选时间采样（LUCK_SAMPLE=1）：粗粒度归因到上次执行的 pc，定位"指令少但慢"的热点。
+    let sample = std::env::var("LUCK_SAMPLE").is_ok();
+    let mut time_by_pc: BTreeMap<usize, u128> = BTreeMap::new();
+    let mut last_sample = std::time::Instant::now();
+    let mut prev_sample_pc: usize = usize::MAX;
     let default_field = "flow".to_string();
 
     let err = |msg: String| LangError::new(msg);
@@ -3301,6 +3313,17 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
         executed += 1;
         if profile {
             pc_counts[pc] += 1;
+        }
+        if sample {
+            let now = std::time::Instant::now();
+            if prev_sample_pc != usize::MAX {
+                let dt = now.duration_since(last_sample).as_nanos();
+                if dt > 2000 {
+                    *time_by_pc.entry(prev_sample_pc).or_insert(0) += dt;
+                }
+            }
+            last_sample = now;
+            prev_sample_pc = pc;
         }
         if executed > config.max_steps {
             return Err(err(format!(
@@ -4549,6 +4572,16 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
         return Err(err("function did not return".to_string()));
     }
 
+    if sample {
+        let mut rows: Vec<(u128, usize)> = time_by_pc.iter().map(|(pc, ns)| (*ns, *pc)).collect();
+        rows.sort_by(|a, b| b.0.cmp(&a.0));
+        rows.truncate(30);
+        eprintln!("-- LUCK_SAMPLE top pcs by wall ns --");
+        for (ns, pc) in rows {
+            let ins = &instrs[pc];
+            eprintln!("{ns}\t{pc}\t{}", render_asm(std::slice::from_ref(ins)));
+        }
+    }
     if profile {
         let mut rows: Vec<(u64, usize)> = pc_counts
             .iter()
@@ -4602,20 +4635,25 @@ fn append_self_arg<'a>(name: &str, expr: &'a Expr) -> Option<&'a Expr> {
 
 /// 识别 `x = x + t1 + t2 + ...`（左结合加法链，最左项是同一个变量 `x`），
 /// 且每个加项都不引用 `x`（保证右值先算后写回的语义不变）。
-fn add_assign_terms<'a>(name: &str, expr: &'a Expr) -> Option<Vec<&'a Expr>> {
-    let mut terms: Vec<&Expr> = Vec::new();
+fn add_assign_terms<'a>(name: &str, expr: &'a Expr) -> Option<Vec<(&'a Expr, bool)>> {
+    // 每项 (term, is_sub)：识别 x = x + a - b + c ...
+    let mut terms: Vec<(&Expr, bool)> = Vec::new();
     let mut cur = expr;
     loop {
         match cur {
             Expr::Binary { op: BinOp::Add, left, right, .. } => {
-                terms.push(right.as_ref());
+                terms.push((right.as_ref(), false));
+                cur = left.as_ref();
+            }
+            Expr::Binary { op: BinOp::Sub, left, right, .. } => {
+                terms.push((right.as_ref(), true));
                 cur = left.as_ref();
             }
             Expr::Var(v, _) if v == name => {
                 if terms.is_empty() {
                     return None;
                 }
-                if terms.iter().any(|t| expr_mentions_var(t, name)) {
+                if terms.iter().any(|(t, _)| expr_mentions_var(t, name)) {
                     return None;
                 }
                 terms.reverse();

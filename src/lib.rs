@@ -9,6 +9,7 @@ pub mod ast;
 pub mod cache;
 pub mod constfold;
 pub mod fraction;
+pub mod holo;
 pub mod ops;
 pub mod pnp_math;
 pub mod sectors;

@@ -13,13 +13,66 @@ use crate::fraction::Fraction;
 pub struct StrData {
     pub text: String,
     offsets: RefCell<Option<Vec<u32>>>,
+    /// 是否纯 ASCII（创建时计算一次；扫描原语据此走字节快路径，char 索引 == 字节索引）。
+    ascii: bool,
 }
 
 impl StrData {
     pub fn new(text: String) -> Self {
+        let ascii = text.is_ascii();
         Self {
             text,
             offsets: RefCell::new(None),
+            ascii,
+        }
+    }
+
+    pub fn is_ascii(&self) -> bool {
+        self.ascii
+    }
+
+    /// 按字符下标取子串；ASCII 直接字节切片 O(len)（无需从头数字符）。
+    pub fn slice_chars(&self, start: usize, end: usize) -> String {
+        if self.ascii {
+            self.text[start..end].to_string()
+        } else {
+            self.text.chars().skip(start).take(end - start).collect()
+        }
+    }
+
+    /// 从字符下标 `start` 起按字符集扫描（供 scan_span/scan_until 使用）。
+    /// 首次调用构建 char→byte 偏移表（O(n) 一次），之后每次扫描 O(run)。
+    pub fn scan_chars(&self, start: usize, charset: &str, want_in: bool) -> usize {
+        if self.offsets.borrow().is_none() {
+            let mut v: Vec<u32> = self.text.char_indices().map(|(b, _)| b as u32).collect();
+            v.push(self.text.len() as u32);
+            *self.offsets.borrow_mut() = Some(v);
+        }
+        let offs = self.offsets.borrow();
+        let offs = offs.as_ref().unwrap();
+        let total = offs.len() - 1;
+        let set: Vec<char> = charset.chars().collect();
+        let mut j = start.min(total);
+        while j < total {
+            let ch = self.text[offs[j] as usize..offs[j + 1] as usize]
+                .chars()
+                .next()
+                .unwrap();
+            if set.contains(&ch) == want_in {
+                j += 1;
+            } else {
+                break;
+            }
+        }
+        j
+    }
+
+    /// 字符长度；ASCII 为 O(1)。
+    pub fn char_len_fast(&self) -> usize {
+        if self.ascii {
+            self.text.len()
+        } else {
+            self.char_len()
         }
     }
 

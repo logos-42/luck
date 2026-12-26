@@ -20,6 +20,8 @@ let TOKS = []
 let POS = 0
 let LABELS = 0
 let OUTLINES = []
+let LOOP_BR = []
+let LOOP_CO = []
 let FUNCS = []
 let LOCALS = []
 let IN_FN = 0
@@ -38,12 +40,9 @@ fn is_digit(c) {
 }
 
 fn in_list(arr, x) {
-  let i = 0
-  while i < len(arr) {
-    if arr[i] == x {
-      return 1
-    }
-    set i = i + 1
+  # 下沉到原生 index_of（避免 VM 循环扫描）
+  if index_of(arr, x) >= 0 {
+    return 1
   }
   return 0
 }
@@ -110,24 +109,14 @@ fn tokenize(s) {
   while i < n {
     let oc = ord(s[i])
     if oc == 32 or oc == 9 or oc == 10 or oc == 13 or oc == 59 {
-      set i = i + 1
+      set i = scan_span(s, i, " \t\n\r;")
     }
     else if oc == 35 {
-      # '#' 行注释
-      let j = i
-      while j < n and ord(s[j]) != 10 {
-        set j = j + 1
-      }
-      set i = j
+      set i = scan_until(s, i, "\n")
     }
     else if oc == 47 {
-      # '/' 或 '//' 行注释
       if i + 1 < n and ord(s[i + 1]) == 47 {
-        let j = i
-        while j < n and ord(s[j]) != 10 {
-          set j = j + 1
-        }
-        set i = j
+        set i = scan_until(s, i, "\n")
       } else {
         set toks = append(toks, "/")
         set i = i + 1
@@ -135,26 +124,21 @@ fn tokenize(s) {
     }
     else if oc == 34 {
       # 字符串字面量（保留转义）
-      let j = i + 1
       let t = "\""
-      let go = 1
-      while go == 1 {
-        if j >= n {
-          set go = 0
+      let j = i + 1
+      while j < n {
+        let k = scan_until(s, j, "\"\\")
+        set t = t + slice(s, j, k)
+        if k >= n {
+          set j = k
+          break
         }
-        else {
-          let d = ord(s[j])
-          if d == 34 {
-            set go = 0
-          }
-          else if d == 92 and j + 1 < n {
-            set t = t + s[j] + s[j + 1]
-            set j = j + 2
-          }
-          else {
-            set t = t + s[j]
-            set j = j + 1
-          }
+        if ord(s[k]) == 92 and k + 1 < n {
+          set t = t + slice(s, k, k + 2)
+          set j = k + 2
+        } else {
+          set j = k
+          break
         }
       }
       set t = t + "\""
@@ -162,45 +146,13 @@ fn tokenize(s) {
       set i = j + 1
     }
     else if oc >= 48 and oc <= 57 {
-      let j = i
-      let t = ""
-      let go = 1
-      while go == 1 {
-        if j >= n {
-          set go = 0
-        }
-        else {
-          let d = ord(s[j])
-          if d >= 48 and d <= 57 {
-            set t = t + s[j]
-            set j = j + 1
-          } else {
-            set go = 0
-          }
-        }
-      }
-      set toks = append(toks, t)
+      let j = scan_span(s, i, "0123456789")
+      set toks = append(toks, slice(s, i, j))
       set i = j
     }
     else if oc >= 97 and oc <= 122 or oc >= 65 and oc <= 90 or oc == 95 {
-      let j = i
-      let t = ""
-      let go = 1
-      while go == 1 {
-        if j >= n {
-          set go = 0
-        }
-        else {
-          let d = ord(s[j])
-          if d >= 48 and d <= 57 or d >= 97 and d <= 122 or d >= 65 and d <= 90 or d == 95 {
-            set t = t + s[j]
-            set j = j + 1
-          } else {
-            set go = 0
-          }
-        }
-      }
-      set toks = append(toks, t)
+      let j = scan_span(s, i, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
+      set toks = append(toks, slice(s, i, j))
       set i = j
     }
     else {
@@ -435,7 +387,16 @@ fn gen_primary() {
   }
   else {
     set POS = POS + 1
-    if has_tok() == 1 and TOKS[POS] == "(" {
+    let nx = ""
+    if has_tok() == 1 {
+      set nx = TOKS[POS]
+    }
+    if nx == "[" and POS + 2 < len(TOKS) and TOKS[POS + 2] == "]" and is_ident(TOKS[POS + 1]) == 1 and is_local(t) == 1 and is_local(TOKS[POS + 1]) == 1 {
+      let ix = TOKS[POS + 1]
+      set POS = POS + 3
+      let _ixf = emit("INDEX_LL " + t + " " + ix)
+    }
+    else if nx == "(" {
       set POS = POS + 1
       let argc = 0
       while has_tok() == 1 and TOKS[POS] != ")" {
@@ -685,7 +646,11 @@ fn gen_while() {
   let _c62 = emit("LABEL " + start_l)
   let _cf = gen_cond_false(end_l)
   let _c65 = expect("{")
+  set LOOP_BR = append(LOOP_BR, end_l)
+  set LOOP_CO = append(LOOP_CO, start_l)
   let _c66 = gen_block()
+  set LOOP_BR = slice(LOOP_BR, 0, len(LOOP_BR) - 1)
+  set LOOP_CO = slice(LOOP_CO, 0, len(LOOP_CO) - 1)
   let _c67 = emit("JMP " + start_l)
   let _c68 = emit("LABEL " + end_l)
 }
@@ -755,6 +720,28 @@ fn gen_stmt() {
       }
       set did = 1
     }
+    if did == 0 and POS + 1 < len(TOKS) and TOKS[POS] == name and TOKS[POS + 1] == "-" {
+      # x = x - t：求值后取负再就地累加
+      set POS = POS + 2
+      let _dt = gen_expr(2)
+      let _ng = emit("NEG")
+      if is_local(name) == 1 {
+        let _d1 = emit("ADD_LOCAL " + name)
+      } else {
+        let _d2 = emit("ADD_GLOBAL " + name)
+      }
+      while has_tok() == 1 and TOKS[POS] == "-" {
+        set POS = POS + 1
+        let _dt2 = gen_expr(2)
+        let _ng2 = emit("NEG")
+        if is_local(name) == 1 {
+          let _d3 = emit("ADD_LOCAL " + name)
+        } else {
+          let _d4 = emit("ADD_GLOBAL " + name)
+        }
+      }
+      set did = 1
+    }
     if did == 0 {
       let _e = gen_expr(1)
       let _s = store_var(name)
@@ -781,6 +768,14 @@ fn gen_stmt() {
   }
   else if peek_is("while") == 1 {
     let _c78 = gen_while()
+  }
+  else if peek_is("break") == 1 {
+    set POS = POS + 1
+    let _br = emit("JMP " + LOOP_BR[len(LOOP_BR) - 1])
+  }
+  else if peek_is("continue") == 1 {
+    set POS = POS + 1
+    let _co = emit("JMP " + LOOP_CO[len(LOOP_CO) - 1])
   }
   else if peek_is("fn") == 1 {
     let _c79 = skip_fn()
@@ -916,6 +911,8 @@ fn compile(src) {
   set POS = 0
   set LABELS = 0
   set OUTLINES = []
+  set LOOP_BR = []
+  set LOOP_CO = []
   set FUNCS = []
   set FN_NAMES = []
   set FN_PARAMS = []

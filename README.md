@@ -26,12 +26,17 @@ CLI around a deterministic VM and verifiable assembly backend.
   Luck-ASM backend, and resource limits. Strings and arrays are reference-counted
   (O(1) clone); string indexing is O(1) after a lazy char-offset table; the
   compiler lowers `x = x + ...` chains to in-place `ADD_GLOBAL`/`ADD_LOCAL`.
-  Self-compiling `luckc.luck` takes ~0.1 s on the stack VM (~1.1M VM instructions;
-set `LUCK_MAX_STEPS>=2000000`) vs ~4 ms for the Rust compiler. Both compilers
-use branch-style boolean codegen, superinstructions (`LOCAL_CMP_*`,
-`LOCAL_LEN_CMP_*`, `INDEX_LL/GG/LG/GL`, `EQ_STR`, ...), in-place string/array
-accumulation (`ADD_*`, `APPEND_*`, copy-on-write safe) and the VM skips `LABEL`
-pseudo-instructions at run time.
+  Self-compiling `luckc.luck` takes ~0.08 s on the stack VM (843,735 VM
+instructions; fits the default 1,000,000-step budget) vs ~4 ms for the Rust
+compiler. Both compilers use branch-style boolean codegen, superinstructions
+(`LOCAL_CMP_*`, `LOCAL_LEN_CMP_*`, `INDEX_LL/GG/LG/GL`, `EQ_STR`, ...),
+in-place string/array accumulation (`ADD_*`, `APPEND_*`, copy-on-write safe),
+and the VM skips `LABEL` pseudo-instructions at run time. Lexer primitives
+`scan_span` / `scan_until` / `index_of` are native builtins. The optimizer has
+a state-phase holographic tail-merge pass (`src/holo.rs`: key = viewType +
+scope + static stack depth, cost = factorized mass, merge only balanced pure
+windows ending in a terminator). Diagnostics: `LUCK_PROFILE=1`,
+`LUCK_SAMPLE=1`, `LUCK_HOLO=1`.
 - **Engineering**: pure safe Rust, no `unsafe` (`#![forbid(unsafe_code)]`), no
   third-party crates; build artifacts are textual assembly.
 - **I/O**: `read_file(path)` (≤ 64 MB), `write_file(path, text)` → bytes,

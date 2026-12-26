@@ -694,7 +694,7 @@ pub fn builtin_arity(name: &str) -> Option<usize> {
         | "atan2" | "complex" | "polar" | "gamma" | "rapidity" | "gordon_tx"
         | "gordon_det" | "norm2"
         | "section" | "phase_combine" | "get" | "has_field" | "append" | "concat"
-        | "range" | "validate_len" | "tensor" | "tensor_get" | "tensor_add"
+        | "range" | "validate_len" | "tensor" | "tensor_get" | "tensor_add" | "index_of"
         | "tensor_scale" | "matmul" | "outer" | "tensor_reshape"
         | "phase_projection" | "phase_rotate" | "assert_len" | "assert_shape"
         | "tensor_permute" | "tensor_dot" | "heat_step" => Some(2),
@@ -702,6 +702,7 @@ pub fn builtin_arity(name: &str) -> Option<usize> {
         | "newtonian_phi" | "escape_velocity" | "orbital_velocity"
         | "schwarzschild_radius" | "norm3"
         | "slice" | "close" | "assert_close" | "diffuse" | "tensor_contract"
+        | "scan_span" | "scan_until"
         | "assert_in_range" | "christoffel_symbols" | "laplacian_2d"
         | "pde_heat" | "advect" | "tensor_update" | "ring_mass_spectrum"
         | "mass_ladder" => Some(3),
