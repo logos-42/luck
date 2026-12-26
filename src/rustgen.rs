@@ -1030,7 +1030,7 @@ fn bi_next_token(sv: V, start: V) -> V {
     let mut i = (start.as_i() as usize).min(n);
     loop {
         if i >= n {
-            return V::arr(vec![V::I(n as i128), V::s_raw("")]);
+            return V::arr(vec![V::I(n as i128), V::s_raw(""), V::I(23)]);
         }
         let cl = s.char_at(i).map(cc_of).unwrap_or(0);
         if cl == 0 {
@@ -1041,7 +1041,7 @@ fn bi_next_token(sv: V, start: V) -> V {
             if i + 1 < n && s.char_at(i + 1).map(cc_of) == Some(4) {
                 i = s.scan_str(i, "\n", false);
             } else {
-                return V::arr(vec![V::I((i + 1) as i128), V::s_raw("/")]);
+                return V::arr(vec![V::I((i + 1) as i128), V::s_raw("/"), V::I(12)]);
             }
         } else {
             break;
@@ -1054,11 +1054,19 @@ fn bi_next_token(sv: V, start: V) -> V {
             "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_",
             true,
         );
-        return V::arr(vec![V::I(j as i128), V::s(s.slice_chars(i, j))]);
+        return V::arr(vec![
+            V::I(j as i128),
+            V::s(s.slice_chars(i, j)),
+            V::I(0),
+        ]);
     }
     if cl == 2 {
         let j = s.scan_str(i, "0123456789", true);
-        return V::arr(vec![V::I(j as i128), V::s(s.slice_chars(i, j))]);
+        return V::arr(vec![
+            V::I(j as i128),
+            V::s(s.slice_chars(i, j)),
+            V::I(1),
+        ]);
     }
     if cl == 3 {
         let mut t = String::from("\"");
@@ -1079,17 +1087,43 @@ fn bi_next_token(sv: V, start: V) -> V {
             }
         }
         t.push('"');
-        return V::arr(vec![V::I((j + 1) as i128), V::s(t)]);
+        return V::arr(vec![V::I((j + 1) as i128), V::s(t), V::I(2)]);
     }
     let c1 = s.char_at(i).map(|c| c.to_string()).unwrap_or_default();
     if i + 1 < n {
         let c2 = s.char_at(i + 1).map(|c| c.to_string()).unwrap_or_default();
         let two = format!("{c1}{c2}");
-        if two == "<=" || two == ">=" || two == "==" || two == "!=" {
-            return V::arr(vec![V::I((i + 2) as i128), V::s(two)]);
+        let two_kind = match two.as_str() {
+            "==" => Some(3),
+            "!=" => Some(4),
+            "<=" => Some(6),
+            ">=" => Some(8),
+            _ => None,
+        };
+        if let Some(kd) = two_kind {
+            return V::arr(vec![V::I((i + 2) as i128), V::s(two), V::I(kd)]);
         }
     }
-    V::arr(vec![V::I((i + 1) as i128), V::s(c1)])
+    let kd = match c1.as_str() {
+        "<" => 5,
+        ">" => 7,
+        "+" => 9,
+        "-" => 10,
+        "*" => 11,
+        "/" => 12,
+        "%" => 13,
+        "(" => 14,
+        ")" => 15,
+        "[" => 16,
+        "]" => 17,
+        "{" => 18,
+        "}" => 19,
+        "," => 20,
+        "." => 21,
+        "=" => 22,
+        _ => 23,
+    };
+    V::arr(vec![V::I((i + 1) as i128), V::s(c1), V::I(kd)])
 }
 
 fn bi_env(name: V) -> V {

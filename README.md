@@ -51,12 +51,12 @@ CLI around a deterministic VM and verifiable assembly backend.
   checks the closed 1-form identity; `hull_average` is the boundary-table
   average. The boundary-table/1-bit projection idea is also used by the
   `next_token(s, i)` lexer primitive ([next, text] boundary lookup), which
-  shrinks the self-compiled tokenizer and stage2 to 427,028 VM instructions.
+  shrinks the self-compiled tokenizer and stage2 to 403,116 VM instructions.
 - **Runtime**: static analysis, constant-folding optimization, a verifiable
   Luck-ASM backend, and resource limits. Strings and arrays are reference-counted
   (O(1) clone); string indexing is O(1) after a lazy char-offset table; the
   compiler lowers `x = x + ...` chains to in-place `ADD_GLOBAL`/`ADD_LOCAL`.
-  Self-compiling `luckc.luck` takes ~0.08 s on the stack VM (346,363 VM
+  Self-compiling `luckc.luck` takes ~0.08 s on the stack VM (333,341 VM
 instructions; fits the default 1,000,000-step budget)
 compiler. Both compilers use branch-style boolean codegen, superinstructions
 (`LOCAL_CMP_*`, `LOCAL_LEN_CMP_*`, `INDEX_LL/GG/LG/GL`, `EQ_STR`, ...),

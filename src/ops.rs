@@ -475,12 +475,12 @@ fn str_class_at(text: &crate::value::StrData, idx: usize) -> i128 {
 /// 无 token 时 `token_text` 为空串且 next = 字符长度）。语义与 luckc 的 tokenize 逐字节一致：
 /// 空白(空格\t\n\r;)跳过、# 与 // 到行尾注释、字符串保留转义原样（含两端引号）、
 /// 数字/标识符取扫描跨度、双字符比较符 <= >= == !=、其余单字符。
-fn lex_next_token(text: &crate::value::StrData, start: usize) -> (usize, String) {
+fn lex_next_token(text: &crate::value::StrData, start: usize) -> (usize, String, i128) {
     let n = text.char_len_fast();
     let mut i = start.min(n);
     loop {
         if i >= n {
-            return (n, String::new());
+            return (n, String::new(), 23);
         }
         let cl = str_class_at(text, i);
         if cl == 0 {
@@ -491,7 +491,7 @@ fn lex_next_token(text: &crate::value::StrData, start: usize) -> (usize, String)
             if i + 1 < n && str_class_at(text, i + 1) == 4 {
                 i = scan_run(text, i, "\n", false);
             } else {
-                return (i + 1, "/".to_string());
+                return (i + 1, "/".to_string(), 12);
             }
         } else {
             break;
@@ -505,11 +505,11 @@ fn lex_next_token(text: &crate::value::StrData, start: usize) -> (usize, String)
             "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_",
             true,
         );
-        return (j, text.slice_chars(i, j));
+        return (j, text.slice_chars(i, j), 0);
     }
     if cl == 2 {
         let j = scan_run(text, i, "0123456789", true);
-        return (j, text.slice_chars(i, j));
+        return (j, text.slice_chars(i, j), 1);
     }
     if cl == 3 {
         let mut t = String::from("\"");
@@ -530,18 +530,43 @@ fn lex_next_token(text: &crate::value::StrData, start: usize) -> (usize, String)
             }
         }
         t.push('"');
-        return (j + 1, t);
+        return (j + 1, t, 2);
     }
-    // 其他：双字符比较符或单字符（cl=6）
     let c1 = str_char_at(text, i).map(|c| c.to_string()).unwrap_or_default();
     if i + 1 < n {
         let c2 = str_char_at(text, i + 1).map(|c| c.to_string()).unwrap_or_default();
         let two = format!("{c1}{c2}");
-        if two == "<=" || two == ">=" || two == "==" || two == "!=" {
-            return (i + 2, two);
+        let two_kind = match two.as_str() {
+            "==" => Some(3),
+            "!=" => Some(4),
+            "<=" => Some(6),
+            ">=" => Some(8),
+            _ => None,
+        };
+        if let Some(kd) = two_kind {
+            return (i + 2, two, kd);
         }
     }
-    (i + 1, c1)
+    let kd = match c1.as_str() {
+        "<" => 5,
+        ">" => 7,
+        "+" => 9,
+        "-" => 10,
+        "*" => 11,
+        "/" => 12,
+        "%" => 13,
+        "(" => 14,
+        ")" => 15,
+        "[" => 16,
+        "]" => 17,
+        "{" => 18,
+        "}" => 19,
+        "," => 20,
+        "." => 21,
+        "=" => 22,
+        _ => 23,
+    };
+    (i + 1, c1, kd)
 }
 
 pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
@@ -746,10 +771,11 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
             };
             let start = into_num(args[1].clone(), "next_token start")?
                 .to_nonneg_integer(usize::MAX)?;
-            let (next, token) = lex_next_token(&text, start);
+            let (next, token, kind) = lex_next_token(&text, start);
             Ok(Value::array(vec![
                 Value::Number(Fraction::from_i128(next as i128)),
                 Value::string(token),
+                Value::Number(Fraction::from_i128(kind)),
             ]))
         }
         "ord" => {

@@ -1,6 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
+
 use crate::analyzer::Analysis;
 use crate::ast::*;
 use crate::fraction::{Fraction, MAX_RATIONAL_BITS};
@@ -4050,9 +4053,32 @@ pub struct VmResult {
     pub ledger: Vec<BTreeMap<String, String>>,
 }
 
+#[derive(Default)]
+struct FnvHasher(u64);
+
+impl Hasher for FnvHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = if self.0 == 0 {
+            0xcbf29ce484222325
+        } else {
+            self.0
+        };
+        for b in bytes {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        self.0 = h;
+    }
+}
+
+type FastMap<V> = HashMap<String, V, BuildHasherDefault<FnvHasher>>;
+
 struct Frame {
     return_pc: usize,
-    locals: BTreeMap<String, Value>,
+    locals: FastMap<Value>,
 }
 
 #[derive(Clone, Debug)]
@@ -4189,7 +4215,7 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
     let mut regions: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     let mut snapshots: BTreeMap<String, Vec<Fraction>> = BTreeMap::new();
     let mut mus: BTreeMap<String, Fraction> = BTreeMap::new();
-    let mut globals: BTreeMap<String, Value> = BTreeMap::new();
+    let mut globals: FastMap<Value> = FastMap::default();
     let mut kappa = Fraction::one();
     let mut cost = Fraction::zero();
     let mut steps = 0usize;
@@ -5663,7 +5689,7 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                     return Err(err("stack underflow in CALL".to_string()));
                 }
                 let start = stack.len() - *argc;
-                let mut locals = BTreeMap::new();
+                let mut locals: FastMap<Value> = FastMap::default();
                 for (p, v) in params.iter().zip(stack.drain(start..)) {
                     locals.insert(p.clone(), v);
                 }
