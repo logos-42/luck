@@ -34,7 +34,7 @@ Luck 用于数学建模、形式验证与语言实验，**不是**通用工程�
   （`examples/energy_projection.luck`），`dim <= 120`，不做开方/欧氏度量计算。
 - **运行时**：静态分析、常量折叠优化、可验证 Luck-ASM 后端、资源限制。字符串与数组
   引用计数共享（克隆 O(1)）；字符串下标首次访问后 O(1)；编译器把 `x = x + ...`
-  链下降为就地 `ADD_GLOBAL`/`ADD_LOCAL`。在栈式 VM 上自编译 `luckc.luck` 约 0.08 秒（444,500 条 VM 指令，落在默认
+  链下降为就地 `ADD_GLOBAL`/`ADD_LOCAL`。在栈式 VM 上自编译 `luckc.luck` 约 0.08 秒（401,132 条 VM 指令，落在默认
   100 万步预算内），Rust 编译器约 4 毫秒。两个编译器都使用分支式布尔代码生成、
   超级指令（`LOCAL_CMP_*`、`LOCAL_LEN_CMP_*`、`INDEX_LL/GG/LG/GL`、`EQ_STR` 等）、
   就地字符串/数组累加（`ADD_*`、`APPEND_*`，写时复制安全），VM 运行时跳过
