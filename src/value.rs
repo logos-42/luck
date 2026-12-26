@@ -71,14 +71,31 @@ impl StrData {
         let offs = self.offsets.borrow();
         let offs = offs.as_ref().unwrap();
         let total = offs.len() - 1;
-        let set: Vec<char> = charset.chars().collect();
+        let ascii_set = charset.is_ascii();
+        let mut mask = [false; 256];
+        if ascii_set {
+            for b in charset.bytes() {
+                mask[b as usize] = true;
+            }
+        }
+        let set: Vec<char> = if ascii_set {
+            Vec::new()
+        } else {
+            charset.chars().collect()
+        };
         let mut j = start.min(total);
         while j < total {
             let ch = self.text[offs[j] as usize..offs[j + 1] as usize]
                 .chars()
                 .next()
                 .unwrap();
-            if set.contains(&ch) == want_in {
+            let in_set = if ascii_set {
+                let o = ch as u32;
+                o < 256 && mask[o as usize]
+            } else {
+                set.contains(&ch)
+            };
+            if in_set == want_in {
                 j += 1;
             } else {
                 break;
