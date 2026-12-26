@@ -2658,6 +2658,25 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
         }
     }
 
+    // 预解析跳转目标与函数入口，避免热循环中每次跳转都做字符串查找/拼接。
+    let mut jump_targets: Vec<Option<usize>> = vec![None; instrs.len()];
+    for (idx, ins) in instrs.iter().enumerate() {
+        let label = match ins {
+            AsmInstr::Jmp(label) | AsmInstr::Jz(label) | AsmInstr::Jnz(label) => label,
+            _ => continue,
+        };
+        jump_targets[idx] = labels.get(label).copied();
+    }
+    let mut func_entries: BTreeMap<String, Option<usize>> = BTreeMap::new();
+    for name in funcs.keys() {
+        let fn_label = format!("fn_{name}");
+        let target = labels
+            .get(&fn_label)
+            .or_else(|| labels.get(name))
+            .copied();
+        func_entries.insert(name.clone(), target);
+    }
+
     let mut fields: BTreeMap<String, Vec<Fraction>> = BTreeMap::new();
     let mut regions: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     let mut snapshots: BTreeMap<String, Vec<Fraction>> = BTreeMap::new();
@@ -2700,11 +2719,12 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                 )));
             }
         }
-        let ins = instrs[pc].clone();
+        let pc_here = pc;
+        let ins = &instrs[pc];
         pc += 1;
         match ins {
             AsmInstr::Field(name, values) => {
-                if fields.contains_key(&name) {
+                if fields.contains_key(name) {
                     return Err(err(format!("duplicate field {name:?}")));
                 }
                 if values.is_empty() {
@@ -2719,10 +2739,10 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                         )));
                     }
                 }
-                fields.insert(name, values);
+                fields.insert(name.clone(), values.clone());
             }
             AsmInstr::Region(name, indices) => {
-                if regions.contains_key(&name) {
+                if regions.contains_key(name) {
                     return Err(err(format!("duplicate region {name:?}")));
                 }
                 if indices.is_empty() {
@@ -2738,40 +2758,40 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                         )));
                     }
                 }
-                regions.insert(name, indices);
+                regions.insert(name.clone(), indices.clone());
             }
             AsmInstr::Snapshot(name, source) => {
-                if snapshots.contains_key(&name) {
+                if snapshots.contains_key(name) {
                     return Err(err(format!("duplicate snapshot {name:?}")));
                 }
                 let src = fields
-                    .get(&source)
+                    .get(source)
                     .ok_or_else(|| err(format!("unknown field {source:?}")))?;
-                snapshots.insert(name, src.clone());
+                snapshots.insert(name.clone(), src.clone());
             }
             AsmInstr::Mu(name, value) => {
-                if mus.contains_key(&name) {
+                if mus.contains_key(name) {
                     return Err(err(format!("duplicate mu state {name:?}")));
                 }
-                mus.insert(name, value);
+                mus.insert(name.clone(), value.clone());
             }
             AsmInstr::Kappa(v) => {
-                if v <= Fraction::zero() {
+                if v <= &Fraction::zero() {
                     return Err(err("kappa must be > 0".to_string()));
                 }
-                kappa = v;
+                kappa = v.clone();
             }
             AsmInstr::Flatten(region, field_name) => {
                 let reg = regions
-                    .get(&region)
+                    .get(region)
                     .cloned()
                     .ok_or_else(|| err(format!("unknown region {region:?}")))?;
                 if reg.is_empty() {
                     return Err(err(format!("region {region:?} is empty")));
                 }
-                let fname = field_name.unwrap_or_else(|| default_field.clone());
+                let fname = field_name.as_deref().unwrap_or(default_field.as_str());
                 let values = fields
-                    .get(&fname)
+                    .get(fname)
                     .cloned()
                     .ok_or_else(|| err(format!("unknown field {fname:?}")))?;
                 if let Some(bad) = reg.iter().copied().find(|i| *i >= values.len()) {
@@ -2785,13 +2805,13 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                 for &i in &reg {
                     new_values[i] = mean.clone();
                 }
-                fields.insert(fname.clone(), new_values.clone());
+                fields.insert(fname.to_string(), new_values.clone());
                 steps += 1;
                 let mut entry = BTreeMap::new();
                 entry.insert("step".to_string(), steps.to_string());
                 entry.insert("op".to_string(), "flatten".to_string());
-                entry.insert("region".to_string(), region);
-                entry.insert("field".to_string(), fname);
+                entry.insert("region".to_string(), region.clone());
+                entry.insert("field".to_string(), fname.to_string());
                 entry.insert("Q_before".to_string(), q_before.display_exact());
                 entry.insert("cost".to_string(), cost_added.display_exact());
                 entry.insert("field_after".to_string(), fmt_field(&new_values));
@@ -2799,20 +2819,20 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
             }
             AsmInstr::Update(mu_name, region, snapshot, field_name) => {
                 let mu_before = mus
-                    .get(&mu_name)
+                    .get(mu_name)
                     .cloned()
                     .ok_or_else(|| err(format!("unknown mu state {mu_name:?}")))?;
                 let ref_vals = snapshots
-                    .get(&snapshot)
+                    .get(snapshot)
                     .cloned()
                     .ok_or_else(|| err(format!("unknown snapshot {snapshot:?}")))?;
                 let reg = regions
-                    .get(&region)
+                    .get(region)
                     .cloned()
                     .ok_or_else(|| err(format!("unknown region {region:?}")))?;
-                let fname = field_name.unwrap_or_else(|| default_field.clone());
+                let fname = field_name.as_deref().unwrap_or(default_field.as_str());
                 let values = fields
-                    .get(&fname)
+                    .get(fname)
                     .cloned()
                     .ok_or_else(|| err(format!("unknown field {fname:?}")))?;
                 if ref_vals.len() != values.len() {
@@ -2844,9 +2864,9 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                 let mut entry = BTreeMap::new();
                 entry.insert("step".to_string(), steps.to_string());
                 entry.insert("op".to_string(), "update".to_string());
-                entry.insert("mu".to_string(), mu_name);
-                entry.insert("region".to_string(), region);
-                entry.insert("snapshot".to_string(), snapshot);
+                entry.insert("mu".to_string(), mu_name.clone());
+                entry.insert("region".to_string(), region.clone());
+                entry.insert("snapshot".to_string(), snapshot.clone());
                 entry.insert("Q".to_string(), q.display_exact());
                 entry.insert("Q_ref".to_string(), q0.display_exact());
                 entry.insert("eta".to_string(), eta.display_exact());
@@ -2854,26 +2874,26 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                 entry.insert("mu_after".to_string(), mu_after.display_exact());
                 ledger.push(entry);
             }
-            AsmInstr::Push(v) => stack.push(Value::Number(v)),
-            AsmInstr::PushString(v) => stack.push(Value::String(v)),
+            AsmInstr::Push(v) => stack.push(Value::Number(v.clone())),
+            AsmInstr::PushString(v) => stack.push(Value::String(v.clone())),
             AsmInstr::LoadField(name) => {
                 let values = fields
-                    .get(&name)
+                    .get(name)
                     .cloned()
                     .ok_or_else(|| err(format!("unknown field {name:?}")))?;
                 stack.push(Value::Array(values.into_iter().map(Value::Number).collect()));
             }
             AsmInstr::MakeArray(n) => {
-                let items = pop_n_values(&mut stack, n)?;
+                let items = pop_n_values(&mut stack, *n)?;
                 stack.push(Value::Array(items));
             }
             AsmInstr::MakeStruct(name, keys) => {
                 let values = pop_n_values(&mut stack, keys.len())?;
                 let mut map = BTreeMap::new();
-                for (k, v) in keys.into_iter().zip(values.into_iter()) {
+                for (k, v) in keys.iter().cloned().zip(values.into_iter()) {
                     map.insert(k, v);
                 }
-                stack.push(Value::Struct(name, map));
+                stack.push(Value::Struct(name.clone(), map));
             }
             AsmInstr::IndexGet => {
                 let index = pop_value(&mut stack)?;
@@ -2892,7 +2912,7 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                 let v = pop_value(&mut stack)?;
                 let values = ops::value_to_field_values(v).map_err(LangError::new)?;
                 let existing_len = fields
-                    .get(&name)
+                    .get(name)
                     .map(|x| x.len())
                     .ok_or_else(|| err(format!("unknown field {name:?}")))?;
                 if values.len() != existing_len {
@@ -2906,18 +2926,18 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                 let mut entry = BTreeMap::new();
                 entry.insert("step".to_string(), steps.to_string());
                 entry.insert("op".to_string(), "set_field".to_string());
-                entry.insert("field".to_string(), name);
+                entry.insert("field".to_string(), name.clone());
                 entry.insert("field_after".to_string(), fmt_field(&values));
                 ledger.push(entry);
             }
             AsmInstr::Builtin(name, argc) => {
-                let args = pop_n_values(&mut stack, argc)?;
-                let out = ops::call_builtin(&name, args).map_err(LangError::new)?;
+                let args = pop_n_values(&mut stack, *argc)?;
+                let out = ops::call_builtin(name, args).map_err(LangError::new)?;
                 stack.push(out);
             }
             AsmInstr::LoadGlobal(name) => {
                 let v = globals
-                    .get(&name)
+                    .get(name)
                     .cloned()
                     .ok_or_else(|| err(format!("unknown variable {name:?}")))?;
                 stack.push(v);
@@ -2926,21 +2946,21 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                 let frame = frames.last().ok_or_else(|| err("LOAD_LOCAL outside function".to_string()))?;
                 let v = frame
                     .locals
-                    .get(&name)
+                    .get(name)
                     .cloned()
                     .ok_or_else(|| err(format!("unknown local variable {name:?}")))?;
                 stack.push(v);
             }
             AsmInstr::StoreGlobal(name) => {
                 let v = pop_value(&mut stack)?;
-                globals.insert(name, v);
+                globals.insert(name.clone(), v);
             }
             AsmInstr::StoreLocal(name) => {
                 let v = pop_value(&mut stack)?;
                 let frame = frames
                     .last_mut()
                     .ok_or_else(|| err("STORE_LOCAL outside function".to_string()))?;
-                frame.locals.insert(name, v);
+                frame.locals.insert(name.clone(), v);
             }
             AsmInstr::Add | AsmInstr::Sub | AsmInstr::Mul | AsmInstr::Div
             | AsmInstr::Mod | AsmInstr::PowOp
@@ -3461,45 +3481,45 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                 stack.push(Value::Number(out));
             }
             AsmInstr::Jmp(label) => {
-                pc = *labels.get(&label).ok_or_else(|| err(format!("unknown label {label:?}")))?;
+                pc = jump_targets[pc_here]
+                    .ok_or_else(|| err(format!("unknown label {label:?}")))?;
             }
             AsmInstr::Jz(label) => {
                 let v = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
                 if !v.truthy() {
-                    pc = *labels.get(&label).ok_or_else(|| err(format!("unknown label {label:?}")))?;
+                    pc = jump_targets[pc_here]
+                        .ok_or_else(|| err(format!("unknown label {label:?}")))?;
                 }
             }
             AsmInstr::Jnz(label) => {
                 let v = stack.pop().ok_or_else(|| err("stack underflow".to_string()))?;
                 if v.truthy() {
-                    pc = *labels.get(&label).ok_or_else(|| err(format!("unknown label {label:?}")))?;
+                    pc = jump_targets[pc_here]
+                        .ok_or_else(|| err(format!("unknown label {label:?}")))?;
                 }
             }
             AsmInstr::Func(_, _) | AsmInstr::Label(_) => {}
             AsmInstr::Call(name, argc) => {
                 let params = funcs
-                    .get(&name)
-                    .cloned()
+                    .get(name)
                     .ok_or_else(|| err(format!("unknown function {name:?}")))?;
-                if params.len() != argc {
+                if params.len() != *argc {
                     return Err(err(format!(
                         "function {name:?} expects {} argument(s), got {argc}",
                         params.len()
                     )));
                 }
-                if stack.len() < argc {
+                if stack.len() < *argc {
                     return Err(err("stack underflow in CALL".to_string()));
                 }
-                let start = stack.len() - argc;
-                let args: Vec<Value> = stack.drain(start..).collect();
+                let start = stack.len() - *argc;
                 let mut locals = BTreeMap::new();
-                for (p, v) in params.into_iter().zip(args.into_iter()) {
-                    locals.insert(p, v);
+                for (p, v) in params.iter().zip(stack.drain(start..)) {
+                    locals.insert(p.clone(), v);
                 }
-                let fn_label = format!("fn_{name}");
-                let target = *labels
-                    .get(&fn_label)
-                    .or_else(|| labels.get(&name))
+                let target = func_entries
+                    .get(name)
+                    .and_then(|t| *t)
                     .ok_or_else(|| err(format!("missing label for function {name:?}")))?;
                 if frames.len() >= config.max_call_depth {
                     return Err(err(format!(
@@ -3533,7 +3553,7 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
             }
             AsmInstr::PrintField(name) => {
                 let vals = fields
-                    .get(&name)
+                    .get(name)
                     .ok_or_else(|| err(format!("unknown field {name:?}")))?;
                 if outputs.len() >= config.max_outputs {
                     return Err(err("output limit exceeded".to_string()));
@@ -3548,35 +3568,35 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
             }
             AsmInstr::AssertField(name, eq, expected) => {
                 let actual = fields
-                    .get(&name)
+                    .get(name)
                     .ok_or_else(|| err(format!("unknown field {name:?}")))?;
-                let ok = *actual == expected;
-                if (eq && !ok) || (!eq && ok) {
+                let ok = actual == expected;
+                if (*eq && !ok) || (!*eq && ok) {
                     return Err(err(format!(
                         "field assertion failed: field {name} is {}, expected {} {}",
                         fmt_field(actual),
-                        if eq { "==" } else { "!=" },
-                        fmt_field(&expected)
+                        if *eq { "==" } else { "!=" },
+                        fmt_field(expected)
                     )));
                 }
             }
             AsmInstr::PushMu(name) => {
                 let v = mus
-                    .get(&name)
+                    .get(name)
                     .cloned()
                     .ok_or_else(|| err(format!("unknown mu state {name:?}")))?;
                 stack.push(Value::Number(v));
             }
             AsmInstr::PushMassFactor(name) => {
                 let v = mus
-                    .get(&name)
+                    .get(name)
                     .cloned()
                     .ok_or_else(|| err(format!("unknown mu state {name:?}")))?;
                 stack.push(Value::Number(Fraction::one() - v));
             }
             AsmInstr::PushRci(name) => {
                 let v = mus
-                    .get(&name)
+                    .get(name)
                     .cloned()
                     .ok_or_else(|| err(format!("unknown mu state {name:?}")))?;
                 if v == Fraction::one() {
@@ -3586,12 +3606,12 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
             }
             AsmInstr::PushEnergy(region, field_name) => {
                 let reg = regions
-                    .get(&region)
+                    .get(region)
                     .cloned()
                     .ok_or_else(|| err(format!("unknown region {region:?}")))?;
-                let fname = field_name.unwrap_or_else(|| default_field.clone());
+                let fname = field_name.as_deref().unwrap_or(default_field.as_str());
                 let values = fields
-                    .get(&fname)
+                    .get(fname)
                     .ok_or_else(|| err(format!("unknown field {fname:?}")))?;
                 if let Some(bad) = reg.iter().copied().find(|i| *i >= values.len()) {
                     return Err(err(format!("region {region:?} index {bad} out of bounds")));
@@ -3600,15 +3620,15 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
             }
             AsmInstr::PushProgress(region, snapshot, field_name) => {
                 let reg = regions
-                    .get(&region)
+                    .get(region)
                     .cloned()
                     .ok_or_else(|| err(format!("unknown region {region:?}")))?;
                 let ref_vals = snapshots
-                    .get(&snapshot)
+                    .get(snapshot)
                     .ok_or_else(|| err(format!("unknown snapshot {snapshot:?}")))?;
-                let fname = field_name.unwrap_or_else(|| default_field.clone());
+                let fname = field_name.as_deref().unwrap_or(default_field.as_str());
                 let values = fields
-                    .get(&fname)
+                    .get(fname)
                     .ok_or_else(|| err(format!("unknown field {fname:?}")))?;
                 if ref_vals.len() != values.len() {
                     return Err(err("snapshot and field lengths differ".to_string()));

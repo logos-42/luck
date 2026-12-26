@@ -522,81 +522,220 @@ impl BigInt {
 // ───────────────────────────── 任意精度有理数 ─────────────────────────────
 
 #[derive(Clone, Debug)]
-pub struct BigRat {
-    num: BigInt,
-    den: BigUint,
+#[allow(private_interfaces)]
+pub enum BigRat {
+    /// 小整数/小有理数内联表示：`den > 0`、已约分，避免热路径上的堆分配。
+    Small { num: i64, den: i64 },
+    /// 任意精度表示。
+    Big { num: BigInt, den: BigUint },
 }
 
 impl BigRat {
+    fn small_from_parts(num: i128, den: i128) -> Option<Self> {
+        if den == 0 {
+            return None;
+        }
+        let mut n = num;
+        let mut d = den;
+        if d < 0 {
+            n = n.checked_neg()?;
+            d = d.checked_neg()?;
+        }
+        if n == 0 {
+            return Some(Self::Small { num: 0, den: 1 });
+        }
+        let mut a = n.unsigned_abs();
+        let mut b = d as u128;
+        while b != 0 {
+            let t = a % b;
+            a = b;
+            b = t;
+        }
+        let g = a as i128;
+        if g > 1 {
+            n /= g;
+            d /= g;
+        }
+        if d > 0
+            && n >= i64::MIN as i128
+            && n <= i64::MAX as i128
+            && n != i64::MIN as i128
+            && d <= i64::MAX as i128
+        {
+            Some(Self::Small { num: n as i64, den: d as i64 })
+        } else {
+            None
+        }
+    }
+
+    fn from_small_or_big(num: i128, den: i128) -> Result<Self, String> {
+        if den == 0 {
+            return Err("division by zero".to_string());
+        }
+        if let Some(small) = Self::small_from_parts(num, den) {
+            return Ok(small);
+        }
+        let n = BigInt::from_i128(num);
+        let d = BigInt::from_i128(den);
+        if d.is_negative() {
+            Self::new(n.negate(), d.mag)
+        } else {
+            Self::new(n, d.mag)
+        }
+    }
+
+    fn big_parts(&self) -> (BigInt, BigUint) {
+        match self {
+            Self::Small { num, den } => (
+                BigInt::from_i128(*num as i128),
+                BigUint::from_u64(*den as u64),
+            ),
+            Self::Big { num, den } => (num.clone(), den.clone()),
+        }
+    }
+
     fn new(mut num: BigInt, mut den: BigUint) -> Result<Self, String> {
         if den.is_zero() {
             return Err("division by zero".to_string());
         }
         if num.is_zero() {
-            return Ok(Self { num: BigInt::zero(), den: BigUint::one() });
+            return Ok(Self::Small { num: 0, den: 1 });
         }
         let g = BigUint::gcd(num.mag.clone(), den.clone());
         if g != BigUint::one() {
             num.mag = num.mag.div_rem(&g).0;
             den = den.div_rem(&g).0;
         }
-        Ok(Self { num, den })
+        if let (Some(n), Some(d)) = (num.to_i128(), den.to_u128()) {
+            if let Some(small) = Self::small_from_parts(n, d as i128) {
+                return Ok(small);
+            }
+        }
+        Ok(Self::Big { num, den })
     }
 
     fn zero() -> Self {
-        Self { num: BigInt::zero(), den: BigUint::one() }
+        Self::Small { num: 0, den: 1 }
     }
 
     fn one() -> Self {
-        Self { num: BigInt::one(), den: BigUint::one() }
+        Self::Small { num: 1, den: 1 }
     }
 
     fn from_i128(n: i128, d: i128) -> Result<Self, String> {
-        if d == 0 {
-            return Err("division by zero".to_string());
-        }
-        let num = BigInt::from_i128(n);
-        let den = BigInt::from_i128(d);
-        if den.is_negative() {
-            Self::new(num.negate(), den.mag)
-        } else {
-            Self::new(num, den.mag)
-        }
+        Self::from_small_or_big(n, d)
     }
 
     fn is_zero(&self) -> bool {
-        self.num.is_zero()
+        match self {
+            Self::Small { num, .. } => *num == 0,
+            Self::Big { num, .. } => num.is_zero(),
+        }
     }
 
     fn bit_len(&self) -> usize {
-        self.num.mag.bit_len().max(self.den.bit_len()).max(1)
+        match self {
+            Self::Small { num, den } => {
+                let bn = if *num == 0 {
+                    0
+                } else {
+                    64 - num.unsigned_abs().leading_zeros() as usize
+                };
+                let bd = 64 - den.unsigned_abs().leading_zeros() as usize;
+                bn.max(bd).max(1)
+            }
+            Self::Big { num, den } => num.mag.bit_len().max(den.bit_len()).max(1),
+        }
     }
 
     fn is_negative(&self) -> bool {
-        self.num.is_negative()
+        match self {
+            Self::Small { num, .. } => *num < 0,
+            Self::Big { num, .. } => num.is_negative(),
+        }
     }
 
     fn abs(&self) -> Self {
-        Self { num: self.num.abs(), den: self.den.clone() }
+        match self {
+            Self::Small { num, den } => Self::Small { num: num.abs(), den: *den },
+            Self::Big { num, den } => Self::Big { num: num.abs(), den: den.clone() },
+        }
     }
 
     fn negate(&self) -> Self {
-        Self { num: self.num.negate(), den: self.den.clone() }
+        match self {
+            Self::Small { num, den } => Self::Small { num: -num, den: *den },
+            Self::Big { num, den } => Self::Big { num: num.negate(), den: den.clone() },
+        }
     }
 
     fn cmp_ref(&self, rhs: &Self) -> Ordering {
-        let left = BigInt::from_parts(false, self.num.mag.mul_ref(&rhs.den));
-        let left = if self.num.is_negative() { left.negate() } else { left };
-        let right = BigInt::from_parts(false, rhs.num.mag.mul_ref(&self.den));
-        let right = if rhs.num.is_negative() { right.negate() } else { right };
+        if let (
+            Self::Small { num: n1, den: d1 },
+            Self::Small { num: n2, den: d2 },
+        ) = (self, rhs)
+        {
+            let left = (*n1 as i128) * (*d2 as i128);
+            let right = (*n2 as i128) * (*d1 as i128);
+            return left.cmp(&right);
+        }
+        if let (
+            Self::Big { num: n1, den: d1 },
+            Self::Big { num: n2, den: d2 },
+        ) = (self, rhs)
+        {
+            let left = BigInt::from_parts(false, n1.mag.mul_ref(d2));
+            let left = if n1.is_negative() { left.negate() } else { left };
+            let right = BigInt::from_parts(false, n2.mag.mul_ref(d1));
+            let right = if n2.is_negative() { right.negate() } else { right };
+            return left.cmp_ref(&right);
+        }
+        let (n1, d1) = self.big_parts();
+        let (n2, d2) = rhs.big_parts();
+        let left = BigInt::from_parts(false, n1.mag.mul_ref(&d2));
+        let left = if n1.is_negative() { left.negate() } else { left };
+        let right = BigInt::from_parts(false, n2.mag.mul_ref(&d1));
+        let right = if n2.is_negative() { right.negate() } else { right };
         left.cmp_ref(&right)
     }
 
-    fn add_ref(&self, rhs: &Self) -> Self {
-        let num = self.num.mul_ref(&BigInt::from_parts(false, rhs.den.clone()))
-            .add_ref(&rhs.num.mul_ref(&BigInt::from_parts(false, self.den.clone())));
-        let den = self.den.mul_ref(&rhs.den);
+    fn big_add_parts(n1: &BigInt, d1: &BigUint, n2: &BigInt, d2: &BigUint) -> Self {
+        let num = n1
+            .mul_ref(&BigInt::from_parts(false, d2.clone()))
+            .add_ref(&n2.mul_ref(&BigInt::from_parts(false, d1.clone())));
+        let den = d1.mul_ref(d2);
         Self::new(num, den).unwrap()
+    }
+
+    fn add_ref(&self, rhs: &Self) -> Self {
+        if let (
+            Self::Small { num: n1, den: d1 },
+            Self::Small { num: n2, den: d2 },
+        ) = (self, rhs)
+        {
+            let a = (*n1 as i128).checked_mul(*d2 as i128);
+            let b = (*n2 as i128).checked_mul(*d1 as i128);
+            let d = (*d1 as i128).checked_mul(*d2 as i128);
+            if let (Some(a), Some(b), Some(d)) = (a, b, d) {
+                if let Some(s) = a.checked_add(b) {
+                    if let Some(small) = Self::small_from_parts(s, d) {
+                        return small;
+                    }
+                    return Self::new(BigInt::from_i128(s), BigUint::from_u128(d as u128))
+                        .unwrap();
+                }
+            }
+        }
+        if let (
+            Self::Big { num: n1, den: d1 },
+            Self::Big { num: n2, den: d2 },
+        ) = (self, rhs)
+        {
+            return Self::big_add_parts(n1, d1, n2, d2);
+        }
+        let (n1, d1) = self.big_parts();
+        let (n2, d2) = rhs.big_parts();
+        Self::big_add_parts(&n1, &d1, &n2, &d2)
     }
 
     fn sub_ref(&self, rhs: &Self) -> Self {
@@ -604,60 +743,162 @@ impl BigRat {
     }
 
     fn mul_ref(&self, rhs: &Self) -> Self {
-        let num = self.num.mul_ref(&rhs.num);
-        let den = self.den.mul_ref(&rhs.den);
+        if let (
+            Self::Small { num: n1, den: d1 },
+            Self::Small { num: n2, den: d2 },
+        ) = (self, rhs)
+        {
+            if let (Some(n), Some(d)) = (
+                (*n1 as i128).checked_mul(*n2 as i128),
+                (*d1 as i128).checked_mul(*d2 as i128),
+            ) {
+                if let Some(small) = Self::small_from_parts(n, d) {
+                    return small;
+                }
+                return Self::new(BigInt::from_i128(n), BigUint::from_u128(d as u128))
+                    .unwrap();
+            }
+        }
+        if let (
+            Self::Big { num: n1, den: d1 },
+            Self::Big { num: n2, den: d2 },
+        ) = (self, rhs)
+        {
+            let num = n1.mul_ref(n2);
+            let den = d1.mul_ref(d2);
+            return Self::new(num, den).unwrap();
+        }
+        let (n1, d1) = self.big_parts();
+        let (n2, d2) = rhs.big_parts();
+        let num = n1.mul_ref(&n2);
+        let den = d1.mul_ref(&d2);
         Self::new(num, den).unwrap()
     }
 
     fn div_ref(&self, rhs: &Self) -> Self {
         assert!(!rhs.is_zero(), "division by zero");
-        let num = self.num.mul_ref(&BigInt::from_parts(false, rhs.den.clone()));
-        let den = self.den.mul_ref(&rhs.num.mag);
-        let num = if rhs.num.is_negative() { num.negate() } else { num };
+        if let (
+            Self::Small { num: n1, den: d1 },
+            Self::Small { num: n2, den: d2 },
+        ) = (self, rhs)
+        {
+            if let (Some(n), Some(d)) = (
+                (*n1 as i128).checked_mul(*d2 as i128),
+                (*d1 as i128).checked_mul(*n2 as i128),
+            ) {
+                if let Some(small) = Self::small_from_parts(n, d) {
+                    return small;
+                }
+            }
+        }
+        if let (
+            Self::Big { num: n1, den: d1 },
+            Self::Big { num: n2, den: d2 },
+        ) = (self, rhs)
+        {
+            let num = n1.mul_ref(&BigInt::from_parts(false, d2.clone()));
+            let den = d1.mul_ref(&n2.mag);
+            let num = if n2.is_negative() { num.negate() } else { num };
+            return Self::new(num, den).unwrap();
+        }
+        let (n1, d1) = self.big_parts();
+        let (n2, d2) = rhs.big_parts();
+        let num = n1.mul_ref(&BigInt::from_parts(false, d2.clone()));
+        let den = d1.mul_ref(&n2.mag);
+        let num = if n2.is_negative() { num.negate() } else { num };
         Self::new(num, den).unwrap()
     }
 
     fn floor(&self) -> BigInt {
-        let (q, r) = self.num.mag.div_rem(&self.den);
-        let mut out = BigInt::from_parts(self.num.is_negative(), q);
-        if self.num.is_negative() && !r.is_zero() {
-            out = out.sub_ref(&BigInt::one());
+        match self {
+            Self::Small { num, den } => {
+                BigInt::from_i128((*num as i128).div_euclid(*den as i128))
+            }
+            Self::Big { num, den } => {
+                let (q, r) = num.mag.div_rem(den);
+                let mut out = BigInt::from_parts(num.is_negative(), q);
+                if num.is_negative() && !r.is_zero() {
+                    out = out.sub_ref(&BigInt::one());
+                }
+                out
+            }
         }
-        out
     }
 
     fn ceil(&self) -> BigInt {
-        let (q, r) = self.num.mag.div_rem(&self.den);
-        let mut out = BigInt::from_parts(self.num.is_negative(), q);
-        if !self.num.is_negative() && !r.is_zero() {
-            out = out.add_ref(&BigInt::one());
+        match self {
+            Self::Small { num, den } => {
+                let n = *num as i128;
+                let d = *den as i128;
+                let q = n.div_euclid(d);
+                let r = n.rem_euclid(d);
+                BigInt::from_i128(if r == 0 { q } else { q + 1 })
+            }
+            Self::Big { num, den } => {
+                let (q, r) = num.mag.div_rem(den);
+                let mut out = BigInt::from_parts(num.is_negative(), q);
+                if !num.is_negative() && !r.is_zero() {
+                    out = out.add_ref(&BigInt::one());
+                }
+                out
+            }
         }
-        out
     }
 
     fn to_f64(&self) -> f64 {
-        self.num.to_f64() / self.den.to_f64()
+        match self {
+            Self::Small { num, den } => *num as f64 / *den as f64,
+            Self::Big { num, den } => num.to_f64() / den.to_f64(),
+        }
     }
 
     fn is_integer(&self) -> bool {
-        self.den == BigUint::one()
+        match self {
+            Self::Small { den, .. } => *den == 1,
+            Self::Big { den, .. } => den == &BigUint::one(),
+        }
     }
 
     fn is_half_integer(&self) -> bool {
         // 约分后的分母为 2 表示 2*t 是奇数。
-        self.den == BigUint::from_u64(2)
+        match self {
+            Self::Small { den, .. } => *den == 2,
+            Self::Big { den, .. } => den == &BigUint::from_u64(2),
+        }
     }
 
     fn is_even_integer(&self) -> bool {
-        self.is_integer() && self.num.is_even()
+        match self {
+            Self::Small { num, den } => *den == 1 && *num % 2 == 0,
+            Self::Big { num, den } => den == &BigUint::one() && num.is_even(),
+        }
     }
 
     fn to_nonneg_usize(&self, limit: usize) -> Option<usize> {
-        if !self.is_integer() || self.num.is_negative() {
-            return None;
+        match self {
+            Self::Small { num, den } => {
+                if *den == 1 && *num >= 0 && (*num as u128) <= limit as u128 {
+                    Some(*num as usize)
+                } else {
+                    None
+                }
+            }
+            Self::Big { num, den } => {
+                if den != &BigUint::one() || num.is_negative() {
+                    return None;
+                }
+                let v = num.mag.to_u128()?;
+                if v > limit as u128 { None } else { Some(v as usize) }
+            }
         }
-        let v = self.num.mag.to_u128()?;
-        if v > limit as u128 { None } else { Some(v as usize) }
+    }
+
+    fn to_integer_i128(&self) -> Option<i128> {
+        match self {
+            Self::Small { num, den } if *den == 1 => Some(*num as i128),
+            Self::Big { num, den } if den == &BigUint::one() => num.to_i128(),
+            _ => None,
+        }
     }
 
     fn parse(text: &str) -> Result<Self, String> {
@@ -672,6 +913,23 @@ impl BigRat {
         } else {
             (false, text)
         };
+        // 先尝试小整数/小有理数的无堆分配快速解析。
+        if let Some((a, b)) = body.split_once('/') {
+            if let (Ok(n), Ok(d)) = (a.parse::<i64>(), b.parse::<i64>()) {
+                if d == 0 {
+                    return Err("division by zero in number literal".to_string());
+                }
+                if let Some(value) = Self::small_from_parts(n as i128, d as i128) {
+                    return Ok(if neg { value.negate() } else { value });
+                }
+            }
+        } else if !body.contains('.') {
+            if let Ok(n) = body.parse::<i64>() {
+                if let Some(value) = Self::small_from_parts(n as i128, 1) {
+                    return Ok(if neg { value.negate() } else { value });
+                }
+            }
+        }
         let value = if let Some((a, b)) = body.split_once('/') {
             let num = BigInt::parse(a)?;
             let den = BigInt::parse(b)?;
@@ -694,52 +952,97 @@ impl BigRat {
     }
 
     fn display_exact(&self) -> String {
-        if self.is_integer() {
-            return self.num.to_decimal();
-        }
-        let mut d = self.den.clone();
-        let mut twos = 0usize;
-        let mut fives = 0usize;
-        loop {
-            let (q, r) = d.div_rem_small(2);
-            if r == 0 {
-                d = q;
-                twos += 1;
-            } else {
-                break;
+        match self {
+            Self::Small { num, den } => {
+                if *den == 1 {
+                    return num.to_string();
+                }
+                let mut d = *den as u64;
+                let mut twos = 0usize;
+                let mut fives = 0usize;
+                while d % 2 == 0 {
+                    d /= 2;
+                    twos += 1;
+                }
+                while d % 5 == 0 {
+                    d /= 5;
+                    fives += 1;
+                }
+                if d == 1 {
+                    let scale = twos.max(fives);
+                    let mut factor: i128 = 1;
+                    for _ in 0..scale {
+                        factor *= 10;
+                    }
+                    let scaled_abs = ((*num as i128).abs() * factor) / (*den as i128);
+                    let digits = scaled_abs.to_string();
+                    let sign = if *num < 0 { "-" } else { "" };
+                    if scale == 0 {
+                        return format!("{sign}{digits}");
+                    }
+                    let mut padded = digits;
+                    while padded.len() <= scale {
+                        padded.insert(0, '0');
+                    }
+                    let split = padded.len() - scale;
+                    let (int_part, frac_part) = padded.split_at(split);
+                    let frac_trimmed = frac_part.trim_end_matches('0');
+                    if frac_trimmed.is_empty() {
+                        return format!("{sign}{int_part}");
+                    }
+                    return format!("{sign}{int_part}.{frac_trimmed}");
+                }
+                format!("{num}/{den}")
+            }
+            Self::Big { num, den } => {
+                if den == &BigUint::one() {
+                    return num.to_decimal();
+                }
+                let mut d = den.clone();
+                let mut twos = 0usize;
+                let mut fives = 0usize;
+                loop {
+                    let (q, r) = d.div_rem_small(2);
+                    if r == 0 {
+                        d = q;
+                        twos += 1;
+                    } else {
+                        break;
+                    }
+                }
+                loop {
+                    let (q, r) = d.div_rem_small(5);
+                    if r == 0 {
+                        d = q;
+                        fives += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if d == BigUint::one() && twos.max(fives) <= 10000 {
+                    let scale = twos.max(fives);
+                    let factor = BigUint::pow10(scale);
+                    let scaled_abs = num.mag.mul_ref(&factor).div_rem(den).0;
+                    let digits = scaled_abs.to_decimal();
+                    let sign = if num.is_negative() { "-" } else { "" };
+                    if scale == 0 {
+                        return format!("{sign}{digits}");
+                    }
+                    let mut padded = digits;
+                    while padded.len() <= scale {
+                        padded.insert(0, '0');
+                    }
+                    let split = padded.len() - scale;
+                    let (int_part, frac_part) = padded.split_at(split);
+                    let frac_trimmed = frac_part.trim_end_matches('0');
+                    if frac_trimmed.is_empty() {
+                        return format!("{sign}{int_part}");
+                    }
+                    return format!("{sign}{int_part}.{frac_trimmed}");
+                }
+                format!("{}/{}", num.to_decimal(), den.to_decimal())
             }
         }
-        loop {
-            let (q, r) = d.div_rem_small(5);
-            if r == 0 {
-                d = q;
-                fives += 1;
-            } else {
-                break;
-            }
-        }
-        if d == BigUint::one() && twos.max(fives) <= 10000 {
-            let scale = twos.max(fives);
-            let factor = BigUint::pow10(scale);
-            let scaled_abs = self.num.mag.mul_ref(&factor).div_rem(&self.den).0;
-            let digits = scaled_abs.to_decimal();
-            let sign = if self.num.is_negative() { "-" } else { "" };
-            if scale == 0 {
-                return format!("{sign}{digits}");
-            }
-            let mut padded = digits;
-            while padded.len() <= scale {
-                padded.insert(0, '0');
-            }
-            let split = padded.len() - scale;
-            let (int_part, frac_part) = padded.split_at(split);
-            let frac_trimmed = frac_part.trim_end_matches('0');
-            if frac_trimmed.is_empty() {
-                return format!("{sign}{int_part}");
-            }
-            return format!("{sign}{int_part}.{frac_trimmed}");
-        }
-        format!("{}/{}", self.num.to_decimal(), self.den.to_decimal())
     }
 }
 
@@ -1129,7 +1432,7 @@ impl Number {
         // 精确有理数/整数快速路径保持精确性。
         if let (Self::Rat(base), Self::Rat(e)) = (self, exp) {
             if e.is_integer() {
-                if let Some(n) = e.num.to_i128() {
+                if let Some(n) = e.to_integer_i128() {
                     let mag_n = n.unsigned_abs();
                     if mag_n <= 10000 {
                         if mag_n > 0 && base.bit_len().saturating_mul(mag_n as usize) > MAX_RATIONAL_BITS {
@@ -1138,18 +1441,19 @@ impl Number {
                                 MAX_RATIONAL_BITS
                             ));
                         }
+                        let (bnum, bden) = base.big_parts();
                         if n >= 0 {
                             return Ok(Self::Rat(BigRat::new(
-                                base.num.pow_int(n as usize),
-                                base.den.pow_u32(n as u32),
+                                bnum.pow_int(n as usize),
+                                bden.pow_u32(n as u32),
                             )?));
                         }
                         if base.is_zero() {
                             return Err("division by zero: 0 raised to a negative power".to_string());
                         }
                         let pos = Self::Rat(BigRat::new(
-                            base.num.pow_int(mag_n as usize),
-                            base.den.pow_u32(mag_n as u32),
+                            bnum.pow_int(mag_n as usize),
+                            bden.pow_u32(mag_n as u32),
                         )?);
                         return Ok(Self::one() / pos);
                     }
@@ -1207,7 +1511,7 @@ impl Number {
 
     pub fn to_i128_exact(&self) -> Option<i128> {
         match self {
-            Self::Rat(r) if r.is_integer() => r.num.to_i128(),
+            Self::Rat(r) if r.is_integer() => r.to_integer_i128(),
             _ => None,
         }
     }
@@ -1257,10 +1561,11 @@ impl Number {
                     let root = Self::Rat(mag).sqrt()?;
                     return Ok(Self::complex(0.0, root.to_f64()));
                 }
-                let nroot = r.num.mag.sqrt_floor();
-                let droot = r.den.sqrt_floor();
-                let exact_n = nroot.mul_ref(&nroot) == r.num.mag;
-                let exact_d = droot.mul_ref(&droot) == r.den;
+                let (rn, rd) = r.big_parts();
+                let nroot = rn.mag.sqrt_floor();
+                let droot = rd.sqrt_floor();
+                let exact_n = nroot.mul_ref(&nroot) == rn.mag;
+                let exact_d = droot.mul_ref(&droot) == rd;
                 if exact_n && exact_d {
                     Ok(Self::Rat(BigRat::new(BigInt::from_parts(false, nroot), droot)?))
                 } else {
