@@ -678,7 +678,7 @@ pub fn builtin_arity(name: &str) -> Option<usize> {
         | "norm_sq" | "cis_turns" | "spinor_u" | "gordon_xx"
         |        "len" | "type" | "str" | "to_string" | "keys" | "sum" | "mean"
         | "read_file" | "file_exists" | "env" | "chr"
-        | "ord"
+        | "ord" | "char_class"
         | "is_number" | "is_string" | "is_array" | "is_struct" | "is_tensor"
         | "is_phase" | "is_section" | "is_finite" | "is_nan" | "all_finite"
         | "phase_direction" | "phase_turns" | "phase_amplitude"
@@ -690,7 +690,7 @@ pub fn builtin_arity(name: &str) -> Option<usize> {
         | "tensor_norm" | "char_poly" | "cayley_hamilton_residual" | "eigen_sym"
         | "mass_spectrum" | "kinetic_energy" => Some(1),
         "min" | "max" | "pow" | "pass3" | "capacity" | "min_depth" | "gordon_tt"
-        | "write_file"
+        | "write_file" | "char_class_at"
         | "atan2" | "complex" | "polar" | "gamma" | "rapidity" | "gordon_tx"
         | "gordon_det" | "norm2"
         | "section" | "phase_combine" | "get" | "has_field" | "append" | "concat"
