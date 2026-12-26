@@ -3,7 +3,7 @@ use std::fs;
 use std::path::Path;
 
 use luckin::analyzer::analyze;
-use luckin::asm::{parse_asm, run_asm, run_asm_with_config, VmConfig};
+use luckin::asm::{parse_asm, render_asm, run_asm, run_asm_with_config, verify_asm, VmConfig};
 use luckin::fraction::Fraction;
 use luckin::*;
 
@@ -937,4 +937,145 @@ fn benchmark_api_measures_optimized_kernel() {
     assert_eq!(bench.outputs, 1);
     assert!(bench.run_total_ns >= bench.run_min_ns);
     assert!(bench.run_min_ns > 0);
+}
+
+#[test]
+fn spectral_mass_hierarchy_and_spatial_flow() {
+    let src = r#"
+        let m = tensor([2, 2], [2, 1, 1, 2])
+        assert char_poly(m) == [1, -4, 3]
+        let r = cayley_hamilton_residual(m)
+        assert tensor_norm(r) == 0
+        assert r == tensor([2, 2], [0, 0, 0, 0])
+
+        let spec = eigen_sym(m)
+        assert close(spec.eigenvalues[0], 1, 1/1000000) == 1
+        assert close(spec.eigenvalues[1], 3, 1/1000000) == 1
+        assert spec.trace == 4
+        assert spec.determinant == 3
+        assert close(spec.residual, 0, 1/1000000000) == 1
+        assert is_finite(spec.eigenvectors) == 1
+
+        let diag = mass_spectrum([1, 0, 0, 4])
+        assert diag.eigenvalues == [1, 4]
+        assert diag.masses == [1, 2]
+        assert diag.gaps == [3]
+        assert diag.positive == 2
+        assert diag.zero == 0
+        assert diag.negative == 0
+
+        let ind = mass_spectrum([-4, 0, 0, 1])
+        assert ind.negative == 1
+        assert ind.positive == 1
+        assert close(re(ind.masses[0]), 0, 1/1000000) == 1
+        assert close(im(ind.masses[0]), 2, 1/1000000) == 1
+
+        let tri = tensor([3, 3], [2, -1, 0, -1, 2, -1, 0, -1, 2])
+        assert char_poly(tri) == [1, -6, 10, -4]
+        assert tensor_norm(cayley_hamilton_residual(tri)) == 0
+        let tms = mass_spectrum(tri)
+        assert tms.trace == 6
+        assert tms.determinant == 4
+        assert tms.positive == 3
+        assert close(tms.eigenvalues[1], 2, 1/1000000) == 1
+        assert close(tms.residual, 0, 1/100000000) == 1
+
+        let ring = ring_mass_spectrum(4, 1, 0)
+        assert ring.trace == 8
+        assert ring.zero == 1
+        assert close(ring.eigenvalues[3], 4, 1/1000000) == 1
+        let twisted = ring_mass_spectrum(4, 1, 1/2)
+        assert twisted.trace == 8
+        assert twisted.positive == 4
+        assert close(twisted.eigenvalues[0], 2 - sqrt(2), 1/1000000) == 1
+
+        assert mass_ladder(3, 2, 5) == [3, 6, 12, 24, 48]
+        assert kinetic_energy([1, 2, 3]) == 7
+        assert kinetic_energy(tensor([2, 2], [1, 0, 0, 1])) == 1
+        assert advect_2d([1, 2, 3, 4], [1, 1, 1, 1], [0, 0, 0, 0], 2, 2, 1) == [1, 1, 3, 3]
+        assert advect_2d([1, 2, 3, 4], [0, 0, 0, 0], [1, 1, 1, 1], 2, 2, 1) == [1, 2, 1, 2]
+        assert advect_2d([5, 5, 5, 5], [2, -2, 1, -1], [1, -1, 1, -1], 2, 2, 3/2) == [5, 5, 5, 5]
+        print mass_ladder(1, 3, 3)
+    "#;
+    let res = run(src);
+    let asm = compile_source(src, "asm").unwrap();
+    let via_asm = run_asm_source(&asm).unwrap();
+    assert_eq!(res.outputs, via_asm.outputs);
+    assert_eq!(via_asm.outputs[0], "mass_ladder(1, 3, 3) = [1, 3, 9]");
+}
+
+#[test]
+fn spectral_and_flow_error_handling() {
+    // Non-square / non-matrix inputs.
+    assert!(run_source("assert char_poly([1, 2, 3]) == 0\n").is_err());
+    assert!(run_source("assert char_poly(tensor([2, 3], [1, 2, 3, 4, 5, 6])) == 0\n").is_err());
+    // eigen_sym requires symmetry and real entries.
+    assert!(run_source("assert is_finite(eigen_sym([1, 2, 3, 4])) == 1\n").is_err());
+    assert!(run_source("assert is_finite(eigen_sym([1, sqrt(-1), sqrt(-1), 1])) == 1\n").is_err());
+    // ring_mass_spectrum bounds.
+    assert!(run_source("assert is_finite(ring_mass_spectrum(0, 1, 0)) == 1\n").is_err());
+    assert!(run_source("assert is_finite(ring_mass_spectrum(2, 1, 1i)) == 1\n").is_err());
+    // mass_ladder bounds / advect_2d shape checks.
+    assert!(run_source("assert len(mass_ladder(1, 2, 1025)) == 1025\n").is_err());
+    assert!(run_source("assert len(advect_2d([1, 2, 3], [0, 0, 0], [0, 0, 0], 2, 2, 1)) == 4\n").is_err());
+    assert!(run_source("assert len(advect_2d([1], [0], [0], 0, 1, 1)) == 1\n").is_err());
+    assert!(run_source("assert len(kinetic_energy([\"a\"])) == 1\n").is_err());
+}
+
+#[test]
+fn assembly_verifier_labels_and_builtin_completeness() {
+    // Inline labels, loop, and BUILTIN dispatch (including det_n through the
+    // generic builtin path).
+    let src = r#"
+        FIELD flow 1 0 0
+        REGION A 0 1
+        start: PUSH 2
+        STORE_GLOBAL n
+        loop: LOAD_GLOBAL n
+        JZ done
+        FLATTEN A
+        LOAD_GLOBAL n
+        PUSH 1
+        SUB
+        STORE_GLOBAL n
+        JMP loop
+        done: PUSH 2
+        PUSH 1
+        PUSH 2
+        PUSH 3
+        PUSH 4
+        BUILTIN det_n 5
+        PRINT_NAMED "det"
+        HALT
+    "#;
+    let instrs = parse_asm(src).unwrap();
+    let report = verify_asm(&instrs).unwrap();
+    assert_eq!(report.functions, 0);
+    assert_eq!(report.labels, 3);
+    assert_eq!(report.builtins, vec!["det_n".to_string()]);
+    let res = run_asm(&instrs).unwrap();
+    assert!(res.outputs.iter().any(|s| s == "det = -2"), "{:?}", res.outputs);
+    assert_eq!(res.fields["flow"], vec![f(1, 2), f(1, 2), f(0, 1)]);
+    assert_eq!(res.steps, 2);
+
+    // Verify compiled assembly round-trips through the assembler.
+    let compiled = compile_source("let x = mass_ladder(1, 2, 3)\nprint sum(x)\n", "asm").unwrap();
+    let parsed = parse_asm(&compiled).unwrap();
+    verify_asm(&parsed).unwrap();
+    assert_eq!(render_asm(&parsed), compiled);
+
+    // Structural verification failures.
+    assert!(verify_asm(&parse_asm("JMP missing\nHALT\n").unwrap()).is_err());
+    assert!(verify_asm(&parse_asm("X: PUSH 1\nX: HALT\n").unwrap()).is_err());
+    assert!(verify_asm(&parse_asm("CALL f 1\nHALT\n").unwrap()).is_err());
+    assert!(verify_asm(&parse_asm("FUNC f x y\nLABEL fn_f\nPUSH 1\nRET\nCALL f 1\nHALT\n").unwrap()).is_err());
+    assert!(verify_asm(&parse_asm("BUILTIN not_a_builtin 1\nHALT\n").unwrap()).is_err());
+    assert!(verify_asm(&parse_asm("PUSH 1\nBUILTIN abs 2\nHALT\n").unwrap()).is_err());
+    assert!(verify_asm(&parse_asm("FIELD a 1 2\nFIELD b 1\nHALT\n").unwrap()).is_err());
+    assert!(verify_asm(&parse_asm("FIELD a 1 2\nREGION R 0 2\nHALT\n").unwrap()).is_err());
+    assert!(verify_asm(&parse_asm("LOAD_FIELD missing\nHALT\n").unwrap()).is_err());
+    assert!(verify_asm(&parse_asm("PUSH_MU missing\nHALT\n").unwrap()).is_err());
+    // Library run path verifies before execution.
+    let err = run_asm_source("LABEL a\nJMP nowhere\n").unwrap_err();
+    assert!(err.message.contains("assembly verification"), "{err}");
 }

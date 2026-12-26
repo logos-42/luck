@@ -1,0 +1,80 @@
+# Phase-vibration hierarchy, spatial flow, and mass spectra.
+#
+# The exact algebraic layer (characteristic polynomial, Cayley-Hamilton,
+# rational chains, rational 2x2 spectral data, finite differences) stays in
+# exact rational arithmetic. General symmetric eigenproblems use Jacobi with a
+# reported residual.
+
+# ── Exact characteristic polynomial and Cayley-Hamilton ─────────────────────
+let m = tensor([2, 2], [2, 1, 1, 2])
+assert char_poly(m) == [1, -4, 3]
+let ch = cayley_hamilton_residual(m)
+assert tensor_norm(ch) == 0
+assert ch == tensor([2, 2], [0, 0, 0, 0])
+
+# ── Mass spectrum of a symmetric coupling matrix ───────────────────────────
+let spec = eigen_sym(m)
+assert close(spec.eigenvalues[0], 1, 1/1000000) == 1
+assert close(spec.eigenvalues[1], 3, 1/1000000) == 1
+assert spec.trace == 4
+assert spec.determinant == 3
+assert close(spec.residual, 0, 1/1000000000) == 1
+
+let diag = mass_spectrum(tensor([2, 2], [1, 0, 0, 4]))
+assert diag.eigenvalues[0] == 1
+assert diag.eigenvalues[1] == 4
+assert diag.masses[0] == 1
+assert diag.masses[1] == 2
+assert diag.gaps == [3]
+assert diag.positive == 2
+assert diag.zero == 0
+
+# A negative eigenvalue corresponds to a tachyon-like imaginary mass branch,
+# represented by the complex square root in the numeric tower.
+let indefinite = mass_spectrum([-4, 0, 0, 1])
+assert indefinite.negative == 1
+assert indefinite.positive == 1
+assert close(re(indefinite.masses[0]), 0, 1/1000000) == 1
+assert close(im(indefinite.masses[0]), 2, 1/1000000) == 1
+
+# 3x3 symmetric matrix [[2,-1,0],[-1,2,-1],[0,-1,2]]:
+# exact trace 6, determinant 4, real spectrum 2 - sqrt(2), 2, 2 + sqrt(2).
+let tri = tensor([3, 3], [2, -1, 0, -1, 2, -1, 0, -1, 2])
+let tri_ms = mass_spectrum(tri)
+assert tri_ms.trace == 6
+assert tri_ms.determinant == 4
+assert tri_ms.positive == 3
+assert close(tri_ms.eigenvalues[1], 2, 1/1000000) == 1
+assert close(tri_ms.residual, 0, 1/100000000) == 1
+
+# ── Phase-twisted ring spectrum ────────────────────────────────────────────
+# lambda_k = 2*J*(1 - cos(2*pi*(k + twist)/n)); twist is in turns.
+let ring = ring_mass_spectrum(4, 1, 0)
+assert ring.trace == 8
+assert ring.zero == 1
+assert close(ring.eigenvalues[0], 0, 1/1000000) == 1
+assert close(ring.eigenvalues[3], 4, 1/1000000) == 1
+assert ring.modes[0] == 0
+
+# Half-turn twist lifts the zero mode: all four modes become positive.
+let twisted = ring_mass_spectrum(4, 1, 1/2)
+assert twisted.trace == 8
+assert twisted.positive == 4
+assert twisted.zero == 0
+assert close(twisted.eigenvalues[0], 2 - sqrt(2), 1/1000000) == 1
+assert close(twisted.eigenvalues[3], 2 + sqrt(2), 1/1000000) == 1
+
+# ── Hierarchy ladder and spatial flow ──────────────────────────────────────
+# Geometric mass levels across hierarchy depth.
+assert mass_ladder(3, 2, 5) == [3, 6, 12, 24, 48]
+
+let f = [1, 2, 3, 4]
+# Semi-Lagrangian advection with clamped boundaries; uniform velocity 1.
+assert advect_2d(f, [1, 1, 1, 1], [0, 0, 0, 0], 2, 2, 1) == [1, 1, 3, 3]
+# Vertical velocity 1 shifts the lower row into the upper row.
+assert advect_2d(f, [0, 0, 0, 0], [1, 1, 1, 1], 2, 2, 1) == [1, 2, 1, 2]
+# Kinetic energy of a flow field: 1/2 * sum(v_i^2).
+assert kinetic_energy([1, 2, 3]) == 7
+assert kinetic_energy(tensor([2, 2], [1, 0, 0, 1])) == 1
+
+print "phase_spectrum ok"

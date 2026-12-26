@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::analyzer::Analysis;
 use crate::ast::*;
@@ -1149,17 +1149,262 @@ fn parse_asm_fracs(toks: &[String], start: usize) -> Result<Vec<Fraction>, LangE
     Ok(out)
 }
 
+
+fn is_asm_ident(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$'))
+}
+
+/// Statically verify a Luckin-ASM program before execution.
+///
+/// Checks label/function uniqueness and targets, function arities, builtin
+/// names and fixed arities, field/region/snapshot/mu references, field length
+/// consistency, and region bounds. This is deliberately structural: stack
+/// effects of dynamically-sized instructions such as `DET_N` still depend on
+/// runtime dimension values and are checked by the VM.
+#[derive(Clone, Debug, Default)]
+pub struct AsmReport {
+    pub instructions: usize,
+    pub labels: usize,
+    pub functions: usize,
+    pub builtins: Vec<String>,
+}
+
+pub fn verify_asm(instrs: &[AsmInstr]) -> Result<AsmReport, LangError> {
+    let verr = |pc: usize, msg: String| LangError::new(format!("assembly verification: instruction {pc}: {msg}"));
+    let mut labels: BTreeSet<String> = BTreeSet::new();
+    let mut funcs: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut fields: BTreeMap<String, usize> = BTreeMap::new();
+    let mut regions: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    let mut snapshots: BTreeSet<String> = BTreeSet::new();
+    let mut mus: BTreeSet<String> = BTreeSet::new();
+    let mut builtins: BTreeSet<String> = BTreeSet::new();
+
+    for (pc, ins) in instrs.iter().enumerate() {
+        match ins {
+            AsmInstr::Label(name) => {
+                if !is_asm_ident(name) {
+                    return Err(verr(pc, format!("invalid label name {name:?}")));
+                }
+                if !labels.insert(name.clone()) {
+                    return Err(verr(pc, format!("duplicate label {name:?}")));
+                }
+            }
+            AsmInstr::Func(name, params) => {
+                if !is_asm_ident(name) {
+                    return Err(verr(pc, format!("invalid function name {name:?}")));
+                }
+                let mut seen = BTreeSet::new();
+                for p in params {
+                    if !seen.insert(p.clone()) {
+                        return Err(verr(pc, format!("duplicate parameter {p:?} in function {name:?}")));
+                    }
+                }
+                if funcs.insert(name.clone(), params.clone()).is_some() {
+                    return Err(verr(pc, format!("duplicate function {name:?}")));
+                }
+            }
+            AsmInstr::Field(name, values) => {
+                if values.is_empty() {
+                    return Err(verr(pc, format!("field {name:?} must be non-empty")));
+                }
+                if let Some((other, len)) = fields.iter().next() {
+                    if *len != values.len() {
+                        return Err(verr(pc, format!(
+                            "field {name:?} has length {}, expected {} (same as field {other:?})",
+                            values.len(), len
+                        )));
+                    }
+                }
+                if fields.insert(name.clone(), values.len()).is_some() {
+                    return Err(verr(pc, format!("duplicate field {name:?}")));
+                }
+            }
+            AsmInstr::Region(name, indices) => {
+                if indices.is_empty() {
+                    return Err(verr(pc, format!("region {name:?} must be non-empty")));
+                }
+                if regions.insert(name.clone(), indices.clone()).is_some() {
+                    return Err(verr(pc, format!("duplicate region {name:?}")));
+                }
+            }
+            AsmInstr::Snapshot(name, source) => {
+                if snapshots.contains(name) {
+                    return Err(verr(pc, format!("duplicate snapshot {name:?}")));
+                }
+                snapshots.insert(name.clone());
+                if !fields.contains_key(source) {
+                    return Err(verr(pc, format!("snapshot {name:?} references unknown field {source:?}")));
+                }
+            }
+            AsmInstr::Mu(name, _) => {
+                if !mus.insert(name.clone()) {
+                    return Err(verr(pc, format!("duplicate mu state {name:?}")));
+                }
+            }
+            AsmInstr::Kappa(v) if *v <= Fraction::zero() => {
+                return Err(verr(pc, "kappa must be > 0".to_string()));
+            }
+            _ => {}
+        }
+    }
+
+    if let Some((_, &field_len)) = fields.iter().next() {
+        for (name, indices) in &regions {
+            if let Some(bad) = indices.iter().copied().find(|i| *i >= field_len) {
+                return Err(LangError::new(format!(
+                    "assembly verification: region {name:?} index {bad} outside 0..{}",
+                    field_len - 1
+                )));
+            }
+        }
+    }
+
+    let check_field = |pc: usize, name: &Option<String>, context: &str| -> Result<(), LangError> {
+        let fname = name.as_deref().unwrap_or("flow");
+        if !fields.contains_key(fname) {
+            return Err(verr(pc, format!("{context} references unknown field {fname:?}")));
+        }
+        Ok(())
+    };
+
+    for (pc, ins) in instrs.iter().enumerate() {
+        match ins {
+            AsmInstr::Jmp(label) | AsmInstr::Jz(label) | AsmInstr::Jnz(label) => {
+                if !labels.contains(label) {
+                    return Err(verr(pc, format!("jump to unknown label {label:?}")));
+                }
+            }
+            AsmInstr::Call(name, argc) => match funcs.get(name) {
+                None => return Err(verr(pc, format!("call to unknown function {name:?}"))),
+                Some(params) if params.len() != *argc => {
+                    return Err(verr(pc, format!(
+                        "call to {name:?} expects {} argument(s), got {argc}",
+                        params.len()
+                    )));
+                }
+                _ => {}
+            },
+            AsmInstr::Builtin(name, argc) => {
+                if !crate::analyzer::is_builtin(name) {
+                    return Err(verr(pc, format!("unknown builtin {name:?}")));
+                }
+                if let Some(expected) = crate::analyzer::builtin_arity(name) {
+                    if *argc != expected {
+                        return Err(verr(pc, format!(
+                            "builtin {name:?} expects {expected} argument(s), got {argc}"
+                        )));
+                    }
+                } else {
+                    match name.as_str() {
+                        "phase_along" => {
+                            if *argc != 2 && *argc != 3 {
+                                return Err(verr(pc, format!(
+                                    "builtin \"phase_along\" expects 2 or 3 arguments, got {argc}"
+                                )));
+                            }
+                        }
+                        "det_n" | "dot_n" => {
+                            if *argc < 1 {
+                                return Err(verr(pc, format!("builtin {name:?} expects at least 1 argument")));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                builtins.insert(name.clone());
+            }
+            AsmInstr::LoadField(name) | AsmInstr::SetField(name) | AsmInstr::PrintField(name) => {
+                if !fields.contains_key(name) {
+                    return Err(verr(pc, format!("reference to unknown field {name:?}")));
+                }
+            }
+            AsmInstr::Flatten(region, f) => {
+                if !regions.contains_key(region) {
+                    return Err(verr(pc, format!("flatten references unknown region {region:?}")));
+                }
+                check_field(pc, f, "flatten")?;
+            }
+            AsmInstr::Update(mu, region, snap, f) => {
+                if !mus.contains(mu) {
+                    return Err(verr(pc, format!("update references unknown mu {mu:?}")));
+                }
+                if !regions.contains_key(region) {
+                    return Err(verr(pc, format!("update references unknown region {region:?}")));
+                }
+                if !snapshots.contains(snap) {
+                    return Err(verr(pc, format!("update references unknown snapshot {snap:?}")));
+                }
+                check_field(pc, f, "update")?;
+            }
+            AsmInstr::PushMu(m) | AsmInstr::PushMassFactor(m) | AsmInstr::PushRci(m) => {
+                if !mus.contains(m) {
+                    return Err(verr(pc, format!("instruction references unknown mu {m:?}")));
+                }
+            }
+            AsmInstr::PushEnergy(region, f) => {
+                if !regions.contains_key(region) {
+                    return Err(verr(pc, format!("push_energy references unknown region {region:?}")));
+                }
+                check_field(pc, f, "push_energy")?;
+            }
+            AsmInstr::PushProgress(region, snap, f) => {
+                if !regions.contains_key(region) {
+                    return Err(verr(pc, format!("push_progress references unknown region {region:?}")));
+                }
+                if !snapshots.contains(snap) {
+                    return Err(verr(pc, format!("push_progress references unknown snapshot {snap:?}")));
+                }
+                check_field(pc, f, "push_progress")?;
+            }
+            AsmInstr::AssertField(name, _, _) => {
+                if !fields.contains_key(name) {
+                    return Err(verr(pc, format!("assert_field references unknown field {name:?}")));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for name in funcs.keys() {
+        let fn_label = format!("fn_{name}");
+        if !labels.contains(&fn_label) && !labels.contains(name) {
+            return Err(LangError::new(format!(
+                "assembly verification: function {name:?} has no entry label {fn_label:?}"
+            )));
+        }
+    }
+
+    Ok(AsmReport {
+        instructions: instrs.len(),
+        labels: labels.len(),
+        functions: funcs.len(),
+        builtins: builtins.into_iter().collect(),
+    })
+}
+
 pub fn parse_asm(source: &str) -> Result<Vec<AsmInstr>, LangError> {
     let mut instrs = Vec::new();
     for (lineno, raw) in source.lines().enumerate() {
-        let toks = split_asm_line(raw).map_err(|e| LangError::at(lineno + 1, e.message))?;
+        let mut toks = split_asm_line(raw).map_err(|e| LangError::at(lineno + 1, e.message))?;
         if toks.is_empty() {
             continue;
         }
-        // support `label:` shorthand
-        if toks.len() == 1 && toks[0].ends_with(':') && toks[0].len() > 1 {
-            let label = toks[0][..toks[0].len() - 1].to_string();
-            instrs.push(AsmInstr::Label(label));
+        // support `label:` shorthand, including `label: INSTR ...`
+        while let Some(first) = toks.first() {
+            if first.ends_with(':') && first.len() > 1 {
+                let label = first[..first.len() - 1].to_string();
+                if !is_asm_ident(&label) {
+                    return Err(LangError::at(lineno + 1, format!("invalid label {label:?}")));
+                }
+                instrs.push(AsmInstr::Label(label));
+                toks.remove(0);
+            } else {
+                break;
+            }
+        }
+        if toks.is_empty() {
             continue;
         }
         let op = toks[0].to_ascii_uppercase();

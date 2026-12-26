@@ -13,7 +13,7 @@ pub mod value;
 
 use crate::analyzer::{analyze, analyze_or_error, Analysis};
 use crate::ast::*;
-use crate::asm::{compile_program, parse_asm, render_asm, run_asm, VmResult};
+use crate::asm::{compile_program, parse_asm, render_asm, run_asm, verify_asm, VmResult};
 use crate::fraction::Fraction;
 
 #[derive(Clone, Debug)]
@@ -174,6 +174,7 @@ pub fn compile_source(source: &str, target: &str) -> Result<String, LangError> {
 
 pub fn run_asm_source(source: &str) -> Result<RunResult, LangError> {
     let instrs = parse_asm(source)?;
+    verify_asm(&instrs)?;
     let vm = run_asm(&instrs)?;
     Ok(run_result_from_vm(vm, Analysis::default()))
 }

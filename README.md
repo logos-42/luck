@@ -90,12 +90,14 @@ cargo test
 ./target/release/luckin run examples/phase_vibration.luckin
 ./target/release/luckin run examples/geometry_math.luckin
 ./target/release/luckin run examples/phase_fields.luckin
+./target/release/luckin run examples/phase_spectrum.luckin
 ./target/release/luckin run examples/modules/main.luckin
 ./target/release/luckin run examples/flat.luckin
 ./target/release/luckin check examples/overlap.luckin
 ./target/release/luckin compile examples/laminar.luckin
 ./target/release/luckin compile examples/program.luckin --target asm
 ./target/release/luckin run-asm examples/assembly_demo.asm
+./target/release/luckin verify-asm examples/assembly_demo.asm
 ./target/release/luckin fmt examples/geometry_math.luckin --check
 ./target/release/luckin bench examples/program.luckin --iterations 1000
 ./target/release/luckin repl
@@ -111,7 +113,8 @@ During development you can use `cargo run -- <command> ...` or
 | `run <file.luckin> [--json] [--no-summary] [-v]` | execute a Luckin program |
 | `check <file.luckin> [--json]` | run static analysis and show the optimized plan |
 | `compile <file.luckin> [--target plan\|asm] [--json] [-o <file>]` | emit optimized Luckin plan or Luckin-ASM |
-| `run-asm <file.asm> [--json] [--no-summary]` | assemble and execute Luckin-ASM |
+| `run-asm <file.asm> [--json] [--no-summary]` | assemble, verify, and execute Luckin-ASM |
+| `verify-asm <file.asm> [--json]` | statically verify labels, calls, builtin arities, and field/region/mu/snapshot references |
 | `fmt <file.luckin> [--write\|--check]` | canonical formatter / round-trip check |
 | `bench <file.luckin> [--iterations N] [--json]` | benchmark the optimized Luckin-ASM kernel (compile/run timings, steps, outputs) |
 | `repl` | interactive read-eval-print loop (`:help`, `:reset`, `:show`, `:quit`) |
@@ -195,7 +198,8 @@ assert pass3(4/5, 1) == 1
 | QFTFlow / holography | `rank2_mass_sq(p1x,p1y,p2x,p2y)`, `capacity(q,N)`, `holo_ok(L,d,q,N)`, `min_depth(L,d)`, `freq_depth(R,Omega,c)`, `energy_min(hbar,c,R,N)`, `min_energy_budget(hbar,c,R,L,d)` |
 | directional phases / sections | `phase_along(turns, [dx, ...], [amplitude])`, `phase_turns`, `phase_direction`, `phase_amplitude`, `phase_projection(p, normal)`, `phase_rotate(value, turns)`, `section(p, normal)`, `section_phase`, `section_normal`, `combine_phases`, `phase_combine`, `combine_sections` |
 | arbitrary-rank tensors | `tensor(shape, flat_data)`, `tensor_shape`, `tensor_rank`, `tensor_data`, `tensor_get` / `t[...]`, `tensor_update`, `tensor_add`, `tensor_scale`, `tensor_transpose`, `tensor_permute(t, axes)`, `tensor_reshape`, `tensor_contract(t, axis_a, axis_b)`, `tensor_dot(a, b)`, `tensor_det`, `tensor_trace`, `tensor_sum`, `tensor_norm`, `matmul`, `outer` |
-| field simulation / PDE | `heat_step(field, rate)`, `diffuse(field, rate, steps)`, `pde_heat(field, rate, steps)`, `wave_step(current, previous, c, dt)`, `pde_wave(current, previous, c, dt, steps)`, `advect(field, velocity, dt)`, `gradient(field)`, `laplacian(field)`, `laplacian_2d(data, rows, cols)`, `divergence_2d(vx, vy, rows, cols)`, `curl_2d(vx, vy, rows, cols)` |
+| field simulation / PDE | `heat_step(field, rate)`, `diffuse(field, rate, steps)`, `pde_heat(field, rate, steps)`, `wave_step(current, previous, c, dt)`, `pde_wave(current, previous, c, dt, steps)`, `advect(field, velocity, dt)`, `advect_2d(field, vx, vy, rows, cols, dt)`, `gradient(field)`, `laplacian(field)`, `laplacian_2d(data, rows, cols)`, `divergence_2d(vx, vy, rows, cols)`, `curl_2d(vx, vy, rows, cols)`, `kinetic_energy(field)` |
+| spectral / mass hierarchy | `char_poly(matrix)` (exact rational Faddeev–LeVerrier), `cayley_hamilton_residual(matrix)` (exact), `eigen_sym(matrix)` (symmetric Jacobi eigensolver with residual), `mass_spectrum(matrix)` (sorted eigenvalues, masses, gaps, inertia), `ring_mass_spectrum(n, stiffness, twist)` (phase-twisted ring modes), `mass_ladder(base, ratio, count)` (exact geometric hierarchy) |
 | differential geometry / curvature | `christoffel_symbols(g, dg, dim)` (exact rational Gauss-Jordan inverse, returns `Γ^l_{ij}`), `gaussian_curvature(...)`, `scalar_curvature_2d(...)`, `mean_curvature(E,F,G,e,f,g)`, `gaussian_curvature_form(E,F,G,e,f,g)` |
 | data validation | `assert_finite(x)`, `assert_len(x, n)`, `assert_in_range(x, lo, hi)`, `assert_shape(t, shape)`, `assert_close(a, b, tol)`, `close(a, b, tol)`, `validate_len(x, n)`, `is_number/string/array/struct/tensor/phase/section`, `is_finite`, `is_nan`, `all_finite` |
 | gravity queries | `energy R [on F]`, `mu M`, `massfactor M`, `progress R from S [on F]`, `cost`, `steps`, `kappa` |
@@ -231,6 +235,28 @@ variables are also lexically scoped and are measured in turns, so `1` is a full
   Field simulation is written explicitly with `let`/`set`/loops and
   `heat_step`/`wave_step`/`set field`, keeping the optimizer's field/cost
   semantics untouched.
+- Matrix built-ins accept a square rank-2 tensor, a nested square array, or a
+  flat array whose length is a perfect square. `char_poly(M)` returns the exact
+  monic coefficients `[1, c1, ..., cn]` of `lambda^n + c1*lambda^(n-1) + ... + cn`
+  via Faddeev–LeVerrier, and `cayley_hamilton_residual(M)` evaluates `p(M)` by
+  exact Horner arithmetic with the identity matrix; for symmetric 2x2 matrices,
+  eigenvalues (and masses when square roots are rational) stay exact rational
+  values, while general symmetric spectra use Jacobi rotations in IEEE-754 and
+  report `residual`.
+- `mass_spectrum(M)` treats a symmetric matrix as a squared-mass/coupling
+  matrix and returns a `MassSpectrum` struct: sorted `eigenvalues`, their
+  `masses = sqrt(lambda)`, consecutive `gaps`, exact `trace`/`determinant`,
+  inertia counts `positive`/`zero`/`negative`, `residual`, and `zero_tolerance`.
+  Negative eigenvalues produce complex masses via the numeric tower.
+- `ring_mass_spectrum(n, stiffness, twist)` models a discrete spatial ring with
+  phase twist in turns: `lambda_k = 2*stiffness*(1 - cos(2*pi*(k + twist)/n))`
+  for `k = 0..n-1`, sorted together with original mode indices `modes`; its
+  trace is exactly `2*stiffness*n`.
+- `mass_ladder(base, ratio, count)` returns exact rational geometric levels
+  `base * ratio^i` for `i < count` (all levels stay rational). `advect_2d`
+  performs semi-Lagrangian bilinear advection on a row-major `rows x cols` grid
+  with clamped (Neumann-style) boundaries, staying exact rational for rational
+  inputs; `kinetic_energy(field)` returns `1/2 * sum(v_i^2)` over nested data.
 - Geometry built-ins are ordinary expressions, so they compose with variables,
   functions, loops, conditionals, and both execution paths (high-level `run`
   and compiled Luckin-ASM).
@@ -294,6 +320,13 @@ rationals, floats, and complex numbers). The high-level `run` command also
 executes by compiling to Luckin-ASM and running that VM, so both paths share the
 same semantics.
 
+The assembler accepts `LABEL name`, `name:`, and inline labels such as
+`loop: PUSH 1` / `done: HALT`. Before execution, `verify-asm` and the library
+`verify_asm` check label/function uniqueness and jump/call targets, call arities,
+declared builtin names/arities, field length agreement, region bounds, and all
+field/region/mu/snapshot references. The verifier is structural: dynamically
+sized stack effects such as `DET_N` are also checked at runtime by the VM.
+
 The ISA includes:
 
 - declarations: `FIELD`, `REGION`, `SNAPSHOT`, `MU`, `KAPPA`
@@ -321,7 +354,8 @@ The ISA includes:
   `LUCKIN_MAX_*` environment variables; division by zero and domain errors are
   reported as errors instead of panicking
 - first-class values: `PUSH_STRING`, `LOAD_FIELD`, `MAKE_ARRAY`, `MAKE_STRUCT`,
-  `INDEX_GET`, `PHASE_ALONG`, `SET_FIELD`, `BUILTIN name argc`
+  `INDEX_GET`, `PHASE_ALONG`, `SET_FIELD`, `BUILTIN name argc` (including
+  `det_n`/`dot_n` through the generic builtin path)
 - variables: `LOAD_GLOBAL`, `STORE_GLOBAL`, `LOAD_LOCAL`, `STORE_LOCAL`
 - control flow: `LABEL`, `JMP`, `JZ`, `JNZ`, `FUNC`, `CALL name argc`, `RET`,
   `HALT`
@@ -357,6 +391,7 @@ HALT
 | `examples/phase_vibration.luckin` | phase closure, half-angle spinor, `R_ci`, 3σ line, defect window, `u`, proper time, Gordon metric, rank-2 mass, holographic capacity and energy budget |
 | `examples/geometry_math.luckin` | arbitrary-precision rationals, floats, complex numbers, transcendentals, complex spinors, 2D/3D/nD vectors, determinants up to rank-N, Gordon metric, Lorentz transform, and weak-field potentials |
 | `examples/phase_fields.luckin` | directional phases, sections, arrays/strings/structs, arbitrary-rank tensors, field PDEs, Christoffel symbols, curvature, phase rotation, and validation |
+| `examples/phase_spectrum.luckin` | exact characteristic polynomials and Cayley–Hamilton, symmetric spectra, mass spectra with complex branches, phase-twisted ring spectra, geometric mass ladders, 2D semi-Lagrangian flow advection, and kinetic energy |
 | `examples/modules/main.luckin` + `mathlib.luckin` | file imports and namespaced modules |
 | `examples/flat.luckin` | one flatten: `Q_A = 0`, `η = 1`, `μ = 1`, `m_eff = 0`, cost `1/4` |
 | `examples/overlap.luckin` | partial overlap `A={0,1}`, `B={1,2}`: `[1/2,1/4,1/4]`, `η=15/16` |
@@ -383,6 +418,13 @@ HALT
   go through float conversion. `det_n`/`dot_n` retain their explicit rank up to
   32; first-class `tensor` values support arbitrary rank bounded by memory and
   VM limits.
+- Characteristic polynomials and Cayley–Hamilton residuals are exact over
+  rationals. For symmetric eigenproblems larger than 2x2, eigenvalues and
+  eigenvectors are numerical Jacobi approximations with a reported residual
+  rather than symbolic algebraic numbers; inertia counts use a documented
+  `zero_tolerance = 1e-12 * max(1, max|lambda|)`. The ring spectrum uses the
+  closed-form cosine dispersion with floating-point trigonometry unless the
+  angle is a special value snapped to 0/±1.
 - The assembly backend is a portable stack VM, not a native machine-code
   backend. Performance work is currently exposed through the `bench` command
   and library benchmark API rather than a native-code generator.

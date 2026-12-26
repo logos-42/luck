@@ -1,4 +1,5 @@
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 
 use crate::fraction::Fraction;
 use crate::value::{PhaseValue, Tensor, Value};
@@ -1309,8 +1310,629 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
             }
             Ok(array_of_numbers(out))
         }
+
+        "char_poly" => {
+            expect_args(&args, 1, name)?;
+            let (n, data) = matrix_from_value(args.into_iter().next().unwrap(), name)?;
+            let coeffs = char_poly_coeffs(&data, n)?;
+            Ok(array_of_numbers(coeffs))
+        }
+        "cayley_hamilton_residual" => {
+            expect_args(&args, 1, name)?;
+            let (n, data) = matrix_from_value(args.into_iter().next().unwrap(), name)?;
+            let residual = cayley_hamilton_residual_matrix(&data, n)?;
+            Ok(Value::Tensor(Tensor::new(vec![n, n], residual)?))
+        }
+        "eigen_sym" => {
+            expect_args(&args, 1, name)?;
+            let (n, data) = matrix_from_value(args.into_iter().next().unwrap(), name)?;
+            let spec = symmetric_spectrum(&data, n)?;
+            let trace = matrix_trace(&data, n);
+            let det = determinant_flat(&data, n)?;
+            let evec_data: Vec<Fraction> = spec.vectors.iter().map(|x| Fraction::from_float(*x)).collect();
+            Ok(value_struct(
+                "Spectrum",
+                vec![
+                    ("eigenvalues", array_of_numbers(spec.values.clone())),
+                    ("eigenvectors", Value::Tensor(Tensor::new(vec![n, n], evec_data)?)),
+                    ("trace", Value::Number(trace)),
+                    ("determinant", Value::Number(det)),
+                    ("residual", Value::Number(Fraction::from_float(spec.residual))),
+                    ("converged", Value::bool(true)),
+                    ("sweeps", Value::Number(Fraction::from_i128(spec.sweeps as i128))),
+                ],
+            ))
+        }
+        "mass_spectrum" => {
+            expect_args(&args, 1, name)?;
+            let (n, data) = matrix_from_value(args.into_iter().next().unwrap(), name)?;
+            let spec = symmetric_spectrum(&data, n)?;
+            let trace = matrix_trace(&data, n);
+            let det = determinant_flat(&data, n)?;
+            mass_spectrum_struct_with_modes(&spec.values, trace, det, spec.residual, None)
+        }
+        "ring_mass_spectrum" => {
+            expect_args(&args, 3, name)?;
+            let n = as_usize(&args[0], "ring_mass_spectrum n")?;
+            if n == 0 || n > 10_000 {
+                return Err("ring_mass_spectrum requires 1 <= n <= 10000".to_string());
+            }
+            let stiffness = as_num(&args[1], "ring_mass_spectrum stiffness")?;
+            let twist = as_num(&args[2], "ring_mass_spectrum twist")?;
+            if !stiffness.is_real() || !twist.is_real() {
+                return Err("ring_mass_spectrum requires a real stiffness and twist".to_string());
+            }
+            let sf = stiffness.to_f64();
+            let tf = twist.to_f64();
+            let mut pairs: Vec<(f64, usize)> = Vec::with_capacity(n);
+            for k in 0..n {
+                let angle = std::f64::consts::TAU * ((k as f64) + tf) / (n as f64);
+                let mut cs = angle.cos();
+                if cs.abs() < 1e-14 {
+                    cs = 0.0;
+                } else if (cs - 1.0).abs() < 1e-14 {
+                    cs = 1.0;
+                } else if (cs + 1.0).abs() < 1e-14 {
+                    cs = -1.0;
+                }
+                let lambda = 2.0 * sf * (1.0 - cs);
+                pairs.push((lambda, k));
+            }
+            pairs.sort_by(|a, b| {
+                a.0.partial_cmp(&b.0)
+                    .unwrap_or(Ordering::Equal)
+                    .then_with(|| a.1.cmp(&b.1))
+            });
+            let values: Vec<Fraction> = pairs.iter().map(|(l, _)| Fraction::from_float(*l)).collect();
+            let modes: Vec<Fraction> = pairs.iter().map(|(_, k)| Fraction::from_i128(*k as i128)).collect();
+            let trace = Fraction::from_i128(2) * stiffness * Fraction::from_i128(n as i128);
+            let mut det_f = 1.0f64;
+            for (l, _) in &pairs {
+                det_f *= *l;
+            }
+            let det = Fraction::from_float(det_f);
+            mass_spectrum_struct_with_modes(&values, trace, det, 0.0, Some(modes))
+        }
+        "mass_ladder" => {
+            expect_args(&args, 3, name)?;
+            let base = as_num(&args[0], "mass_ladder base")?;
+            let ratio = as_num(&args[1], "mass_ladder ratio")?;
+            let count = as_usize(&args[2], "mass_ladder count")?;
+            if count > 1024 {
+                return Err("mass_ladder count must be <= 1024".to_string());
+            }
+            let mut levels = Vec::with_capacity(count);
+            let mut cur = base;
+            for _ in 0..count {
+                levels.push(cur.clone());
+                cur = cur * ratio.clone();
+            }
+            Ok(array_of_numbers(levels))
+        }
+        "kinetic_energy" => {
+            expect_args(&args, 1, name)?;
+            let mut nums = Vec::new();
+            collect_numbers(&args[0], &mut nums, name)?;
+            let mut total = Fraction::zero();
+            for x in nums {
+                total = total + x.clone() * x;
+            }
+            Ok(Value::Number(total / Fraction::from_i128(2)))
+        }
+        "advect_2d" => {
+            expect_args(&args, 6, name)?;
+            let mut it = args.into_iter();
+            let field = numbers_from_value(it.next().unwrap(), "advect_2d field")?;
+            let vx = numbers_from_value(it.next().unwrap(), "advect_2d vx")?;
+            let vy = numbers_from_value(it.next().unwrap(), "advect_2d vy")?;
+            let rows = into_num(it.next().unwrap(), "advect_2d rows")?.to_nonneg_integer(usize::MAX)?;
+            let cols = into_num(it.next().unwrap(), "advect_2d cols")?.to_nonneg_integer(usize::MAX)?;
+            let dt = into_num(it.next().unwrap(), "advect_2d dt")?;
+            if rows == 0 || cols == 0 {
+                return Err("advect_2d requires rows and cols > 0".to_string());
+            }
+            let cells = rows
+                .checked_mul(cols)
+                .ok_or_else(|| "advect_2d grid size overflows".to_string())?;
+            if field.len() != cells || vx.len() != cells || vy.len() != cells {
+                return Err(format!(
+                    "advect_2d expected {cells} entries for field/vx/vy, got {}/{}/{}",
+                    field.len(),
+                    vx.len(),
+                    vy.len()
+                ));
+            }
+            let zero = Fraction::zero();
+            let one = Fraction::one();
+            let max_x = Fraction::from_i128((cols - 1) as i128);
+            let max_y = Fraction::from_i128((rows - 1) as i128);
+            let mut out = vec![Fraction::zero(); cells];
+            for r in 0..rows {
+                for c in 0..cols {
+                    let idx = r * cols + c;
+                    let xf = Fraction::from_i128(c as i128) - vx[idx].clone() * dt.clone();
+                    let yf = Fraction::from_i128(r as i128) - vy[idx].clone() * dt.clone();
+                    let x = if xf < zero { zero.clone() } else if xf > max_x { max_x.clone() } else { xf };
+                    let y = if yf < zero { zero.clone() } else if yf > max_y { max_y.clone() } else { yf };
+                    let x0f = x.to_floor()?;
+                    let y0f = y.to_floor()?;
+                    let x0 = x0f.to_nonneg_integer(usize::MAX)?;
+                    let y0 = y0f.to_nonneg_integer(usize::MAX)?;
+                    let x1 = (x0 + 1).min(cols - 1);
+                    let y1 = (y0 + 1).min(rows - 1);
+                    let fx = x - x0f;
+                    let fy = y - y0f;
+                    let f00 = field[y0 * cols + x0].clone();
+                    let f01 = field[y0 * cols + x1].clone();
+                    let f10 = field[y1 * cols + x0].clone();
+                    let f11 = field[y1 * cols + x1].clone();
+                    let top = f00 * (one.clone() - fx.clone()) + f01 * fx.clone();
+                    let bot = f10 * (one.clone() - fx.clone()) + f11 * fx.clone();
+                    out[idx] = top * (one.clone() - fy.clone()) + bot * fy;
+                }
+            }
+            Ok(array_of_numbers(out))
+        }
+        "det_n" => {
+            if args.is_empty() {
+                return Err("det_n expects at least 1 argument".to_string());
+            }
+            let n = as_usize(&args[0], "det_n dimension")?;
+            if n > 32 {
+                return Err("det_n dimension must be <= 32".to_string());
+            }
+            let expected = 1 + n * n;
+            if args.len() != expected {
+                return Err(format!(
+                    "det_n with dimension {n} expects {expected} argument(s), got {}",
+                    args.len()
+                ));
+            }
+            let entries: Vec<Fraction> = args
+                .into_iter()
+                .skip(1)
+                .map(|v| into_num(v, "det_n entry"))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Value::Number(determinant_flat(&entries, n)?))
+        }
+        "dot_n" => {
+            if args.is_empty() {
+                return Err("dot_n expects at least 1 argument".to_string());
+            }
+            let n = as_usize(&args[0], "dot_n dimension")?;
+            if n > 32 {
+                return Err("dot_n dimension must be <= 32".to_string());
+            }
+            let expected = 1 + 2 * n;
+            if args.len() != expected {
+                return Err(format!(
+                    "dot_n with dimension {n} expects {expected} argument(s), got {}",
+                    args.len()
+                ));
+            }
+            let entries: Vec<Fraction> = args
+                .into_iter()
+                .skip(1)
+                .map(|v| into_num(v, "dot_n entry"))
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut total = Fraction::zero();
+            for i in 0..n {
+                total = total + entries[i].clone() * entries[n + i].clone();
+            }
+            Ok(Value::Number(total))
+        }
         other => Err(format!("unknown builtin {other:?}")),
     }
+}
+
+
+fn value_struct(name: &str, fields: Vec<(&str, Value)>) -> Value {
+    let mut map = BTreeMap::new();
+    for (k, v) in fields {
+        map.insert(k.to_string(), v);
+    }
+    Value::Struct(name.to_string(), map)
+}
+
+fn matrix_from_value(v: Value, what: &str) -> Result<(usize, Vec<Fraction>), String> {
+    match v {
+        Value::Tensor(t) => {
+            if t.rank() != 2 || t.shape[0] != t.shape[1] {
+                return Err(format!(
+                    "{what} requires a square rank-2 tensor, got shape {:?}",
+                    t.shape
+                ));
+            }
+            if t.shape[0] == 0 {
+                return Err(format!("{what} requires a non-empty matrix"));
+            }
+            Ok((t.shape[0], t.data))
+        }
+        Value::Array(items) => {
+            if items.is_empty() {
+                return Err(format!("{what} requires a non-empty matrix"));
+            }
+            let all_rows = items.iter().all(|x| matches!(x, Value::Array(_)));
+            if all_rows {
+                let n = items.len();
+                let mut data = Vec::with_capacity(n * n);
+                for row in items {
+                    match row {
+                        Value::Array(cells) => {
+                            if cells.len() != n {
+                                return Err(format!(
+                                    "{what} requires a square matrix, got row length {} for dimension {n}",
+                                    cells.len()
+                                ));
+                            }
+                            for cell in cells {
+                                data.push(into_num(cell, what)?);
+                            }
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                Ok((n, data))
+            } else {
+                let len = items.len();
+                let n = (len as f64).sqrt().round() as usize;
+                if n == 0 || n * n != len {
+                    return Err(format!(
+                        "{what}: flat matrix length {len} is not a perfect square"
+                    ));
+                }
+                let data = items
+                    .into_iter()
+                    .map(|x| into_num(x, what))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok((n, data))
+            }
+        }
+        other => Err(format!(
+            "{what} requires a square matrix (tensor, nested arrays, or flat array), got {}",
+            other.type_name()
+        )),
+    }
+}
+
+fn identity_matrix(n: usize) -> Vec<Fraction> {
+    let mut out = vec![Fraction::zero(); n * n];
+    for i in 0..n {
+        out[i * n + i] = Fraction::one();
+    }
+    out
+}
+
+fn mat_mul_square(a: &[Fraction], b: &[Fraction], n: usize) -> Vec<Fraction> {
+    let mut out = vec![Fraction::zero(); n * n];
+    for i in 0..n {
+        for k in 0..n {
+            let aik = &a[i * n + k];
+            if aik.is_zero() {
+                continue;
+            }
+            for j in 0..n {
+                out[i * n + j] = out[i * n + j].clone() + aik.clone() * b[k * n + j].clone();
+            }
+        }
+    }
+    out
+}
+
+fn matrix_trace(a: &[Fraction], n: usize) -> Fraction {
+    let mut trace = Fraction::zero();
+    for i in 0..n {
+        trace = trace + a[i * n + i].clone();
+    }
+    trace
+}
+
+fn char_poly_coeffs(a: &[Fraction], n: usize) -> Result<Vec<Fraction>, String> {
+    let mut coeffs = Vec::with_capacity(n + 1);
+    coeffs.push(Fraction::one());
+    let mut b = identity_matrix(n);
+    for k in 1..=n {
+        let ab = mat_mul_square(a, &b, n);
+        let trace = matrix_trace(&ab, n);
+        let ck = -(trace.checked_div(&Fraction::from_i128(k as i128))?);
+        coeffs.push(ck.clone());
+        let mut next = ab;
+        for i in 0..n {
+            let idx = i * n + i;
+            next[idx] = next[idx].clone() + ck.clone();
+        }
+        b = next;
+    }
+    Ok(coeffs)
+}
+
+fn cayley_hamilton_residual_matrix(a: &[Fraction], n: usize) -> Result<Vec<Fraction>, String> {
+    let coeffs = char_poly_coeffs(a, n)?;
+    let mut r = identity_matrix(n);
+    for c in &coeffs[1..] {
+        let mut next = mat_mul_square(a, &r, n);
+        for i in 0..n {
+            let idx = i * n + i;
+            next[idx] = next[idx].clone() + c.clone();
+        }
+        r = next;
+    }
+    Ok(r)
+}
+
+struct SymmetricSpectrum {
+    values: Vec<Fraction>,
+    /// Row-major n x n matrix whose columns are orthonormal eigenvectors.
+    vectors: Vec<f64>,
+    residual: f64,
+    sweeps: usize,
+}
+
+fn sign_normalize(v: &mut [f64]) {
+    let mut max_idx = 0usize;
+    let mut max_abs = 0.0f64;
+    for (i, x) in v.iter().enumerate() {
+        if x.abs() > max_abs {
+            max_abs = x.abs();
+            max_idx = i;
+        }
+    }
+    if max_abs > 0.0 && v[max_idx] < 0.0 {
+        for x in v.iter_mut() {
+            *x = -*x;
+        }
+    }
+}
+
+fn spectral_residual_float(a: &[Fraction], n: usize, values: &[Fraction], vectors: &[f64]) -> f64 {
+    let af: Vec<f64> = a.iter().map(|x| x.to_f64()).collect();
+    let mut residual = 0.0f64;
+    for j in 0..n {
+        let lam = values[j].to_f64();
+        for i in 0..n {
+            let mut sum = 0.0f64;
+            for k in 0..n {
+                sum += af[i * n + k] * vectors[k * n + j];
+            }
+            let diff = (sum - lam * vectors[i * n + j]).abs();
+            if diff > residual {
+                residual = diff;
+            }
+        }
+    }
+    residual
+}
+
+fn symmetric_spectrum(a: &[Fraction], n: usize) -> Result<SymmetricSpectrum, String> {
+    for i in 0..n {
+        for j in (i + 1)..n {
+            if a[i * n + j] != a[j * n + i] {
+                return Err(format!(
+                    "eigen_sym requires a symmetric matrix: entry ({i},{j}) != ({j},{i})"
+                ));
+            }
+        }
+    }
+    for x in a {
+        if !x.is_real() {
+            return Err("eigen_sym requires real matrix entries".to_string());
+        }
+    }
+    if n == 1 {
+        let mut vectors = vec![1.0f64];
+        let values = vec![a[0].clone()];
+        let residual = spectral_residual_float(a, 1, &values, &vectors);
+        vectors[0] = 1.0;
+        return Ok(SymmetricSpectrum { values, vectors, residual, sweeps: 0 });
+    }
+    if n == 2 {
+        let a00 = a[0].clone();
+        let a01 = a[1].clone();
+        let a11 = a[3].clone();
+        let mut vectors = vec![0.0f64; 4];
+        if a01.is_zero() {
+            if a00.to_f64() <= a11.to_f64() {
+                vectors[0] = 1.0;
+                vectors[3] = 1.0;
+                let values = vec![a00, a11];
+                let residual = spectral_residual_float(a, 2, &values, &vectors);
+                return Ok(SymmetricSpectrum { values, vectors, residual, sweeps: 0 });
+            } else {
+                vectors[1] = 1.0;
+                vectors[2] = 1.0;
+                let values = vec![a11, a00];
+                let residual = spectral_residual_float(a, 2, &values, &vectors);
+                return Ok(SymmetricSpectrum { values, vectors, residual, sweeps: 0 });
+            }
+        }
+        let diff = a00.clone() - a11.clone();
+        let disc = diff.clone() * diff + Fraction::from_i128(4) * a01.clone() * a01.clone();
+        let root = disc.sqrt()?;
+        let sum = a00.clone() + a11.clone();
+        let two = Fraction::from_i128(2);
+        let l1 = (sum.clone() - root.clone()).checked_div(&two)?;
+        let l2 = (sum + root.clone()).checked_div(&two)?;
+        let make_vec = |lam: &Fraction| -> (f64, f64) {
+            let x = a01.to_f64();
+            let y = (lam.clone() - a00.clone()).to_f64();
+            let norm = x.hypot(y);
+            if norm == 0.0 {
+                (1.0, 0.0)
+            } else if x.abs() >= y.abs() {
+                let sx = x / norm;
+                let sy = y / norm;
+                if sx < 0.0 { (-sx, -sy) } else { (sx, sy) }
+            } else {
+                let sx = x / norm;
+                let sy = y / norm;
+                if sy < 0.0 { (-sx, -sy) } else { (sx, sy) }
+            }
+        };
+        let (x1, y1) = make_vec(&l1);
+        let (mut x2, mut y2) = if root.is_zero() {
+            (-y1, x1)
+        } else {
+            make_vec(&l2)
+        };
+        let norm2 = x2.hypot(y2);
+        if norm2 > 0.0 {
+            x2 /= norm2;
+            y2 /= norm2;
+            let mut v2 = [x2, y2];
+            sign_normalize(&mut v2);
+            x2 = v2[0];
+            y2 = v2[1];
+        }
+        vectors[0] = x1;
+        vectors[2] = y1;
+        vectors[1] = x2;
+        vectors[3] = y2;
+        let values = vec![l1, l2];
+        let residual = spectral_residual_float(a, 2, &values, &vectors);
+        return Ok(SymmetricSpectrum { values, vectors, residual, sweeps: 0 });
+    }
+
+    let mut mat: Vec<Vec<f64>> = (0..n)
+        .map(|i| (0..n).map(|j| a[i * n + j].to_f64()).collect())
+        .collect();
+    let mut vecs: Vec<Vec<f64>> = (0..n)
+        .map(|i| (0..n).map(|j| if i == j { 1.0 } else { 0.0 }).collect())
+        .collect();
+    let scale = a.iter().map(|x| x.to_f64().abs()).fold(0.0f64, f64::max);
+    let eps = 1e-14 * scale.max(1.0);
+    let max_sweeps = 100usize.max(50 * n * n);
+    let mut sweeps = 0usize;
+    for _ in 0..max_sweeps {
+        let mut p = 0usize;
+        let mut q = 1usize;
+        let mut max_off = 0.0f64;
+        for i in 0..n {
+            for j in (i + 1)..n {
+                let v = mat[i][j].abs();
+                if v > max_off {
+                    max_off = v;
+                    p = i;
+                    q = j;
+                }
+            }
+        }
+        if max_off <= eps {
+            break;
+        }
+        sweeps += 1;
+        let app = mat[p][p];
+        let aqq = mat[q][q];
+        let apq = mat[p][q];
+        let tau = (aqq - app) / (2.0 * apq);
+        let t = if tau >= 0.0 {
+            1.0 / (tau + (1.0 + tau * tau).sqrt())
+        } else {
+            -1.0 / (-tau + (1.0 + tau * tau).sqrt())
+        };
+        let c = 1.0 / (1.0 + t * t).sqrt();
+        let s = t * c;
+        for k in 0..n {
+            if k != p && k != q {
+                let mkp = mat[k][p];
+                let mkq = mat[k][q];
+                mat[k][p] = c * mkp - s * mkq;
+                mat[p][k] = mat[k][p];
+                mat[k][q] = s * mkp + c * mkq;
+                mat[q][k] = mat[k][q];
+            }
+        }
+        mat[p][p] = c * c * app - 2.0 * s * c * apq + s * s * aqq;
+        mat[q][q] = s * s * app + 2.0 * s * c * apq + c * c * aqq;
+        mat[p][q] = 0.0;
+        mat[q][p] = 0.0;
+        for k in 0..n {
+            let vkp = vecs[k][p];
+            let vkq = vecs[k][q];
+            vecs[k][p] = c * vkp - s * vkq;
+            vecs[k][q] = s * vkp + c * vkq;
+        }
+    }
+    let mut final_off = 0.0f64;
+    for i in 0..n {
+        for j in (i + 1)..n {
+            final_off = final_off.max(mat[i][j].abs());
+        }
+    }
+    if final_off > 1e-10 * scale.max(1.0) {
+        return Err(format!(
+            "eigen_sym did not converge within {max_sweeps} sweeps (off-diagonal {final_off})"
+        ));
+    }
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&i, &j| {
+        mat[i][i]
+            .partial_cmp(&mat[j][j])
+            .unwrap_or(Ordering::Equal)
+            .then_with(|| i.cmp(&j))
+    });
+    let mut values = Vec::with_capacity(n);
+    let mut vectors = vec![0.0f64; n * n];
+    for (new_col, &old_col) in order.iter().enumerate() {
+        values.push(Fraction::from_float(mat[old_col][old_col]));
+        let mut col: Vec<f64> = (0..n).map(|r| vecs[r][old_col]).collect();
+        sign_normalize(&mut col);
+        for r in 0..n {
+            vectors[r * n + new_col] = col[r];
+        }
+    }
+    let residual = spectral_residual_float(a, n, &values, &vectors);
+    Ok(SymmetricSpectrum { values, vectors, residual, sweeps })
+}
+
+fn mass_spectrum_struct_with_modes(
+    values: &[Fraction],
+    trace: Fraction,
+    determinant: Fraction,
+    residual: f64,
+    modes: Option<Vec<Fraction>>,
+) -> Result<Value, String> {
+    let masses: Vec<Fraction> = values
+        .iter()
+        .map(|v| v.sqrt())
+        .collect::<Result<Vec<_>, _>>()?;
+    let gaps: Vec<Fraction> = values
+        .windows(2)
+        .map(|w| w[1].clone() - w[0].clone())
+        .collect();
+    let scale = values
+        .iter()
+        .map(|v| v.to_f64().abs())
+        .fold(0.0f64, f64::max);
+    let zero_tol = 1e-12 * scale.max(1.0);
+    let mut positive = 0i128;
+    let mut zero = 0i128;
+    let mut negative = 0i128;
+    for v in values {
+        let x = v.to_f64();
+        if x > zero_tol {
+            positive += 1;
+        } else if x < -zero_tol {
+            negative += 1;
+        } else {
+            zero += 1;
+        }
+    }
+    let mut fields = vec![
+        ("eigenvalues", array_of_numbers(values.to_vec())),
+        ("masses", array_of_numbers(masses)),
+        ("gaps", array_of_numbers(gaps)),
+        ("trace", Value::Number(trace)),
+        ("determinant", Value::Number(determinant)),
+        ("positive", Value::Number(Fraction::from_i128(positive))),
+        ("zero", Value::Number(Fraction::from_i128(zero))),
+        ("negative", Value::Number(Fraction::from_i128(negative))),
+        ("residual", Value::Number(Fraction::from_float(residual))),
+        ("zero_tolerance", Value::Number(Fraction::from_float(zero_tol))),
+    ];
+    if let Some(modes) = modes {
+        fields.push(("modes", array_of_numbers(modes)));
+    }
+    Ok(value_struct("MassSpectrum", fields))
 }
 
 fn flatten_numbers(v: Value, what: &str) -> Result<Vec<Fraction>, String> {

@@ -641,7 +641,8 @@ pub fn builtin_arity(name: &str) -> Option<usize> {
         | "laplacian" | "gradient"
         | "tensor_shape" | "tensor_rank" | "tensor_data" | "tensor_transpose"
         | "tensor_trace" | "assert_finite" | "tensor_det" | "tensor_sum"
-        | "tensor_norm" => Some(1),
+        | "tensor_norm" | "char_poly" | "cayley_hamilton_residual" | "eigen_sym"
+        | "mass_spectrum" | "kinetic_energy" => Some(1),
         "min" | "max" | "pow" | "pass3" | "capacity" | "min_depth" | "gordon_tt"
         | "atan2" | "complex" | "polar" | "gamma" | "rapidity" | "gordon_tx"
         | "gordon_det" | "norm2"
@@ -655,13 +656,14 @@ pub fn builtin_arity(name: &str) -> Option<usize> {
         | "schwarzschild_radius" | "norm3"
         | "slice" | "close" | "assert_close" | "diffuse" | "tensor_contract"
         | "assert_in_range" | "christoffel_symbols" | "laplacian_2d"
-        | "pde_heat" | "advect" | "tensor_update" => Some(3),
+        | "pde_heat" | "advect" | "tensor_update" | "ring_mass_spectrum"
+        | "mass_ladder" => Some(3),
         "det2" | "gordon_proper_time" | "rank2_mass_sq" | "holo_ok" | "energy_min"
         | "lorentz_t" | "lorentz_x" | "dot2" | "dist2" | "cross2"
         | "gram_det2" | "wave_step" | "divergence_2d" | "curl_2d" => Some(4),
         "min_energy_budget" | "minkowski_dot1" | "geodesic_interval" | "pde_wave" => Some(5),
         "dot3" | "dist3" | "cross_x" | "cross_y" | "cross_z"
-        | "mean_curvature" | "gaussian_curvature_form" => Some(6),
+        | "mean_curvature" | "gaussian_curvature_form" | "advect_2d" => Some(6),
         "det3" => Some(9),
         "det4" => Some(16),
         "minkowski_dot4" => Some(9),

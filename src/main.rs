@@ -5,7 +5,7 @@ use std::process;
 
 use luckin::analyzer::analyze;
 use luckin::ast::{fmt_field, render_program};
-use luckin::asm::{compile_program, parse_asm, render_asm, run_asm};
+use luckin::asm::{compile_program, parse_asm, render_asm, run_asm, verify_asm};
 use luckin::fraction::Fraction;
 use luckin::*;
 
@@ -18,6 +18,7 @@ fn usage() -> String {
         "  check <file.luckin> [--json]",
         "  compile <file.luckin> [--target plan|asm] [--json] [-o <file>]",
         "  run-asm <file.asm> [--json] [--no-summary]",
+        "  verify-asm <file.asm> [--json]",
         "  fmt <file.luckin> [--write|--check]",
         "  bench <file.luckin> [--iterations N] [--json]",
         "  repl",
@@ -216,6 +217,7 @@ fn cmd_run_asm(args: &[String]) -> Result<i32, LangError> {
     let no_summary = args.iter().any(|a| a == "--no-summary");
     let source = load(file)?;
     let instrs = parse_asm(&source)?;
+    verify_asm(&instrs)?;
     let vm = run_asm(&instrs)?;
     let result = RunResult {
         fields: vm.fields,
@@ -286,6 +288,30 @@ fn cmd_bench(args: &[String]) -> Result<i32, LangError> {
         println!("run_mean_ns = {}", result.run_mean_ns);
         println!("steps = {}", result.steps);
         println!("outputs = {}", result.outputs);
+    }
+    Ok(0)
+}
+
+
+fn cmd_verify_asm(args: &[String]) -> Result<i32, LangError> {
+    let file = args.first().ok_or_else(|| LangError::new("verify-asm: missing file"))?;
+    let json = args.iter().any(|a| a == "--json");
+    let source = load(file)?;
+    let instrs = parse_asm(&source)?;
+    let report = verify_asm(&instrs)?;
+    if json {
+        let bs: Vec<String> = report.builtins.iter().map(|b| format!("\"{}\"", json_escape(b))).collect();
+        println!(
+            "{{\"file\": \"{}\", \"ok\": true, \"instructions\": {}, \"labels\": {}, \"functions\": {}, \"builtins\": [{}]}}",
+            json_escape(file),
+            report.instructions,
+            report.labels,
+            report.functions,
+            bs.join(", ")
+        );
+    } else {
+        println!("verified {file}: {} instructions, {} labels, {} functions, {} builtins",
+            report.instructions, report.labels, report.functions, report.builtins.len());
     }
     Ok(0)
 }
@@ -452,6 +478,7 @@ fn main() {
         "check" => cmd_check(rest),
         "compile" => cmd_compile(rest),
         "run-asm" => cmd_run_asm(rest),
+        "verify-asm" => cmd_verify_asm(rest),
         "fmt" => cmd_fmt(rest),
         "bench" | "benchmark" => cmd_bench(rest),
         "repl" => cmd_repl(),
