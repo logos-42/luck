@@ -1048,6 +1048,43 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
             expect_args(&args, 2, name)?;
             Err("parallel_call is only supported by the typed native backend".to_string())
         }
+        "token_key_scan" => {
+            expect_args(&args, 1, name)?;
+            match &args[0] {
+                Value::String(_) => Ok(Value::string(String::new())),
+                other => Err(format!("token_key_scan requires a string, got {}", other.type_name())),
+            }
+        }
+        "token_cache_key" => {
+            expect_args(&args, 2, name)?;
+            let toks = match &args[0] {
+                Value::Array(a) => a,
+                other => return Err(format!("token_cache_key toks must be array, got {}", other.type_name())),
+            };
+            let kinds = match &args[1] {
+                Value::Array(k) => k,
+                other => return Err(format!("token_cache_key kinds must be array, got {}", other.type_name())),
+            };
+            if toks.len() != kinds.len() {
+                return Err("token_cache_key: toks/kinds length mismatch".to_string());
+            }
+            let mut h: u64 = 0xcbf29ce484222325;
+            for i in 0..toks.len() {
+                let t = match &toks[i] {
+                    Value::String(x) => x.as_str(),
+                    other => return Err(format!("token_cache_key toks[{i}] must be string, got {}", other.type_name())),
+                };
+                let k = match &kinds[i] {
+                    Value::Number(n) => n.display_exact(),
+                    other => return Err(format!("token_cache_key kinds[{i}] must be number, got {}", other.type_name())),
+                };
+                for b in t.as_bytes() { h ^= *b as u64; h = h.wrapping_mul(0x100000001b3); }
+                h ^= 0x1f; h = h.wrapping_mul(0x100000001b3);
+                for b in k.as_bytes() { h ^= *b as u64; h = h.wrapping_mul(0x100000001b3); }
+                h ^= 0x1e; h = h.wrapping_mul(0x100000001b3);
+            }
+            Ok(Value::string(format!("tok|{h:016x}")))
+        }
         "split_str" => {
             expect_args(&args, 2, name)?;
             let text = match &args[0] {

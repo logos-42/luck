@@ -486,6 +486,17 @@ impl Infer {
                 self.unify(args[4].clone(), ITy::Arr(Box::new(ITy::Int)))?;
                 Ok(ITy::Arr(Box::new(ITy::Str)))
             }
+            "token_cache_key" => {
+                need(name, &args, 2)?;
+                self.unify(args[0].clone(), ITy::Arr(Box::new(ITy::Str)))?;
+                self.unify(args[1].clone(), ITy::Arr(Box::new(ITy::Int)))?;
+                Ok(ITy::Str)
+            }
+            "token_key_scan" => {
+                need(name, &args, 1)?;
+                self.unify(args[0].clone(), ITy::Str)?;
+                Ok(ITy::Str)
+            }
             "fn_cache_save" => {
                 need(name, &args, 6)?;
                 self.unify(args[0].clone(), ITy::Arr(Box::new(ITy::Str)))?;
@@ -1050,6 +1061,8 @@ impl Gen {
                     "join_str" => format!("l_join_str(&{}, &{})", parts[0], parts[1]),
                     "split_str" => format!("l_split_str(&{}, &{})", parts[0], parts[1]),
                     "hash_str" => format!("l_hash_str(&{})", parts[0]),
+                    "token_cache_key" => format!("l_token_cache_key(&{}, &{})", parts[0], parts[1]),
+                    "token_key_scan" => format!("l_token_key_scan(&{})", parts[0]),
                     "cache_get" => format!("l_cache_get(&{})", parts[0]),
                     "cache_put" => format!("l_cache_put(&{}, &{})", parts[0], parts[1]),
                     "tokenize_all" => format!("l_tokenize_all(&{})", parts[0]),
@@ -1483,6 +1496,17 @@ fn fnv_hex_str(text: &str) -> String {
 #[inline(always)]
 fn l_hash_str(s: &LS) -> LS { l_str_of(&fnv_hex_str(&s.text)) }
 #[inline(always)]
+fn l_token_cache_key(toks: &Arc<Vec<LS>>, kinds: &Arc<Vec<i64>>) -> LS {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for i in 0..toks.len() {
+        for b in toks[i].text.as_bytes() { h ^= *b as u64; h = h.wrapping_mul(0x100000001b3); }
+        h ^= 0x1f; h = h.wrapping_mul(0x100000001b3);
+        if let Some(k) = kinds.get(i) { for b in k.to_string().as_bytes() { h ^= *b as u64; h = h.wrapping_mul(0x100000001b3); } }
+        h ^= 0x1e; h = h.wrapping_mul(0x100000001b3);
+    }
+    l_str_of(&format!("tok|{h:016x}"))
+}
+#[inline(always)]
 fn l_cache_get(s: &LS) -> LS {
     if std::env::var("LUCK_CACHE").unwrap_or_default() != "1" { return ls_new(); }
     let path = format!("lucky/hull_v1_{}.lasm", fnv_hex_str(&s.text));
@@ -1551,7 +1575,84 @@ fn l_next_token(s: &LS, start: i64) -> (i64, LS, i64) {
     (n as i64, ls_of(t), k)
 }
 #[inline(always)]
+#[inline(always)]
+fn quotes_balanced_typed(t: &str) -> bool {
+    let mut in_str = false;
+    let mut esc = false;
+    let mut in_comment = false;
+    for ch in t.chars() {
+        if in_comment { if ch == '\n' { in_comment = false; } continue; }
+        if in_str {
+            if esc { esc = false; }
+            else if ch == '\\' { esc = true; }
+            else if ch == '"' { in_str = false; }
+        } else if ch == '"' { in_str = true; }
+        else if ch == '#' { in_comment = true; }
+    }
+    !in_str
+}
+#[inline(always)]
+fn lex_chunk_typed(chunk: &str) -> (Vec<LS>, Vec<i64>) {
+    let sd = Sd::new(chunk.to_string());
+    let cn = sd.clen();
+    let mut toks: Vec<LS> = Vec::new();
+    let mut kinds: Vec<i64> = Vec::new();
+    let mut i = 0usize;
+    while i < cn {
+        let (next, tok, kd) = lex_next_typed(&sd, i);
+        if next <= i { break; }
+        i = next;
+        if !tok.is_empty() { toks.push(ls_of(tok)); kinds.push(kd); }
+    }
+    (toks, kinds)
+}
 fn l_tokenize_all(s: &LS) -> (Arc<Vec<LS>>, Arc<Vec<i64>>, Arc<Vec<i64>>) {
+    let text = &s.text;
+    let total = text.len();
+    let threads = std::thread::available_parallelism().map(|x| x.get()).unwrap_or(1).min(4);
+    if total >= 1_000_000 && threads > 1 {
+        let mut cuts: Vec<usize> = vec![0];
+        for k in 1..threads {
+            let target = total * k / threads;
+            let mut pos = target;
+            while pos < total && text.as_bytes()[pos] != b'\n' { pos += 1; }
+            if pos < total { pos += 1; }
+            if pos > *cuts.last().unwrap() && pos < total { cuts.push(pos); }
+        }
+        cuts.push(total);
+        let mut ok = true;
+        for w in cuts.windows(2) {
+            if !quotes_balanced_typed(&text[w[0]..w[1]]) { ok = false; break; }
+        }
+        if ok && cuts.len() > 2 {
+            let mut pieces: Vec<(Vec<LS>, Vec<i64>)> = Vec::new();
+            std::thread::scope(|scope| {
+                let mut handles = Vec::new();
+                for w in cuts.windows(2) {
+                    let chunk = &text[w[0]..w[1]];
+                    handles.push(scope.spawn(move || lex_chunk_typed(chunk)));
+                }
+                let mut got: Vec<Option<(Vec<LS>, Vec<i64>)>> = Vec::new();
+                for h in handles { got.push(h.join().ok()); }
+                if got.iter().all(|x| x.is_some()) {
+                    for g in got { pieces.push(g.unwrap()); }
+                } else { pieces.clear(); }
+            });
+            if !pieces.is_empty() {
+                let cap: usize = pieces.iter().map(|p| p.0.len()).sum();
+                let mut toks: Vec<LS> = Vec::with_capacity(cap);
+                let mut kinds: Vec<i64> = Vec::with_capacity(cap);
+                for (mut t, mut k) in pieces { toks.append(&mut t); kinds.append(&mut k); }
+                let mut ends: Vec<i64> = vec![-1; toks.len()];
+                let mut stack: Vec<usize> = Vec::new();
+                for (i, t) in toks.iter().enumerate() {
+                    if t.text == "{" { stack.push(i); }
+                    else if t.text == "}" { if let Some(o) = stack.pop() { ends[o] = i as i64; } }
+                }
+                return (Arc::new(toks), Arc::new(kinds), Arc::new(ends));
+            }
+        }
+    }
     let n = s.clen();
     let mut toks: Vec<LS> = Vec::new();
     let mut kinds: Vec<i64> = Vec::new();
@@ -1594,6 +1695,70 @@ fn fn_key_for_typed(toks: &[LS], start: usize, end: usize, sig: &str) -> String 
     format!("fnv1:{}", fnv_hex_str(&buf))
 }
 #[inline(always)]
+fn tk_hash_tok(h: &mut u64, bytes: &[u8], kind: i64) {
+    for b in bytes { *h ^= *b as u64; *h = h.wrapping_mul(0x100000001b3); }
+    *h ^= 0x1f; *h = h.wrapping_mul(0x100000001b3);
+    for b in kind.to_string().as_bytes() { *h ^= *b as u64; *h = h.wrapping_mul(0x100000001b3); }
+    *h ^= 0x1e; *h = h.wrapping_mul(0x100000001b3);
+}
+fn l_token_key_scan(s: &LS) -> LS {
+    if std::env::var("LUCK_CACHE").unwrap_or_default() != "1" { return ls_new(); }
+    let b = s.text.as_bytes();
+    let n = b.len();
+    let mut h: u64 = 0xcbf29ce484222325;
+    let mut i = 0usize;
+    let is_word = |c: u8| (c.is_ascii_alphanumeric() || c == b'_');
+    while i < n {
+        let c = b[i];
+        if c == b' ' || c == b'\t' || c == b'\n' || c == b'\r' || c == b';' { i += 1; continue; }
+        if c == b'#' { while i < n && b[i] != b'\n' { i += 1; } continue; }
+        if c == b'/' && i + 1 < n && b[i + 1] == b'/' { while i < n && b[i] != b'\n' { i += 1; } continue; }
+        if c == b'"' {
+            let start = i;
+            i += 1;
+            let mut closed = false;
+            while i < n {
+                if b[i] == b'\\' && i + 1 < n { i += 2; }
+                else if b[i] == b'"' { i += 1; closed = true; break; }
+                else { i += 1; }
+            }
+            if !closed { return ls_new(); }
+            tk_hash_tok(&mut h, &b[start..i], 2);
+            continue;
+        }
+        if c >= 0x80 { return ls_new(); }
+        if c.is_ascii_alphabetic() || c == b'_' {
+            let start = i;
+            while i < n && is_word(b[i]) { i += 1; }
+            tk_hash_tok(&mut h, &b[start..i], 0);
+            continue;
+        }
+        if c.is_ascii_digit() {
+            let start = i;
+            while i < n && b[i].is_ascii_digit() { i += 1; }
+            tk_hash_tok(&mut h, &b[start..i], 1);
+            continue;
+        }
+        let two = if i + 1 < n { Some((c, b[i + 1])) } else { None };
+        if let Some((c1, c2)) = two {
+            let k2 = match (c1, c2) {
+                (b'=', b'=') => Some(3i64), (b'!', b'=') => Some(4),
+                (b'<', b'=') => Some(6), (b'>', b'=') => Some(8),
+                _ => None,
+            };
+            if let Some(k) = k2 { tk_hash_tok(&mut h, &b[i..i + 2], k); i += 2; continue; }
+        }
+        let k = match c {
+            b'<' => 5, b'>' => 7, b'+' => 9, b'-' => 10, b'*' => 11, b'/' => 12, b'%' => 13,
+            b'(' => 14, b')' => 15, b'[' => 16, b']' => 17, b'{' => 18, b'}' => 19,
+            b',' => 20, b'.' => 21, b'=' => 22, _ => 23,
+        };
+        tk_hash_tok(&mut h, &b[i..i + 1], k);
+        i += 1;
+    }
+    l_str_of(&format!("tok|{h:016x}"))
+}
+#[inline(always)]
 fn l_fn_span_key(toks: &Arc<Vec<LS>>, start: i64, end: i64, extra: &LS) -> LS {
     l_str_of(&fn_key_for_typed(toks, start as usize, end as usize, &extra.text))
 }
@@ -1610,19 +1775,32 @@ fn l_cache_get_many(keys: &Arc<Vec<LS>>) -> Arc<Vec<LS>> {
 #[inline(always)]
 fn l_fn_cache_blocks(toks: &Arc<Vec<LS>>, names: &Arc<Vec<LS>>, params: &Arc<Vec<Arc<Vec<LS>>>>, starts: &Arc<Vec<i64>>, ends: &Arc<Vec<i64>>) -> Arc<Vec<LS>> {
     let n = names.len();
+    if n == 0 { return Arc::new(Vec::new()); }
     let enabled = std::env::var("LUCK_CACHE").unwrap_or_default() == "1";
-    let mut out = Vec::with_capacity(n);
+    if !enabled { return Arc::new(vec![ls_new(); n]); }
+    let mut keys: Vec<String> = Vec::with_capacity(n);
     for i in 0..n {
-        if !enabled { out.push(ls_new()); continue; }
         let mut sig = String::from("FUNC ");
         sig.push_str(&names[i].text);
         if let Some(ps) = params.get(i) { for p in ps.iter() { sig.push(' '); sig.push_str(&p.text); } }
         let st = starts.get(i).copied().unwrap_or(0) as usize;
         let en = ends.get(i).copied().unwrap_or(0) as usize;
-        let key = fn_key_for_typed(toks, st, en, &sig);
-        let path = format!("lucky/hull_v1_{}.lasm", fnv_hex_str(&key));
-        out.push(l_str_of(&std::fs::read_to_string(&path).unwrap_or_default()));
+        keys.push(fn_key_for_typed(toks, st, en, &sig));
     }
+    let mut out: Vec<LS> = vec![ls_new(); n];
+    let threads = std::thread::available_parallelism().map(|x| x.get()).unwrap_or(1).min(4).min(n);
+    let per = (n + threads - 1) / threads;
+    std::thread::scope(|scope| {
+        for (out_chunk, key_chunk) in out.chunks_mut(per).zip(keys.chunks(per)) {
+            scope.spawn(move || {
+                for (o, k) in out_chunk.iter_mut().zip(key_chunk.iter()) {
+                    let path = format!("lucky/hull_v1_{}.lasm", fnv_hex_str(k));
+                    *o = l_str_of(&std::fs::read_to_string(&path).unwrap_or_default());
+                }
+            });
+        }
+    });
+    let _ = toks;
     Arc::new(out)
 }
 #[inline(always)]

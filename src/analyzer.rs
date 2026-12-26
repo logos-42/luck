@@ -679,8 +679,11 @@ pub fn builtin_arity(name: &str) -> Option<usize> {
     if name == "parallel_available" {
         return Some(0);
     }
-    if name == "parallel_call" {
+    if name == "parallel_call" || name == "token_cache_key" {
         return Some(2);
+    }
+    if name == "token_key_scan" {
+        return Some(1);
     }
     match name {
         "abs" | "closure" | "threshold" | "spinor_sign" | "floor"
