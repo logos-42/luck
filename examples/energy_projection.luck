@@ -1,4 +1,4 @@
-# 整数 = 几何能量的投影（参考 P=NP 能量/相位/尺度口径 + 算术张量几何 ATG）。
+# 整数 = 几何能量的投影（参考 P=NP 能量/相位/尺度口径，全息尺度几何）。
 # 格点胞腔：dim = 尺度 k（比特数），volume = 2^k，能量 E = 条数，相位 p = E/volume。
 # energy_of_int(n) 把整数 n 实现为带方向符号的 |n| 条单位能量（最小胞腔）。
 
@@ -44,7 +44,7 @@ assert cancel.sign == 0
 assert cancel.bars == 0
 assert cancel.phase == 0
 
-# 乘法 = 张量积（ATG wire product / P=NP 不相交块）：
+# 乘法 = 张量积（P=NP 不相交块的能量/相位乘性分解）：
 # 索引大小相乘、尺度（log2 代价）相加、相位相乘、能量相乘
 let t = energy_tensor(a, b)
 assert energy_project(t) == 15
@@ -67,18 +67,39 @@ assert energy_phase(parts[0]) + energy_phase(parts[1]) == energy_phase(c)
 assert energy_dim(parts[0]) == energy_dim(c)
 assert energy_dim(parts[1]) == energy_dim(c)
 
-# 索引比特成本（ATG：log2 索引大小；P=NP 边界 indexCost = |S| = log2 2^|S|）
+# 全息尺度几何：成本只由尺度（边界比特数/层数）给出，不用欧氏距离/半周长
+# P-NP DiscreteGeometry：indexCost = |S| = log2 2^|S|；边界构型数 = 2^|S|
 assert energy_index_cost(1) == 0
 assert energy_index_cost(2) == 1
 assert energy_index_cost(3) == 2
 assert energy_index_cost(4) == 2
 assert energy_index_cost(8) == 3
+assert energy_scale(c) == 3
+assert energy_index_cost(c) == 3
+assert energy_boundary_cost(c) == 3
+assert energy_boundary_states(c) == 8
+assert energy_scale(energy_of_int(8)) == 3
+assert energy_boundary_states(energy_of_int(8)) == 8
 
-# 共享索引线代价：cost = 凸包半周长 × log2(索引大小)
-# 两点线（距离 1、索引大小 2^k 的胞腔）代价恰为 k；三点单位三角形半周长 3/2
-assert energy_wire_cost(1, 8) == 3
-assert energy_wire_cost(1, c) == 3
-assert energy_wire_cost(3/2, energy_of_int(8)) == 9/2
-assert energy_wire_cost(2, 16) == 8
+# 块切（P-NP：一次降 m 维，体积除以 2^m，密度/相位保持不变）
+let cut = energy_block_cut(c, 1)
+assert energy_project(cut) == 4
+assert energy_dim(cut) == 2
+assert energy_volume(cut) == 4
+assert energy_phase(cut) == energy_phase(c)
+let e12 = energy_of_int(12)
+assert energy_dim(e12) == 4
+assert energy_volume(e12) == 16
+assert energy_phase(e12) == 3/4
+let cut2 = energy_block_cut(e12, 2)
+assert energy_project(cut2) == 3
+assert energy_dim(cut2) == 2
+assert energy_volume(cut2) == 4
+assert energy_phase(cut2) == 3/4
+assert energy_dim(energy_block_cut(e12, 0)) == 4
 
-print "能量投影算术通过"
+# 共享边界并合的尺度成本：两块边界比特 da + db 共享 s 比特时 = da + db - s
+assert energy_compose_cost(a, b, 1) == 4
+assert energy_compose_cost(energy_of_int(8), energy_of_int(4), 2) == 3
+
+print "能量投影算术通过（全息尺度几何）"

@@ -18,19 +18,20 @@ Luck 用于数学建模、形式验证与语言实验，**不是**通用工程�
 - **数学**：几何、行列式、张量、度规、谱与质量计算、PDE、四力扇区、相位底层
   （`phase_canon`、`phase_winding`、`phase_order`、`phase_quantized`、
   `phase_majorana`、`phase_conj`、`phase_diff`、`flavor_osc`）、P-NP 有限结构，
-  以及**整数=几何能量投影**层（`src/energy.rs`，取自 P-NP 能量/相位/尺度口径与
-  算术张量几何）：几何胞腔有尺度 `dim = k`、体积 `volume = 2^k`、能量条数
-  `bars`、相位 `p = bars / volume`，恒有 `能量 = 体积 × 相位`。
-  `energy_of_int(n)` 把整数提升为最小胞腔几何，`energy_project(g)` 投影回
-  `sign * bars`；`energy_add`/`energy_sub` 做不相交格点上的并合/反向抵消
-  （P-NP 事件可加性），`energy_tensor` 是张量积（能量相乘、尺度/log 代价相加、
-  相位相乘），`energy_branch` 是 P-NP 事件面劈分 `E = E_left + E_right`，
-  `energy_index_cost` / `energy_wire_cost` 实现算术张量几何的共享索引代价
-  `半周长 × log2(索引大小)`（用胞腔比特尺度 `dim = log2(2^dim)` 精确计算；
-  两点线 = 距离 × log2 d，单位三角形半周长 3/2）。
+  以及**整数=几何能量投影**层（`src/energy.rs`，全息尺度几何口径）：几何胞腔有
+  尺度 `dim = k`、体积 `volume = 2^k`、能量条数 `bars`、相位 `p = bars / volume`，
+  恒有 `能量 = 体积 × 相位`。`energy_of_int(n)` 把整数提升为最小尺度胞腔几何，
+  `energy_project(g)` 投影回 `sign * bars`；`energy_add`/`energy_sub` 做不相交格点
+  并合/反向抵消，`energy_tensor` 为张量积（能量相乘、尺度相加、相位相乘），
+  `energy_branch` 为 P-NP 事件面劈分 `E = E_left + E_right`。成本按**全息尺度**
+  而非欧氏距离：`energy_scale`/`energy_index_cost`/`energy_boundary_cost` 给出
+  边界比特成本 `dim = log2(volume)`（P-NP `indexCost = |S| = log2 2^|S|`；
+  `WireIndexRankBoundary` 下界 `log2 d >= |S|`），`energy_boundary_states` 给出
+  `2^dim`，`energy_block_cut(g, m)` 降 m 维、体积除以 `2^m`（条数能被 2^m 整除、
+  密度平坦时保持相位，否则显式报错），`energy_compose_cost(a, b, shared)` 把共享
+  边界比特只计一次（`da + db - shared`）。
   边界：内部 `Number` 仍用精确有理数以保证速度，几何层是精确代数读出层
-  （`examples/energy_projection.luck`）；欧氏开方不计算（半周长由调用者给精确
-  有理数），`dim <= 120`。
+  （`examples/energy_projection.luck`），`dim <= 120`，不做开方/欧氏度量计算。
 - **运行时**：静态分析、常量折叠优化、可验证 Luck-ASM 后端、资源限制。字符串与数组
   引用计数共享（克隆 O(1)）；字符串下标首次访问后 O(1)；编译器把 `x = x + ...`
   链下降为就地 `ADD_GLOBAL`/`ADD_LOCAL`。在栈式 VM 上自编译 `luckc.luck` 约 0.08 秒（444,500 条 VM 指令，落在默认

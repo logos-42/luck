@@ -2385,13 +2385,16 @@ fn native_rust_backend_subset_smoke() {
 #[test]
 fn energy_projection_arithmetic_and_tensor_geometry() {
     // 整数=几何能量投影：加法并合、减法抵消、乘法张量积、事件劈分、
-    // P=NP 能量=体积×相位，以及 ATG 共享索引代价公式。
-    let src = "let a = energy_of_int(3)\nlet b = energy_of_int(5)\nlet t = energy_tensor(a, b)\nassert energy_project(energy_add(a, b)) == 8\nassert energy_project(energy_sub(a, b)) == -2\nassert energy_project(t) == 15\nassert t.dim == 5\nassert t.phase == 15/32\nassert energy_phase(t) == energy_phase(a) * energy_phase(b)\nassert energy_wire_cost(3/2, energy_of_int(8)) == 9/2\nassert energy_volume(t) == 32\nprint energy_project(t)\n";
+    // P=NP 能量=体积×相位与全息尺度几何（边界比特成本、块切、共享边界并合）。
+    let src = "let a = energy_of_int(3)\nlet b = energy_of_int(5)\nlet c = energy_add(a, b)\nlet t = energy_tensor(a, b)\nassert energy_project(energy_add(a, b)) == 8\nassert energy_project(energy_sub(a, b)) == -2\nassert energy_project(t) == 15\nassert t.dim == 5\nassert t.phase == 15/32\nassert energy_phase(t) == energy_phase(a) * energy_phase(b)\nassert energy_volume(t) == 32\nassert energy_scale(c) == 3\nassert energy_boundary_cost(c) == 3\nassert energy_boundary_states(c) == 8\nassert energy_index_cost(8) == 3\nlet cut = energy_block_cut(c, 1)\nassert energy_project(cut) == 4\nassert energy_dim(cut) == 2\nassert energy_phase(cut) == energy_phase(c)\nassert energy_compose_cost(a, b, 1) == 4\nprint energy_project(t)\n";
     let res = run(src);
     let out = res.outputs.join("\n");
     assert!(out.contains("15"), "{out}");
-    // 非整数不能提升为能量投影；负能量不能劈分；越界索引报错。
+    // 非整数不能提升为能量投影；负能量不能劈分；越界劈分/共享比特报错；
+    // 非平坦密度（条数不被 2^m 整除）不能做块切。
     assert!(run_source("let x = energy_of_int(1/2)\n").is_err());
     assert!(run_source("let p = energy_branch(energy_of_int(3), 5)\n").is_err());
     assert!(run_source("let p = energy_branch(energy_of_int(-3), 1)\n").is_err());
+    assert!(run_source("let p = energy_block_cut(energy_of_int(3), 1)\n").is_err());
+    assert!(run_source("let p = energy_compose_cost(energy_of_int(8), energy_of_int(4), 5)\n").is_err());
 }
