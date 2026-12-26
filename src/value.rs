@@ -1,7 +1,70 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use crate::fraction::Fraction;
+
+/// 共享字符串数据：克隆只增引用计数；首次按下标取字符时惰性构建
+/// char→byte 偏移表，之后 O(1)。这让反复扫描长字符串的编译器程序从
+/// O(n^2) 降到 O(n)（原实现 `chars().nth(i)` 每次 O(i)，且每取一次都克隆整串）。
+#[derive(Debug, Default, Clone)]
+pub struct StrData {
+    pub text: String,
+    offsets: RefCell<Option<Vec<u32>>>,
+}
+
+impl StrData {
+    pub fn new(text: String) -> Self {
+        Self {
+            text,
+            offsets: RefCell::new(None),
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    pub fn char_len(&self) -> usize {
+        self.text.chars().count()
+    }
+
+    /// 就地追加字符串（供 ADD_GLOBAL/ADD_LOCAL 的字符串累加优化使用）。
+    pub fn push_str(&mut self, s: &str) {
+        if !s.is_empty() {
+            self.text.push_str(s);
+            *self.offsets.get_mut() = None;
+        }
+    }
+
+    pub fn nth_char(&self, idx: usize) -> Option<char> {
+        if self.offsets.borrow().is_none() {
+            let mut v: Vec<u32> = self
+                .text
+                .char_indices()
+                .map(|(b, _)| b as u32)
+                .collect();
+            v.push(self.text.len() as u32);
+            *self.offsets.borrow_mut() = Some(v);
+        }
+        let offs = self.offsets.borrow();
+        let offs = offs.as_ref().unwrap();
+        if idx + 1 >= offs.len() {
+            return None;
+        }
+        let start = offs[idx] as usize;
+        let end = offs[idx + 1] as usize;
+        self.text[start..end].chars().next()
+    }
+}
+
+impl PartialEq for StrData {
+    fn eq(&self, other: &Self) -> bool {
+        self.text == other.text
+    }
+}
 
 /// Luck 中的一等运行时值。
 ///
@@ -12,8 +75,8 @@ use crate::fraction::Fraction;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     Number(Fraction),
-    String(String),
-    Array(Vec<Value>),
+    String(Rc<StrData>),
+    Array(Rc<Vec<Value>>),
     Struct(String, BTreeMap<String, Value>),
     Tensor(Tensor),
     Phase(PhaseValue),
@@ -104,6 +167,15 @@ impl Value {
         Self::Number(Fraction::one())
     }
 
+    pub fn string(s: impl Into<String>) -> Self {
+        Self::String(Rc::new(StrData::new(s.into())))
+    }
+
+    /// 共享数组：克隆 O(1)（原 Vec 克隆在数组被反复索引时是 O(n) 拷贝）。
+    pub fn array(items: Vec<Value>) -> Self {
+        Self::Array(Rc::new(items))
+    }
+
     pub fn bool(v: bool) -> Self {
         Self::Number(if v { Fraction::one() } else { Fraction::zero() })
     }
@@ -123,7 +195,7 @@ impl Value {
     pub fn truthy(&self) -> bool {
         match self {
             Self::Number(n) => !n.is_zero(),
-            Self::String(s) => !s.is_empty(),
+            Self::String(s) => !s.text.is_empty(),
             Self::Array(a) => !a.is_empty(),
             Self::Struct(_, _) => true,
             Self::Tensor(_) => true,
@@ -167,7 +239,7 @@ impl Value {
     pub fn display(&self) -> String {
         match self {
             Self::Number(n) => n.display_exact(),
-            Self::String(s) => s.clone(),
+            Self::String(s) => s.text.clone(),
             Self::Array(items) => {
                 let parts: Vec<String> = items.iter().map(Value::display).collect();
                 format!("[{}]", parts.join(", "))

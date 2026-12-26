@@ -2260,3 +2260,43 @@ if total == 4 and xs[1] == 2 {
     assert!(out.outputs.iter().any(|o| o == "7 = 7"), "{:?}", out.outputs);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn string_array_runtime_and_add_accumulation() {
+    let src = r#"
+        let s = "abc"
+        assert s[0] == "a"
+        assert ord("A") == 65
+        assert chr(66) == "B"
+        let t = "x"
+        set t = t + "y"
+        set t = t + "z"
+        assert t == "xyz"
+        let xs = [1, 2]
+        let ys = xs
+        let zs = append(ys, 3)
+        assert len(zs) == 3
+        assert len(xs) == 2
+        assert zs[2] == 3
+        print t
+    "#;
+    let r = run(src);
+    assert_eq!(r.outputs, vec!["t = xyz".to_string()]);
+    let asm = compile_source(
+        "let t = \"a\"\nset t = t + \"b\" + \"c\"\nassert t == \"abc\"\nprint t\n",
+        "asm",
+    )
+    .unwrap();
+    assert!(asm.contains("ADD_GLOBAL"), "{asm}");
+    let parsed = parse_asm(&asm).unwrap();
+    verify_asm(&parsed).unwrap();
+    assert_eq!(run_asm(&parsed).unwrap().outputs, vec!["t = abc".to_string()]);
+    // `x = x + e` 中 e 引用 x 时不能退化成就地累加
+    let selfref = compile_source("let x = \"a\"\nset x = x + x\nprint x\n", "asm").unwrap();
+    assert!(!selfref.contains("ADD_GLOBAL"), "{selfref}");
+    assert_eq!(run_source("let x = \"a\"\nset x = x + x\nprint x\n").unwrap().outputs, vec!["x = aa".to_string()]);
+    assert!(run_source("let x = ord(\"ab\")\n").is_err());
+    assert!(run_source("let x = ord(\"\")\n").is_err());
+    assert!(run_source("let x = chr(-1)\n").is_err());
+    assert!(run_source("let x = chr(1114112)\n").is_err());
+}

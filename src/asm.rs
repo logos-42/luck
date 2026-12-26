@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use crate::analyzer::Analysis;
 use crate::ast::*;
@@ -26,6 +27,10 @@ pub enum AsmInstr {
     SetField(String),
     Builtin(String, usize),
     LoadGlobal(String),
+    /// `x = x + rhs` 优化：弹出 rhs 并与全局/局部变量就地相加（字符串走 push_str）。
+    /// 由高层编译器只在 rhs 不引用 x 时生成。
+    AddGlobal(String),
+    AddLocal(String),
     LoadLocal(String),
     StoreGlobal(String),
     StoreLocal(String),
@@ -198,6 +203,8 @@ impl AsmInstr {
             AsmInstr::SetField(n) => format!("SET_FIELD {n}"),
             AsmInstr::Builtin(n, argc) => format!("BUILTIN {n} {argc}"),
             AsmInstr::LoadGlobal(n) => format!("LOAD_GLOBAL {n}"),
+            AsmInstr::AddGlobal(n) => format!("ADD_GLOBAL {n}"),
+            AsmInstr::AddLocal(n) => format!("ADD_LOCAL {n}"),
             AsmInstr::LoadLocal(n) => format!("LOAD_LOCAL {n}"),
             AsmInstr::StoreGlobal(n) => format!("STORE_GLOBAL {n}"),
             AsmInstr::StoreLocal(n) => format!("STORE_LOCAL {n}"),
@@ -534,9 +541,20 @@ impl<'a> Compiler<'a> {
                 self.emit_store_slot(&slot);
             }
             Stmt::Set { name, expr, line } => {
-                self.compile_expr(expr)?;
                 let slot = self.resolve(name, *line)?;
-                self.emit_store_slot(&slot);
+                if let Some(terms) = add_assign_terms(name, expr) {
+                    // `x = x + t1 + t2 + ...`（且各 t 不引用 x）：逐项求出后就地累加。
+                    for term in terms {
+                        self.compile_expr(term)?;
+                        match &slot {
+                            Slot::Global(k) => self.emit(AsmInstr::AddGlobal(k.clone())),
+                            Slot::Local(k) => self.emit(AsmInstr::AddLocal(k.clone())),
+                        }
+                    }
+                } else {
+                    self.compile_expr(expr)?;
+                    self.emit_store_slot(&slot);
+                }
             }
             Stmt::SetField { name, expr, .. } => {
                 self.compile_expr(expr)?;
@@ -1590,7 +1608,7 @@ fn fixed_stack_effect(ins: &AsmInstr) -> Option<(usize, usize)> {
         MakeStruct(_, keys) => (keys.len(), 1),
         IndexGet | PhaseAlong => (2, 1),
         SetField(..) | StoreGlobal(..) | StoreLocal(..) | Print | PrintNamed(..)
-        | AssertTrue => (1, 0),
+        | AssertTrue | AddGlobal(..) | AddLocal(..) => (1, 0),
         Builtin(_, argc) => (*argc, 1),
         Neg | Abs | Sqrt | Sin | Cos | Tan | Asin | Acos | Atan | Sinh | Cosh | Tanh
         | Atanh | Exp | Ln | Ceil | Round | Sign | Conj | Re | Im | Arg | NormSq
@@ -1990,12 +2008,22 @@ pub fn verify_asm(instrs: &[AsmInstr]) -> Result<AsmReport, LangError> {
         }
     }
     for (pc, ins) in instrs.iter().enumerate() {
-        if let AsmInstr::LoadGlobal(name) = ins {
-            if !global_stores.contains(name) {
-                return Err(verr(pc, format!(
-                    "LOAD_GLOBAL references variable {name:?} that is never assigned by STORE_GLOBAL"
-                )));
+        match ins {
+            AsmInstr::LoadGlobal(name) => {
+                if !global_stores.contains(name) {
+                    return Err(verr(pc, format!(
+                        "LOAD_GLOBAL references variable {name:?} that is never assigned by STORE_GLOBAL"
+                    )));
+                }
             }
+            AsmInstr::AddGlobal(name) => {
+                if !global_stores.contains(name) {
+                    return Err(verr(pc, format!(
+                        "ADD_GLOBAL references variable {name:?} that is never assigned by STORE_GLOBAL"
+                    )));
+                }
+            }
+            _ => {}
         }
     }
 
@@ -2039,13 +2067,16 @@ pub fn verify_asm(instrs: &[AsmInstr]) -> Result<AsmReport, LangError> {
                     return Err(verr(pc, "STORE_LOCAL outside function".to_string()));
                 }
             }
-            AsmInstr::LoadLocal(name) => {
+            AsmInstr::LoadLocal(name) | AsmInstr::AddLocal(name) => {
                 let Some(idx) = pc_to_func[pc] else {
-                    return Err(verr(pc, "LOAD_LOCAL outside function".to_string()));
+                    return Err(verr(pc, match ins {
+                        AsmInstr::AddLocal(_) => "ADD_LOCAL outside function".to_string(),
+                        _ => "LOAD_LOCAL outside function".to_string(),
+                    }));
                 };
                 if !func_locals[idx].contains(name) {
                     return Err(verr(pc, format!(
-                        "LOAD_LOCAL references local variable {name:?} not declared by a parameter or STORE_LOCAL"
+                        "LOAD_LOCAL/ADD_LOCAL references local variable {name:?} not declared by a parameter or STORE_LOCAL"
                     )));
                 }
             }
@@ -2136,6 +2167,7 @@ fn check_asm_token_count(op: &str, len: usize) -> Result<(), String> {
         "SNAPSHOT" | "MU" | "BUILTIN" | "CALL" => exact(3),
         "KAPPA" | "PUSH" | "PUSH_STRING" | "LOAD_FIELD" | "MAKE_ARRAY"
         | "SET_FIELD" | "LOAD_GLOBAL" | "LOAD_LOCAL" | "STORE_GLOBAL"
+        | "ADD_GLOBAL" | "ADD_LOCAL"
         | "STORE_LOCAL" | "JMP" | "JZ" | "JNZ" | "LABEL" | "PRINT_NAMED"
         | "PRINT_FIELD" | "PUSH_MU" | "PUSH_MASSFACTOR" | "PUSH_RCI" => exact(2),
         "PARAM" => exact(3),
@@ -2267,6 +2299,8 @@ pub fn parse_asm(source: &str) -> Result<Vec<AsmInstr>, LangError> {
                 AsmInstr::Builtin(name, argc)
             }
             "LOAD_GLOBAL" => AsmInstr::LoadGlobal(need(&toks, 1, "name")?.to_string()),
+            "ADD_GLOBAL" => AsmInstr::AddGlobal(need(&toks, 1, "name")?.to_string()),
+            "ADD_LOCAL" => AsmInstr::AddLocal(need(&toks, 1, "name")?.to_string()),
             "LOAD_LOCAL" => AsmInstr::LoadLocal(need(&toks, 1, "name")?.to_string()),
             "STORE_GLOBAL" => AsmInstr::StoreGlobal(need(&toks, 1, "name")?.to_string()),
             "STORE_LOCAL" => AsmInstr::StoreLocal(need(&toks, 1, "name")?.to_string()),
@@ -2545,21 +2579,6 @@ fn pop_n(stack: &mut Vec<Value>, n: usize) -> Result<Vec<Fraction>, LangError> {
         .collect()
 }
 
-fn value_bit_len(v: &Value) -> usize {
-    match v {
-        Value::Number(n) => n.bit_len(),
-        Value::String(s) => s.len().saturating_mul(8).max(64),
-        Value::Array(items) => items.iter().map(value_bit_len).sum::<usize>().max(64),
-        Value::Struct(_, fields) => fields.values().map(value_bit_len).sum::<usize>().max(64),
-        Value::Tensor(t) => t.data.iter().map(|n| n.bit_len()).sum::<usize>().max(64),
-        Value::Phase(p) => p.turns.bit_len() + p.direction.iter().map(|n| n.bit_len()).sum::<usize>(),
-        Value::Section { phase, normal } => {
-            phase.turns.bit_len()
-                + phase.direction.iter().map(|n| n.bit_len()).sum::<usize>()
-                + normal.iter().map(|n| n.bit_len()).sum::<usize>()
-        }
-    }
-}
 
 fn require_real(x: &Fraction, what: &str) -> Result<f64, LangError> {
     if x.is_real() {
@@ -2718,6 +2737,8 @@ pub struct VmResult {
     pub mus: BTreeMap<String, Fraction>,
     pub cost: Fraction,
     pub steps: usize,
+    /// 实际执行的 VM 指令条数（用于性能分析与基准报告）。
+    pub instructions: usize,
     pub outputs: Vec<String>,
     pub warnings: Vec<String>,
     pub ledger: Vec<BTreeMap<String, String>>,
@@ -2852,11 +2873,14 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                 config.max_stack
             )));
         }
-        if let Some(top) = stack.last() {
-            if value_bit_len(top) > config.max_value_bits {
+        // 数值位长上限只对精确数值检查（文档语义即 max_value_bits 约束有理数）；
+        // 原实现每步对栈顶做 value_bit_len，栈顶是大数组/字符串时是 O(元素数) 扫描，
+        // 让每条指令都变慢。只检查 Number，检查成本 O(1)。
+        if let Some(Value::Number(top)) = stack.last() {
+            if top.bit_len() > config.max_value_bits {
                 return Err(err(format!(
                     "value size limit exceeded ({} bits > {}); set LUCK_MAX_VALUE_BITS to raise",
-                    value_bit_len(top),
+                    top.bit_len(),
                     config.max_value_bits
                 )));
             }
@@ -3017,17 +3041,17 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                 ledger.push(entry);
             }
             AsmInstr::Push(v) => stack.push(Value::Number(v.clone())),
-            AsmInstr::PushString(v) => stack.push(Value::String(v.clone())),
+            AsmInstr::PushString(v) => stack.push(Value::string(v.clone())),
             AsmInstr::LoadField(name) => {
                 let values = fields
                     .get(name)
                     .cloned()
                     .ok_or_else(|| err(format!("unknown field {name:?}")))?;
-                stack.push(Value::Array(values.into_iter().map(Value::Number).collect()));
+                stack.push(Value::array(values.into_iter().map(Value::Number).collect()));
             }
             AsmInstr::MakeArray(n) => {
                 let items = pop_n_values(&mut stack, *n)?;
-                stack.push(Value::Array(items));
+                stack.push(Value::array(items));
             }
             AsmInstr::MakeStruct(name, keys) => {
                 let values = pop_n_values(&mut stack, keys.len())?;
@@ -3092,6 +3116,30 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                     .cloned()
                     .ok_or_else(|| err(format!("unknown local variable {name:?}")))?;
                 stack.push(v);
+            }
+            AsmInstr::AddGlobal(name) | AsmInstr::AddLocal(name) => {
+                let rhs = pop_value(&mut stack)?;
+                let slot: &mut Value = match ins {
+                    AsmInstr::AddGlobal(_) => globals
+                        .get_mut(name)
+                        .ok_or_else(|| err(format!("unknown variable {name:?}")))?,
+                    _ => {
+                        let frame = frames
+                            .last_mut()
+                            .ok_or_else(|| err("ADD_LOCAL outside function".to_string()))?;
+                        frame
+                            .locals
+                            .get_mut(name)
+                            .ok_or_else(|| err(format!("unknown local variable {name:?}")))? 
+                    }
+                };
+                if let (Value::String(cur), Value::String(rhs_s)) = (&mut *slot, &rhs) {
+                    // 就地追加：X = X + Y 的字符串累加从 O(n^2) 拷贝降到 O(n) 摊还。
+                    std::rc::Rc::make_mut(cur).push_str(rhs_s.as_str());
+                } else {
+                    let old = slot.clone();
+                    *slot = ops::add_values(old, rhs).map_err(LangError::new)?;
+                }
             }
             AsmInstr::StoreGlobal(name) => {
                 let v = pop_value(&mut stack)?;
@@ -3614,7 +3662,7 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                 let b = [a[4].clone(), a[5].clone(), a[6].clone()];
                 let v = [a[7].clone(), a[8].clone(), a[9].clone()];
                 let f = crate::sectors::lorentz_force(&a[0], &e, &b, &v);
-                stack.push(Value::Array(f.into_iter().map(Value::Number).collect()));
+                stack.push(Value::array(f.into_iter().map(Value::Number).collect()));
             }
             AsmInstr::LorentzPower => {
                 let a = pop_n(&mut stack, 7)?;
@@ -3625,7 +3673,7 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
             AsmInstr::ChargeFlux => {
                 let field = pop_value(&mut stack)?;
                 let xs = match field {
-                    Value::Array(items) => items
+                    Value::Array(items) => Rc::unwrap_or_clone(items)
                         .into_iter()
                         .map(|v| v.into_number().map_err(LangError::new))
                         .collect::<Result<Vec<_>, _>>()?,
@@ -3643,7 +3691,7 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
             AsmInstr::WilsonLoop => {
                 let turns = pop_value(&mut stack)?;
                 let xs = match turns {
-                    Value::Array(items) => items
+                    Value::Array(items) => Rc::unwrap_or_clone(items)
                         .into_iter()
                         .map(|v| v.into_number().map_err(LangError::new))
                         .collect::<Result<Vec<_>, _>>()?,
@@ -3938,7 +3986,8 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
         return Err(err("function did not return".to_string()));
     }
 
-    Ok(VmResult { fields, snapshots, mus, cost, steps, outputs, warnings, ledger })
+    Ok(VmResult { fields, snapshots, mus, cost, steps,
+        instructions: executed, outputs, warnings, ledger })
 }
 
 pub fn region_mean(region: &[usize], values: &[Fraction]) -> Fraction {
@@ -3957,4 +4006,57 @@ pub fn fluctuation_energy(region: &[usize], values: &[Fraction]) -> Fraction {
         total = total + d.clone() * d;
     }
     total
+}
+
+/// 识别 `x = x + t1 + t2 + ...`（左结合加法链，最左项是同一个变量 `x`），
+/// 且每个加项都不引用 `x`（保证右值先算后写回的语义不变）。
+fn add_assign_terms<'a>(name: &str, expr: &'a Expr) -> Option<Vec<&'a Expr>> {
+    let mut terms: Vec<&Expr> = Vec::new();
+    let mut cur = expr;
+    loop {
+        match cur {
+            Expr::Binary { op: BinOp::Add, left, right, .. } => {
+                terms.push(right.as_ref());
+                cur = left.as_ref();
+            }
+            Expr::Var(v, _) if v == name => {
+                if terms.is_empty() {
+                    return None;
+                }
+                if terms.iter().any(|t| expr_mentions_var(t, name)) {
+                    return None;
+                }
+                terms.reverse();
+                return Some(terms);
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn expr_mentions_var(expr: &Expr, name: &str) -> bool {
+    match expr {
+        Expr::Var(v, _) => v == name,
+        Expr::Number(_, _) | Expr::String(_, _) => false,
+        Expr::Array(items, _) => items.iter().any(|e| expr_mentions_var(e, name)),
+        Expr::Struct { fields, .. } => fields.iter().any(|(_, e)| expr_mentions_var(e, name)),
+        Expr::Kappa(_)
+        | Expr::Field(_, _)
+        | Expr::Mu(_, _)
+        | Expr::MassFactor(_, _)
+        | Expr::Rci(_, _)
+        | Expr::Energy { .. }
+        | Expr::Progress { .. }
+        | Expr::Cost(_)
+        | Expr::Steps(_) => false,
+        Expr::Index { target, index, .. } => {
+            expr_mentions_var(target, name) || expr_mentions_var(index, name)
+        }
+        Expr::FieldAccess { target, .. } => expr_mentions_var(target, name),
+        Expr::Neg(inner, _) => expr_mentions_var(inner, name),
+        Expr::Binary { left, right, .. } => {
+            expr_mentions_var(left, name) || expr_mentions_var(right, name)
+        }
+        Expr::Call { args, .. } => args.iter().any(|e| expr_mentions_var(e, name)),
+    }
 }

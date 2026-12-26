@@ -42,11 +42,25 @@ fn in_chars(c, chars) {
 }
 
 fn is_digit(c) {
-  return in_chars(c, "0123456789")
+  let o = ord(c)
+  if o >= 48 and o <= 57 {
+    return 1
+  }
+  return 0
 }
 
 fn is_alpha(c) {
-  return in_chars(c, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_")
+  let o = ord(c)
+  if o >= 97 and o <= 122 {
+    return 1
+  }
+  if o >= 65 and o <= 90 {
+    return 1
+  }
+  if o == 95 {
+    return 1
+  }
+  return 0
 }
 
 fn is_alnum(c) {

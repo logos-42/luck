@@ -303,7 +303,7 @@ fn const_bool(expr: &BoolExpr) -> Option<bool> {
 fn eval_const(expr: &Expr) -> Option<Value> {
     match expr {
         Expr::Number(v, _) => Some(Value::Number(v.clone())),
-        Expr::String(s, _) => Some(Value::String(s.clone())),
+        Expr::String(s, _) => Some(Value::string(s.clone())),
         Expr::Array(items, _) => {
             if items.len() > MAX_FOLD_ARRAY_LEN {
                 return None;
@@ -312,7 +312,7 @@ fn eval_const(expr: &Expr) -> Option<Value> {
             for item in items {
                 out.push(eval_const(item)?);
             }
-            Some(Value::Array(out))
+            Some(Value::array(out))
         }
         Expr::Neg(inner, _) => {
             let v = eval_const(inner)?;
@@ -356,13 +356,13 @@ fn value_to_expr(v: &Value, line: usize) -> Option<Expr> {
             }
             Some(Expr::Number(n.clone(), line))
         }
-        Value::String(s) => Some(Expr::String(s.clone(), line)),
+        Value::String(s) => Some(Expr::String(s.as_str().to_string(), line)),
         Value::Array(items) => {
             if items.len() > MAX_FOLD_ARRAY_LEN {
                 return None;
             }
             let mut out = Vec::with_capacity(items.len());
-            for item in items {
+            for item in items.iter() {
                 out.push(value_to_expr(item, line)?);
             }
             Some(Expr::Array(out, line))

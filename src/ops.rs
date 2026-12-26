@@ -1,5 +1,6 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use crate::fraction::Fraction;
 use crate::value::{PhaseValue, Tensor, Value};
@@ -24,7 +25,7 @@ fn as_usize(v: &Value, what: &str) -> Result<usize, String> {
 
 fn numbers_from_value(v: Value, what: &str) -> Result<Vec<Fraction>, String> {
     match v {
-        Value::Array(items) => items
+        Value::Array(items) => Rc::unwrap_or_clone(items)
             .into_iter()
             .map(|x| into_num(x, what))
             .collect::<Result<Vec<_>, _>>(),
@@ -34,7 +35,7 @@ fn numbers_from_value(v: Value, what: &str) -> Result<Vec<Fraction>, String> {
 }
 
 fn array_of_numbers(xs: Vec<Fraction>) -> Value {
-    Value::Array(xs.into_iter().map(Value::Number).collect())
+    Value::array(xs.into_iter().map(Value::Number).collect())
 }
 
 pub fn value_to_field_values(v: Value) -> Result<Vec<Fraction>, String> {
@@ -45,14 +46,14 @@ fn elementwise_unary(v: Value, what: &str, f: &dyn Fn(Fraction) -> Result<Fracti
     match v {
         Value::Array(items) => {
             let mut out = Vec::with_capacity(items.len());
-            for item in items {
+            for item in Rc::unwrap_or_clone(items) {
                 out.push(match item {
                     Value::Number(n) => Value::Number(f(n)?),
                     Value::Array(_) | Value::Tensor(_) => elementwise_unary(item, what, f)?,
                     other => return Err(format!("{what} requires numeric data, got {}", other.type_name())),
                 });
             }
-            Ok(Value::Array(out))
+            Ok(Value::array(out))
         }
         Value::Tensor(t) => {
             let mut data = Vec::with_capacity(t.data.len());
@@ -92,10 +93,11 @@ fn add_phase_number(mut p: PhaseValue, n: Fraction) -> Value {
 pub fn add_values(a: Value, b: Value) -> Result<Value, String> {
     match (a, b) {
         (Value::Number(x), Value::Number(y)) => Ok(Value::Number(x + y)),
-        (Value::String(x), Value::String(y)) => Ok(Value::String(format!("{x}{y}"))),
-        (Value::Array(mut x), Value::Array(y)) => {
-            x.extend(y);
-            Ok(Value::Array(x))
+        (Value::String(x), Value::String(y)) => Ok(Value::string(format!("{}{}", x.as_str(), y.as_str()))),
+        (Value::Array(x), Value::Array(y)) => {
+            let mut x = Rc::unwrap_or_clone(x);
+            x.extend(y.iter().cloned());
+            Ok(Value::array(x))
         }
         (Value::Phase(p), Value::Number(n)) => Ok(add_phase_number(p, n)),
         (Value::Number(n), Value::Phase(p)) => Ok(add_phase_number(p, n)),
@@ -132,17 +134,17 @@ pub fn add_values(a: Value, b: Value) -> Result<Value, String> {
         }
         (Value::Array(items), Value::Number(n)) => {
             let mut out = Vec::with_capacity(items.len());
-            for item in items {
+            for item in Rc::unwrap_or_clone(items) {
                 out.push(add_values(item, Value::Number(n.clone()))?);
             }
-            Ok(Value::Array(out))
+            Ok(Value::array(out))
         }
         (Value::Number(n), Value::Array(items)) => {
             let mut out = Vec::with_capacity(items.len());
-            for item in items {
+            for item in Rc::unwrap_or_clone(items) {
                 out.push(add_values(Value::Number(n.clone()), item)?);
             }
-            Ok(Value::Array(out))
+            Ok(Value::array(out))
         }
         (x, y) => Err(format!(
             "cannot add {} and {}",
@@ -182,10 +184,10 @@ pub fn sub_values(a: Value, b: Value) -> Result<Value, String> {
         }
         (Value::Array(items), Value::Number(n)) => {
             let mut out = Vec::with_capacity(items.len());
-            for item in items {
+            for item in Rc::unwrap_or_clone(items) {
                 out.push(sub_values(item, Value::Number(n.clone()))?);
             }
-            Ok(Value::Array(out))
+            Ok(Value::array(out))
         }
         (x, y) => Err(format!(
             "cannot subtract {} and {}",
@@ -195,16 +197,16 @@ pub fn sub_values(a: Value, b: Value) -> Result<Value, String> {
     }
 }
 
-fn scale_array(items: Vec<Value>, n: &Fraction, what: &str) -> Result<Value, String> {
+fn scale_array(items: Rc<Vec<Value>>, n: &Fraction, what: &str) -> Result<Value, String> {
     let mut out = Vec::with_capacity(items.len());
-    for item in items {
+    for item in Rc::unwrap_or_clone(items) {
         out.push(match item {
             Value::Number(x) => Value::Number(x * n.clone()),
             Value::Array(_) | Value::Tensor(_) => scale_value(item, n.clone(), what)?,
             other => return Err(format!("{what} requires numeric data, got {}", other.type_name())),
         });
     }
-    Ok(Value::Array(out))
+    Ok(Value::array(out))
 }
 
 fn scale_value(v: Value, n: Fraction, what: &str) -> Result<Value, String> {
@@ -282,7 +284,7 @@ pub fn order_values(a: &Value, b: &Value) -> Result<Ordering, String> {
         (Value::Number(x), Value::Number(y)) => x
             .partial_cmp(y)
             .ok_or_else(|| "comparison with NaN is undefined".to_string()),
-        (Value::String(x), Value::String(y)) => Ok(x.cmp(y)),
+        (Value::String(x), Value::String(y)) => Ok(x.as_str().cmp(y.as_str())),
         (x, y) => Err(format!(
             "cannot order {} and {}",
             x.type_name(),
@@ -302,14 +304,13 @@ pub fn index_value(target: Value, index: Value) -> Result<Value, String> {
         }
         Value::String(s) => {
             let idx = into_num(index, "string index")?.to_nonneg_integer(usize::MAX)?;
-            s.chars()
-                .nth(idx)
-                .map(|c| Value::String(c.to_string()))
-                .ok_or_else(|| format!("string index {idx} out of bounds (length {})", s.chars().count()))
+            s.nth_char(idx)
+                .map(|c| Value::string(c.to_string()))
+                .ok_or_else(|| format!("string index {idx} out of bounds (length {})", s.char_len()))
         }
         Value::Struct(_, fields) => match index {
             Value::String(key) => fields
-                .get(&key)
+                .get(key.as_str())
                 .cloned()
                 .ok_or_else(|| format!("struct has no field {key:?}")),
             other => Err(format!(
@@ -320,7 +321,7 @@ pub fn index_value(target: Value, index: Value) -> Result<Value, String> {
         Value::Tensor(t) => {
             let indices = match index {
                 Value::Number(n) => vec![n.to_nonneg_integer(usize::MAX)?],
-                Value::Array(items) => items
+                Value::Array(items) => Rc::unwrap_or_clone(items)
                     .into_iter()
                     .map(|v| into_num(v, "tensor index")?.to_nonneg_integer(usize::MAX))
                     .collect::<Result<Vec<_>, _>>()?,
@@ -451,7 +452,7 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
             }
             let text = std::fs::read_to_string(path)
                 .map_err(|e| format!("read_file {path:?}: {e}"))?;
-            Ok(Value::String(text))
+            Ok(Value::string(text))
         }
         "write_file" => {
             expect_args(&args, 2, name)?;
@@ -500,12 +501,34 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
                     ))
                 }
             };
-            Ok(Value::String(std::env::var(key).unwrap_or_default()))
+            Ok(Value::string(std::env::var(key).unwrap_or_default()))
+        }
+        "ord" => {
+            expect_args(&args, 1, name)?;
+            match &args[0] {
+                Value::String(s) => {
+                    let mut chars = s.as_str().chars();
+                    let c = chars.next().ok_or_else(|| "ord requires a one-character string".to_string())?;
+                    if chars.next().is_some() {
+                        return Err("ord requires a one-character string".to_string());
+                    }
+                    Ok(Value::Number(Fraction::from_i128(c as i128)))
+                }
+                other => Err(format!("ord requires a string, got {}", other.type_name())),
+            }
+        }
+        "chr" => {
+            expect_args(&args, 1, name)?;
+            let n = into_num(args.into_iter().next().unwrap(), "chr")?
+                .to_nonneg_integer(0x10FFFF)?;
+            let c = char::from_u32(n as u32)
+                .ok_or_else(|| format!("chr: {n} is not a Unicode scalar value"))?;
+            Ok(Value::string(c.to_string()))
         }
         "len" => {
             expect_args(&args, 1, name)?;
             let n = match &args[0] {
-                Value::String(s) => s.chars().count(),
+                Value::String(s) => s.char_len(),
                 Value::Array(a) => a.len(),
                 Value::Struct(_, f) => f.len(),
                 Value::Tensor(t) => t.data.len(),
@@ -517,17 +540,17 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
         }
         "type" => {
             expect_args(&args, 1, name)?;
-            Ok(Value::String(args[0].type_name().to_string()))
+            Ok(Value::string(args[0].type_name()))
         }
         "str" | "to_string" => {
             expect_args(&args, 1, name)?;
-            Ok(Value::String(args[0].display()))
+            Ok(Value::string(args[0].display()))
         }
         "keys" => {
             expect_args(&args, 1, name)?;
             match &args[0] {
-                Value::Struct(_, fields) => Ok(Value::Array(
-                    fields.keys().cloned().map(Value::String).collect(),
+                Value::Struct(_, fields) => Ok(Value::array(
+                    fields.keys().map(|k| Value::string(k.clone())).collect(),
                 )),
                 other => Err(format!("keys requires a struct, got {}", other.type_name())),
             }
@@ -543,7 +566,7 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
             expect_args(&args, 2, name)?;
             match (&args[0], &args[1]) {
                 (Value::Struct(_, fields), Value::String(key)) => {
-                    Ok(Value::bool(fields.contains_key(key)))
+                    Ok(Value::bool(fields.contains_key(key.as_str())))
                 }
                 _ => Err("has_field requires (struct, string)".to_string()),
             }
@@ -552,11 +575,11 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
             expect_args(&args, 2, name)?;
             let mut it = args.into_iter();
             let mut arr = match it.next().unwrap() {
-                Value::Array(a) => a,
+                Value::Array(a) => Rc::unwrap_or_clone(a),
                 other => return Err(format!("append requires an array, got {}", other.type_name())),
             };
             arr.push(it.next().unwrap());
-            Ok(Value::Array(arr))
+            Ok(Value::array(arr))
         }
         "concat" => {
             expect_args(&args, 2, name)?;
@@ -564,11 +587,12 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
             let a = it.next().unwrap();
             let b = it.next().unwrap();
             match (a, b) {
-                (Value::Array(mut x), Value::Array(y)) => {
-                    x.extend(y);
-                    Ok(Value::Array(x))
+                (Value::Array(x), Value::Array(y)) => {
+                    let mut x = Rc::unwrap_or_clone(x);
+                    x.extend(y.iter().cloned());
+                    Ok(Value::array(x))
                 }
-                (Value::String(x), Value::String(y)) => Ok(Value::String(format!("{x}{y}"))),
+                (Value::String(x), Value::String(y)) => Ok(Value::string(format!("{}{}", x.as_str(), y.as_str()))),
                 (x, y) => Err(format!("concat requires two arrays or two strings, got {} and {}", x.type_name(), y.type_name())),
             }
         }
@@ -586,14 +610,14 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
                     if end > a.len() {
                         return Err(format!("slice end {end} out of bounds (length {})", a.len()));
                     }
-                    Ok(Value::Array(a[start..end].to_vec()))
+                    Ok(Value::array(a[start..end].to_vec()))
                 }
                 Value::String(s) => {
-                    let chars: Vec<char> = s.chars().collect();
+                    let chars: Vec<char> = s.as_str().chars().collect();
                     if end > chars.len() {
                         return Err(format!("slice end {end} out of bounds (length {})", chars.len()));
                     }
-                    Ok(Value::String(chars[start..end].iter().collect()))
+                    Ok(Value::string(chars[start..end].iter().collect::<String>()))
                 }
                 other => Err(format!("slice requires an array or string, got {}", other.type_name())),
             }
@@ -695,7 +719,7 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
             let n = as_usize(&args[1], name)?;
             let actual = match &args[0] {
                 Value::Array(a) => a.len(),
-                Value::String(s) => s.chars().count(),
+                Value::String(s) => s.char_len(),
                 Value::Tensor(t) => t.data.len(),
                 _ => return Err("validate_len requires an array, string, or tensor".to_string()),
             };
@@ -764,7 +788,7 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
             } else {
                 expect_args(&args, 1, name)?;
                 let items = match args.into_iter().next().unwrap() {
-                    Value::Array(items) => items,
+                    Value::Array(items) => Rc::unwrap_or_clone(items),
                     other => return Err(format!("combine_phases requires an array, got {}", other.type_name())),
                 };
                 let mut out = Vec::new();
@@ -791,7 +815,7 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
         "combine_sections" => {
             expect_args(&args, 1, name)?;
             let items = match args.into_iter().next().unwrap() {
-                Value::Array(items) => items,
+                Value::Array(items) => Rc::unwrap_or_clone(items),
                 other => return Err(format!("combine_sections requires an array, got {}", other.type_name())),
             };
             let mut phases = Vec::new();
@@ -880,7 +904,7 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
             expect_args(&args, 2, name)?;
             let mut it = args.into_iter();
             let shape_val = match it.next().unwrap() {
-                Value::Array(a) => a,
+                Value::Array(a) => Rc::unwrap_or_clone(a),
                 other => return Err(format!("tensor shape must be an array, got {}", other.type_name())),
             };
             let mut shape = Vec::new();
@@ -911,7 +935,7 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
             let t = expect_tensor(it.next().unwrap(), name)?;
             let idx_val = it.next().unwrap();
             let indices = match idx_val {
-                Value::Array(items) => items
+                Value::Array(items) => Rc::unwrap_or_clone(items)
                     .into_iter()
                     .map(|v| into_num(v, "tensor_get index")?.to_nonneg_integer(usize::MAX))
                     .collect::<Result<Vec<_>, _>>()?,
@@ -973,7 +997,7 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
             let mut it = args.into_iter();
             let t = expect_tensor(it.next().unwrap(), name)?;
             let shape_val = match it.next().unwrap() {
-                Value::Array(a) => a,
+                Value::Array(a) => Rc::unwrap_or_clone(a),
                 other => return Err(format!("tensor_reshape shape must be an array, got {}", other.type_name())),
             };
             let mut shape = Vec::new();
@@ -1109,7 +1133,7 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
             let expected = into_num(args[1].clone(), "assert_len expected length")?.to_nonneg_integer(usize::MAX)?;
             let actual = match &args[0] {
                 Value::Array(a) => a.len(),
-                Value::String(s) => s.chars().count(),
+                Value::String(s) => s.char_len(),
                 Value::Tensor(t) => t.data.len(),
                 other => return Err(format!("assert_len requires an array, string, or tensor, got {}", other.type_name())),
             };
@@ -1142,7 +1166,7 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
             expect_args(&args, 2, name)?;
             let t = expect_tensor(args[0].clone(), name)?;
             let shape_vals = match &args[1] {
-                Value::Array(items) => items.clone(),
+                Value::Array(items) => Rc::unwrap_or_clone(items.clone()),
                 Value::Tensor(u) => u.data.iter().cloned().map(Value::Number).collect(),
                 other => return Err(format!("assert_shape expected shape array, got {}", other.type_name())),
             };
@@ -1169,7 +1193,7 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
             let t = expect_tensor(it.next().unwrap(), name)?;
             let axes_val = it.next().unwrap();
             let axes_items = match axes_val {
-                Value::Array(a) => a,
+                Value::Array(a) => Rc::unwrap_or_clone(a),
                 Value::Tensor(u) => u.data.into_iter().map(Value::Number).collect(),
                 other => return Err(format!("tensor_permute axes must be an array, got {}", other.type_name())),
             };
@@ -1208,7 +1232,7 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
             let idx_val = it.next().unwrap();
             let value = into_num(it.next().unwrap(), "tensor_update value")?;
             let indices = match idx_val {
-                Value::Array(items) => items
+                Value::Array(items) => Rc::unwrap_or_clone(items)
                     .into_iter()
                     .map(|v| into_num(v, "tensor_update index")?.to_nonneg_integer(usize::MAX))
                     .collect::<Result<Vec<_>, _>>()?,
@@ -1383,7 +1407,7 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
             let velocity = into_num(it.next().unwrap(), "advect velocity")?;
             let dt = into_num(it.next().unwrap(), "advect dt")?;
             if xs.is_empty() {
-                return Ok(Value::Array(Vec::new()));
+                return Ok(Value::array(Vec::new()));
             }
             let coef = velocity * dt;
             let mut out = Vec::with_capacity(xs.len());
@@ -1632,6 +1656,7 @@ fn matrix_from_value(v: Value, what: &str) -> Result<(usize, Vec<Fraction>), Str
             Ok((t.shape[0], t.data))
         }
         Value::Array(items) => {
+            let items = Rc::unwrap_or_clone(items);
             if items.is_empty() {
                 return Err(format!("{what} requires a non-empty matrix"));
             }
@@ -1642,6 +1667,7 @@ fn matrix_from_value(v: Value, what: &str) -> Result<(usize, Vec<Fraction>), Str
                 for row in items {
                     match row {
                         Value::Array(cells) => {
+                            let cells = Rc::unwrap_or_clone(cells);
                             if cells.len() != n {
                                 return Err(format!(
                                     "{what} requires a square matrix, got row length {} for dimension {n}",
@@ -2022,7 +2048,7 @@ fn flatten_numbers(v: Value, what: &str) -> Result<Vec<Fraction>, String> {
     match v {
         Value::Array(items) => {
             let mut out = Vec::new();
-            for item in items {
+            for item in Rc::unwrap_or_clone(items) {
                 match item {
                     Value::Number(n) => out.push(n),
                     Value::Array(_) | Value::Tensor(_) => out.extend(flatten_numbers(item, what)?),
@@ -2041,7 +2067,7 @@ fn collect_numbers(v: &Value, out: &mut Vec<Fraction>, what: &str) -> Result<(),
     match v {
         Value::Number(n) => out.push(n.clone()),
         Value::Array(items) => {
-            for item in items {
+            for item in items.iter() {
                 collect_numbers(item, out, what)?;
             }
         }

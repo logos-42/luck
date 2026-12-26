@@ -18,6 +18,7 @@
 //! 复数（IEEE-754）分支；Z3 中心荷与颜色计数是精确整数取模。
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use crate::fraction::Fraction;
 use crate::value::{Tensor, Value};
@@ -82,7 +83,7 @@ fn exact_int(v: Value, what: &str) -> Result<i128, String> {
 
 fn number_list(v: Value, what: &str) -> Result<Vec<Fraction>, String> {
     match v {
-        Value::Array(items) => items
+        Value::Array(items) => Rc::unwrap_or_clone(items)
             .into_iter()
             .map(|x| real_num(x, what))
             .collect::<Result<Vec<_>, _>>(),
@@ -95,7 +96,7 @@ fn number_list(v: Value, what: &str) -> Result<Vec<Fraction>, String> {
 }
 
 fn array_of(xs: Vec<Fraction>) -> Value {
-    Value::Array(xs.into_iter().map(Value::Number).collect())
+    Value::array(xs.into_iter().map(Value::Number).collect())
 }
 
 fn imag_one() -> Fraction {

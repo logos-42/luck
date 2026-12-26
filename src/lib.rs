@@ -338,6 +338,7 @@ pub struct BenchResult {
     pub run_min_ns: u128,
     pub run_mean_ns: u128,
     pub steps: usize,
+    pub instructions: usize,
     pub outputs: usize,
 }
 
@@ -354,6 +355,7 @@ fn benchmark_program(program: &[Stmt], analysis: &Analysis, iterations: usize) -
     let mut total = 0u128;
     let mut min = u128::MAX;
     let mut last_steps = warm.steps;
+    let mut last_instructions = warm.instructions;
     let mut last_outputs = warm.outputs.len();
     for _ in 0..iters {
         let start = Instant::now();
@@ -362,6 +364,7 @@ fn benchmark_program(program: &[Stmt], analysis: &Analysis, iterations: usize) -
         total += elapsed;
         min = min.min(elapsed);
         last_steps = res.steps;
+        last_instructions = res.instructions;
         last_outputs = res.outputs.len();
     }
     Ok(BenchResult {
@@ -371,6 +374,7 @@ fn benchmark_program(program: &[Stmt], analysis: &Analysis, iterations: usize) -
         run_min_ns: min,
         run_mean_ns: total / iters as u128,
         steps: last_steps,
+        instructions: last_instructions,
         outputs: last_outputs,
     })
 }

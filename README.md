@@ -23,7 +23,11 @@ CLI around a deterministic VM and verifiable assembly backend.
   `phase_order`, `phase_quantized`, `phase_majorana`, `phase_conj`, `phase_diff`,
   `flavor_osc`), and P-NP finite structures.
 - **Runtime**: static analysis, constant-folding optimization, a verifiable
-  Luck-ASM backend, and resource limits.
+  Luck-ASM backend, and resource limits. Strings and arrays are reference-counted
+  (O(1) clone); string indexing is O(1) after a lazy char-offset table; the
+  compiler lowers `x = x + ...` chains to in-place `ADD_GLOBAL`/`ADD_LOCAL`.
+  Self-compiling `luckc.luck` (1.77M VM instructions) takes ~0.4 s on the stack
+  VM vs ~4 ms for the Rust compiler.
 - **Engineering**: pure safe Rust, no `unsafe` (`#![forbid(unsafe_code)]`), no
   third-party crates; build artifacts are textual assembly.
 - **I/O**: `read_file(path)` (≤ 64 MB), `write_file(path, text)` → bytes,

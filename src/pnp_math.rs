@@ -14,6 +14,7 @@
 //! 谱求值与质量计数均保持精确有理/整数语义。
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use crate::fraction::Fraction;
 use crate::value::Value;
@@ -69,7 +70,7 @@ fn struct_value(name: &str, fields: Vec<(&str, Value)>) -> Value {
 }
 
 fn array_of_numbers(xs: Vec<Fraction>) -> Value {
-    Value::Array(xs.into_iter().map(Value::Number).collect())
+    Value::array(xs.into_iter().map(Value::Number).collect())
 }
 
 fn bool_num(v: bool) -> Value {
@@ -128,7 +129,7 @@ fn bool_from_value(v: &Value, what: &str) -> Result<bool, String> {
 
 fn numbers_from_value(v: Value, what: &str) -> Result<Vec<Fraction>, String> {
     match v {
-        Value::Array(items) => items
+        Value::Array(items) => Rc::unwrap_or_clone(items)
             .into_iter()
             .map(|x| real_num(x, what))
             .collect::<Result<Vec<_>, _>>(),
@@ -219,7 +220,7 @@ fn term_value(mask: Vec<usize>, coeff: Fraction) -> Value {
         vec![
             (
                 "mask",
-                Value::Array(mask.into_iter().map(|i| Value::Number(Fraction::from_i128(i as i128))).collect()),
+                Value::array(mask.into_iter().map(|i| Value::Number(Fraction::from_i128(i as i128))).collect()),
             ),
             ("coefficient", Value::Number(coeff)),
         ],
@@ -276,7 +277,7 @@ fn parse_spectrum(v: Value, what: &str) -> Result<Vec<SpectrumTerm>, String> {
 
 fn parse_factors(v: Value, what: &str) -> Result<Vec<Vec<SpectrumTerm>>, String> {
     match v {
-        Value::Array(items) => items
+        Value::Array(items) => Rc::unwrap_or_clone(items)
             .into_iter()
             .enumerate()
             .map(|(i, item)| parse_spectrum(item, &format!("{what}[{i}]")))
@@ -356,12 +357,12 @@ fn nor_factor_scale_value(a: usize, b: usize, c: usize) -> i128 {
 
 fn parse_clauses(v: Value) -> Result<Vec<(usize, usize, usize)>, String> {
     match v {
-        Value::Array(items) => items
+        Value::Array(items) => Rc::unwrap_or_clone(items)
             .into_iter()
             .enumerate()
             .map(|(i, item)| {
                 let vals = match item {
-                    Value::Array(xs) => xs,
+                    Value::Array(xs) => Rc::unwrap_or_clone(xs),
                     other => {
                         return Err(format!(
                             "clause {i} must be an array [a, b, c], got {}",
@@ -1033,7 +1034,7 @@ pub fn call(name: &str, args: Vec<Value>) -> Result<Value, String> {
                 }
                 terms = next;
             }
-            Ok(Value::Array(
+            Ok(Value::array(
                 terms
                     .into_iter()
                     .map(|t| term_value(t.mask, t.coeff))
@@ -1052,7 +1053,7 @@ pub fn call(name: &str, args: Vec<Value>) -> Result<Value, String> {
             let b = exact_usize(args[1].clone(), "nor_factor_spectrum b")?;
             let c = exact_usize(args[2].clone(), "nor_factor_spectrum c")?;
             let terms = nor_factor_terms(a, b, c);
-            Ok(Value::Array(
+            Ok(Value::array(
                 terms
                     .into_iter()
                     .map(|t| term_value(t.mask, t.coeff))
@@ -1092,14 +1093,14 @@ pub fn call(name: &str, args: Vec<Value>) -> Result<Value, String> {
             let mut factors = Vec::with_capacity(clauses.len());
             for (a, b, c) in clauses {
                 let terms = nor_factor_terms(a, b, c);
-                factors.push(Value::Array(
+                factors.push(Value::array(
                     terms
                         .into_iter()
                         .map(|t| term_value(t.mask, t.coeff))
                         .collect(),
                 ));
             }
-            Ok(Value::Array(factors))
+            Ok(Value::array(factors))
         }
         "factorized_grid_frequency" => {
             expect_args(&args, 3, name)?;

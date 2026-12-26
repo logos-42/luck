@@ -300,7 +300,7 @@ fn cmd_bench(args: &[String]) -> Result<i32, LangError> {
     let result = benchmark_file(file, iterations)?;
     if json {
         println!(
-            "{{\"file\": \"{}\", \"iterations\": {}, \"compile_ns\": {}, \"run_total_ns\": {}, \"run_min_ns\": {}, \"run_mean_ns\": {}, \"steps\": {}, \"outputs\": {}}}",
+            "{{\"file\": \"{}\", \"iterations\": {}, \"compile_ns\": {}, \"run_total_ns\": {}, \"run_min_ns\": {}, \"run_mean_ns\": {}, \"steps\": {}, \"instructions\": {}, \"outputs\": {}}}",
             json_escape(file),
             result.iterations,
             result.compile_ns,
@@ -308,6 +308,7 @@ fn cmd_bench(args: &[String]) -> Result<i32, LangError> {
             result.run_min_ns,
             result.run_mean_ns,
             result.steps,
+            result.instructions,
             result.outputs
         );
     } else {
