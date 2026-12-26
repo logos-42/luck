@@ -225,7 +225,7 @@ fn cmd_compile(args: &[String]) -> Result<i32, LangError> {
         "plan" | "luck" | "gca" => render_program(&optimized),
         "asm" | "assembly" => render_asm(&compile_program(&optimized, &analysis)?),
         "rust" => {
-            let use_typed = std::env::var("LUCK_TYPED").unwrap_or_default() == "1";
+            let use_typed = std::env::var("LUCK_TYPED").unwrap_or_default() != "0";
             match if use_typed { crate::typedgen::emit_rust_typed(&optimized) } else { Err("disabled".to_string()) } {
                 Ok(src) => src,
                 Err(e) => {

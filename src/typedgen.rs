@@ -2,7 +2,7 @@
 //! emission for the same subset as `rustgen`. Falls back to `rustgen` on any
 //! unresolved type or unsupported construct.
 //!
-//! Types: Int -> i128, Str -> Rc<Sd> (`LS`), Arr(T) -> Rc<Vec<T>>, Tuple for
+//! Types: Int -> i64, Str -> Rc<Sd> (`LS`), Arr(T) -> Rc<Vec<T>>, Tuple for
 //! multi-return builtins (next_token/tokenize_all), Nil -> ().
 
 use std::collections::BTreeMap;
@@ -20,7 +20,7 @@ pub enum Ty {
 
 fn ty_str(t: &Ty) -> String {
     match t {
-        Ty::Int => "i128".to_string(),
+        Ty::Int => "i64".to_string(),
         Ty::Str => "LS".to_string(),
         Ty::Arr(e) => format!("Rc<Vec<{}>>", ty_str(e)),
         Ty::Tuple(ts) => format!(
@@ -33,7 +33,7 @@ fn ty_str(t: &Ty) -> String {
 
 fn ty_default(t: &Ty) -> String {
     match t {
-        Ty::Int => "0i128".to_string(),
+        Ty::Int => "0i64".to_string(),
         Ty::Str => "ls_new()".to_string(),
         Ty::Arr(_) => "Rc::new(Vec::new())".to_string(),
         Ty::Tuple(ts) => format!(
@@ -78,7 +78,7 @@ struct Infer {
     locals: BTreeMap<String, BTreeMap<String, ITy>>,
     deferred_len: Vec<ITy>,
     deferred_index_of: Vec<(ITy, ITy)>,
-    deferred_index: Vec<(ITy, ITy, Option<i128>, ITy)>,
+    deferred_index: Vec<(ITy, ITy, Option<i64>, ITy)>,
 }
 
 impl Infer {
@@ -286,7 +286,7 @@ impl Infer {
                 let res = self.fresh();
                 let k = match index.as_ref() {
                     Expr::Number(f, _) => {
-                        if let Some(n) = f.display_exact().parse::<i128>().ok() {
+                        if let Some(n) = f.display_exact().parse::<i64>().ok() {
                             Some(n)
                         } else {
                             None
@@ -689,6 +689,9 @@ struct Gen {
 }
 
 impl Gen {
+    fn nty(&self, e: &Expr) -> Option<Ty> {
+        self.node_ty.get(&(e as *const Expr as usize)).cloned()
+    }
     fn pad(&self) -> String {
         "    ".repeat(self.indent)
     }
@@ -857,11 +860,11 @@ impl Gen {
                 if !f.is_integer() {
                     return Err(format!("native backend: non-integer at line {line}"));
                 }
-                let n: i128 = f
+                let n: i64 = f
                     .display_exact()
                     .parse()
                     .map_err(|_| format!("native backend: integer out of range at line {line}"))?;
-                Ok(format!("{n}i128"))
+                Ok(format!("{n}i64"))
             }
             Expr::String(s, _) => Ok(self.lit(s)),
             Expr::Array(items, _) => {
@@ -886,10 +889,26 @@ impl Gen {
                 let r = self.var_ref(name)?;
                 Ok(format!("{}.clone()", r))
             }
-            Expr::Neg(inner, _) => Ok(format!("l_neg({})", self.expr(inner)?)),
+            Expr::Neg(inner, _) => {
+                if self.nty(e) == Some(Ty::Int) {
+                    Ok(format!("(-({}))", self.expr(inner)?))
+                } else {
+                    Err("neg type".to_string())
+                }
+            }
             Expr::Binary { op, left, right, .. } => {
                 let l = self.expr(left)?;
                 let r = self.expr(right)?;
+                if self.nty(e) == Some(Ty::Int) {
+                    return match op {
+                        BinOp::Add => Ok(format!("(({l}) + ({r}))")),
+                        BinOp::Sub => Ok(format!("(({l}) - ({r}))")),
+                        BinOp::Mul => Ok(format!("(({l}) * ({r}))")),
+                        BinOp::Div => Ok(format!("(({l}) / ({r}))")),
+                        BinOp::Mod => Ok(format!("(({l}) % ({r}))")),
+                        BinOp::Pow => Ok(format!("l_pow({l}, {r})")),
+                    };
+                }
                 let f = match op {
                     BinOp::Add => "l_add",
                     BinOp::Sub => "l_sub",
@@ -936,7 +955,14 @@ impl Gen {
                     parts.push(self.expr(a)?);
                 }
                 let call = match name.as_str() {
-                    "len" => format!("l_len(&{})", parts[0]),
+                    "len" => {
+                        let at = args.first().and_then(|a| self.nty(a));
+                        match at {
+                            Some(Ty::Str) => format!("(({}).clen() as i64)", parts[0]),
+                            Some(Ty::Arr(_)) => format!("(({}).len() as i64)", parts[0]),
+                            _ => format!("l_len(&{})", parts[0]),
+                        }
+                    }
                     "append" => format!("l_append(&{}, {})", parts[0], parts[1]),
                     "slice" => format!("l_slice(&{}, {}, {})", parts[0], parts[1], parts[2]),
                     "index_of" => format!("l_index_of(&{}, &{})", parts[0], parts[1]),
@@ -976,6 +1002,21 @@ impl Gen {
             BoolExpr::Compare { left, op, right, .. } => {
                 let l = self.expr(left)?;
                 let r = self.expr(right)?;
+                let lt = self.nty(left);
+                let sym = match op {
+                    CmpOp::Eq => "==",
+                    CmpOp::Ne => "!=",
+                    CmpOp::Lt => "<",
+                    CmpOp::Le => "<=",
+                    CmpOp::Gt => ">",
+                    CmpOp::Ge => ">=",
+                };
+                if lt == Some(Ty::Int) {
+                    return Ok(format!("(({l}) {sym} ({r}))"));
+                }
+                if lt == Some(Ty::Str) {
+                    return Ok(format!("(({l}).text {sym} ({r}).text)"));
+                }
                 let f = match op {
                     CmpOp::Eq => "l_eq",
                     CmpOp::Ne => "l_ne",
@@ -986,7 +1027,15 @@ impl Gen {
                 };
                 Ok(format!("{f}(&({l}), &({r}))"))
             }
-            BoolExpr::Truthy { expr, .. } => Ok(format!("l_truthy(&({}))", self.expr(expr)?)),
+            BoolExpr::Truthy { expr, .. } => {
+                let e = self.expr(expr)?;
+                match self.nty(expr) {
+                    Some(Ty::Int) => Ok(format!("(({e}) != 0)")),
+                    Some(Ty::Str) => Ok(format!("!({e}).text.is_empty()")),
+                    Some(Ty::Arr(_)) => Ok(format!("!({e}).is_empty()")),
+                    _ => Ok(format!("l_truthy(&({e}))")),
+                }
+            }
             BoolExpr::Not(inner, _) => Ok(format!("!({})", self.bool_expr(inner)?)),
             BoolExpr::And(a, b, _) => Ok(format!("if {} {{ {} }} else {{ false }}", self.bool_expr(a)?, self.bool_expr(b)?)),
             BoolExpr::Or(a, b, _) => Ok(format!("if {} {{ true }} else {{ {} }}", self.bool_expr(a)?, self.bool_expr(b)?)),
@@ -1072,25 +1121,33 @@ type LS = Rc<Sd>;
 thread_local! {
     static LITS: RefCell<Vec<LS>> = RefCell::new(Vec::new());
 }
+#[inline(always)]
 fn lits_push(t: &str) {
     LITS.with(|l| l.borrow_mut().push(Rc::new(Sd::new(t.to_string()))));
 }
+#[inline(always)]
 fn vlit(i: usize) -> LS {
     LITS.with(|l| l.borrow()[i].clone())
 }
 
+#[inline(always)]
 fn ls_new() -> LS { Rc::new(Sd::new(String::new())) }
+#[inline(always)]
 fn ls_of(t: String) -> LS { Rc::new(Sd::new(t)) }
+#[inline(always)]
 fn l_str_of(s: &str) -> LS { Rc::new(Sd::new(s.to_string())) }
 
 impl Sd {
+    #[inline(always)]
     fn new(t: String) -> Self {
         let a = t.is_ascii();
         Sd { text: t, ascii: a, offs: RefCell::new(None) }
     }
+    #[inline(always)]
     fn clen(&self) -> usize {
         if self.ascii { self.text.len() } else { self.ensure_offs(); self.offs.borrow().as_ref().unwrap().len() - 1 }
     }
+    #[inline(always)]
     fn ensure_offs(&self) {
         if self.offs.borrow().is_none() {
             let mut v: Vec<u32> = self.text.char_indices().map(|(b, _)| b as u32).collect();
@@ -1098,14 +1155,17 @@ impl Sd {
             *self.offs.borrow_mut() = Some(v);
         }
     }
+    #[inline(always)]
     fn char_at(&self, idx: usize) -> Option<char> {
         if self.ascii { self.text.as_bytes().get(idx).map(|b| *b as char) }
         else { self.ensure_offs(); let offs = self.offs.borrow(); let offs = offs.as_ref().unwrap(); let tot = offs.len() - 1; if idx >= tot { None } else { self.text[offs[idx] as usize..offs[idx+1] as usize].chars().next() } }
     }
+    #[inline(always)]
     fn slice_chars(&self, start: usize, end: usize) -> String {
         if self.ascii { self.text[start..end].to_string() }
         else { self.ensure_offs(); let offs = self.offs.borrow(); let offs = offs.as_ref().unwrap(); let tot = offs.len() - 1; let s = start.min(tot); let e = end.min(tot); self.text[offs[s] as usize..offs[e] as usize].to_string() }
     }
+    #[inline(always)]
     fn scan_str(&self, start: usize, set: &str, want_in: bool) -> usize {
         if self.ascii && set.is_ascii() {
             let bytes = self.text.as_bytes();
@@ -1133,7 +1193,8 @@ impl Sd {
     }
 }
 
-fn cc_of(c: char) -> i128 {
+#[inline(always)]
+fn cc_of(c: char) -> i64 {
     let o = c as u32;
     if o == 32 || o == 9 || o == 10 || o == 13 || o == 59 { 0 }
     else if (97..=122).contains(&o) || (65..=90).contains(&o) || o == 95 { 1 }
@@ -1145,48 +1206,74 @@ fn cc_of(c: char) -> i128 {
 }
 
 trait LAdd: Sized { fn l_add(self, r: Self) -> Self; }
-impl LAdd for i128 { fn l_add(self, r: i128) -> i128 { self + r } }
+impl LAdd for i64 { fn l_add(self, r: i64) -> i64 { self + r } }
 impl LAdd for LS {
-    fn l_add(self, r: LS) -> LS {
+    #[inline(always)]
+    fn l_add(mut self, r: LS) -> LS {
+        if Rc::strong_count(&self) == 1 {
+            if let Some(sd) = Rc::get_mut(&mut self) {
+                sd.text.push_str(&r.text);
+                return self;
+            }
+        }
         let mut t = String::with_capacity(self.text.len() + r.text.len());
         t.push_str(&self.text); t.push_str(&r.text);
         ls_of(t)
     }
 }
 impl<T: Clone> LAdd for Rc<Vec<T>> {
-    fn l_add(self, r: Rc<Vec<T>>) -> Rc<Vec<T>> {
+    #[inline(always)]
+    fn l_add(mut self, r: Rc<Vec<T>>) -> Rc<Vec<T>> {
+        if Rc::strong_count(&self) == 1 {
+            if let Some(v) = Rc::get_mut(&mut self) {
+                v.extend(r.iter().cloned());
+                return self;
+            }
+        }
         let mut v = (*self).clone();
         v.extend(r.iter().cloned());
         Rc::new(v)
     }
 }
+#[inline(always)]
 fn l_add<T: LAdd>(a: T, b: T) -> T { a.l_add(b) }
 trait LAddSelf { fn l_add_self(&mut self, r: Self); }
-impl LAddSelf for i128 { fn l_add_self(&mut self, r: i128) { *self += r; } }
+impl LAddSelf for i64 { fn l_add_self(&mut self, r: i64) { *self += r; } }
 impl LAddSelf for LS {
+    #[inline(always)]
     fn l_add_self(&mut self, r: LS) { Rc::make_mut(self).text.push_str(&r.text); }
 }
 impl<T: Clone> LAddSelf for Rc<Vec<T>> {
+    #[inline(always)]
     fn l_add_self(&mut self, r: Rc<Vec<T>>) { Rc::make_mut(self).extend(r.iter().cloned()); }
 }
+#[inline(always)]
 fn l_add_self<T: LAddSelf>(a: &mut T, b: T) { a.l_add_self(b); }
 
-fn l_sub(a: i128, b: i128) -> i128 { a - b }
-fn l_mul(a: i128, b: i128) -> i128 { a * b }
-fn l_div(a: i128, b: i128) -> i128 { a / b }
-fn l_mod(a: i128, b: i128) -> i128 { a % b }
-fn l_pow(a: i128, b: i128) -> i128 { a.pow(b as u32) }
-fn l_neg(a: i128) -> i128 { -a }
+#[inline(always)]
+fn l_sub(a: i64, b: i64) -> i64 { a - b }
+#[inline(always)]
+fn l_mul(a: i64, b: i64) -> i64 { a * b }
+#[inline(always)]
+fn l_div(a: i64, b: i64) -> i64 { a / b }
+#[inline(always)]
+fn l_mod(a: i64, b: i64) -> i64 { a % b }
+#[inline(always)]
+fn l_pow(a: i64, b: i64) -> i64 { a.pow(b as u32) }
+#[inline(always)]
+fn l_neg(a: i64) -> i64 { -a }
 
-trait LLen { fn l_len(&self) -> i128; }
-impl LLen for LS { fn l_len(&self) -> i128 { self.clen() as i128 } }
-impl<T> LLen for Rc<Vec<T>> { fn l_len(&self) -> i128 { self.len() as i128 } }
-fn l_len<T: LLen>(a: &T) -> i128 { a.l_len() }
+trait LLen { fn l_len(&self) -> i64; }
+impl LLen for LS { fn l_len(&self) -> i64 { self.clen() as i64 } }
+impl<T> LLen for Rc<Vec<T>> { fn l_len(&self) -> i64 { self.len() as i64 } }
+#[inline(always)]
+fn l_len<T: LLen>(a: &T) -> i64 { a.l_len() }
 
-trait LIndex { type Out; fn l_idx(&self, i: i128) -> Self::Out; }
+trait LIndex { type Out; fn l_idx(&self, i: i64) -> Self::Out; }
 impl LIndex for LS {
     type Out = LS;
-    fn l_idx(&self, i: i128) -> LS {
+    #[inline(always)]
+    fn l_idx(&self, i: i64) -> LS {
         let i = i as usize;
         if self.ascii {
             let b = *self.text.as_bytes().get(i).unwrap_or_else(|| panic!("string index out of bounds"));
@@ -1196,13 +1283,16 @@ impl LIndex for LS {
 }
 impl<T: Clone> LIndex for Rc<Vec<T>> {
     type Out = T;
-    fn l_idx(&self, i: i128) -> T { self[i as usize].clone() }
+    #[inline(always)]
+    fn l_idx(&self, i: i64) -> T { self[i as usize].clone() }
 }
-fn l_index<T: LIndex>(a: &T, i: i128) -> T::Out { a.l_idx(i) }
+#[inline(always)]
+fn l_index<T: LIndex>(a: &T, i: i64) -> T::Out { a.l_idx(i) }
 
-trait LSlice { fn l_slice(&self, s: i128, e: i128) -> Self; }
+trait LSlice { fn l_slice(&self, s: i64, e: i64) -> Self; }
 impl LSlice for LS {
-    fn l_slice(&self, s: i128, e: i128) -> LS {
+    #[inline(always)]
+    fn l_slice(&self, s: i64, e: i64) -> LS {
         let s = s as usize; let e = e as usize;
         if e > self.clen() { panic!("slice out of bounds"); }
         if self.ascii && e <= self.text.len() { l_str_of(&self.text[s..e]) }
@@ -1210,72 +1300,103 @@ impl LSlice for LS {
     }
 }
 impl<T: Clone> LSlice for Rc<Vec<T>> {
-    fn l_slice(&self, s: i128, e: i128) -> Rc<Vec<T>> { Rc::new(self[s as usize..e as usize].to_vec()) }
+    #[inline(always)]
+    fn l_slice(&self, s: i64, e: i64) -> Rc<Vec<T>> { Rc::new(self[s as usize..e as usize].to_vec()) }
 }
-fn l_slice<T: LSlice>(a: &T, s: i128, e: i128) -> T { a.l_slice(s, e) }
+#[inline(always)]
+fn l_slice<T: LSlice>(a: &T, s: i64, e: i64) -> T { a.l_slice(s, e) }
 
 trait LAppend<E> { fn l_append(&self, e: E) -> Self; }
 impl<T: Clone> LAppend<T> for Rc<Vec<T>> {
+    #[inline(always)]
     fn l_append(&self, e: T) -> Rc<Vec<T>> { let mut v = (**self).clone(); v.push(e); Rc::new(v) }
 }
+#[inline(always)]
 fn l_append<T: LAppend<E>, E>(a: &T, e: E) -> T { a.l_append(e) }
+#[inline(always)]
 fn l_append_self<T: Clone>(a: &mut Rc<Vec<T>>, e: T) { Rc::make_mut(a).push(e); }
 
 trait LEq { fn l_eq(&self, o: &Self) -> bool; }
-impl LEq for i128 { fn l_eq(&self, o: &i128) -> bool { self == o } }
+impl LEq for i64 { fn l_eq(&self, o: &i64) -> bool { self == o } }
 impl LEq for LS { fn l_eq(&self, o: &LS) -> bool { self.text == o.text } }
 impl<T: LEq> LEq for Rc<Vec<T>> {
+    #[inline(always)]
     fn l_eq(&self, o: &Rc<Vec<T>>) -> bool { self.len() == o.len() && self.iter().zip(o.iter()).all(|(a, b)| a.l_eq(b)) }
 }
+#[inline(always)]
 fn l_eq<T: LEq>(a: &T, b: &T) -> bool { a.l_eq(b) }
+#[inline(always)]
 fn l_ne<T: LEq>(a: &T, b: &T) -> bool { !a.l_eq(b) }
 
 trait LOrd { fn l_cmp(&self, o: &Self) -> Ordering; }
-impl LOrd for i128 { fn l_cmp(&self, o: &i128) -> Ordering { self.cmp(o) } }
+impl LOrd for i64 { fn l_cmp(&self, o: &i64) -> Ordering { self.cmp(o) } }
 impl LOrd for LS { fn l_cmp(&self, o: &LS) -> Ordering { self.text.cmp(&o.text) } }
+#[inline(always)]
 fn l_lt<T: LOrd>(a: &T, b: &T) -> bool { a.l_cmp(b) == Ordering::Less }
+#[inline(always)]
 fn l_le<T: LOrd>(a: &T, b: &T) -> bool { a.l_cmp(b) != Ordering::Greater }
+#[inline(always)]
 fn l_gt<T: LOrd>(a: &T, b: &T) -> bool { a.l_cmp(b) == Ordering::Greater }
+#[inline(always)]
 fn l_ge<T: LOrd>(a: &T, b: &T) -> bool { a.l_cmp(b) != Ordering::Less }
 
 trait LTruthy { fn l_truthy(&self) -> bool; }
-impl LTruthy for i128 { fn l_truthy(&self) -> bool { *self != 0 } }
+impl LTruthy for i64 { fn l_truthy(&self) -> bool { *self != 0 } }
 impl LTruthy for LS { fn l_truthy(&self) -> bool { !self.text.is_empty() } }
 impl<T> LTruthy for Rc<Vec<T>> { fn l_truthy(&self) -> bool { !self.is_empty() } }
+#[inline(always)]
 fn l_truthy<T: LTruthy>(a: &T) -> bool { a.l_truthy() }
 
 trait LDisp { fn l_disp(&self) -> String; }
-impl LDisp for i128 { fn l_disp(&self) -> String { self.to_string() } }
+impl LDisp for i64 { fn l_disp(&self) -> String { self.to_string() } }
 impl LDisp for LS { fn l_disp(&self) -> String { self.text.clone() } }
 impl<T> LDisp for Rc<Vec<T>> { fn l_disp(&self) -> String { "[array]".to_string() } }
+#[inline(always)]
 fn l_str<T: LDisp>(a: &T) -> LS { ls_of(a.l_disp()) }
+#[inline(always)]
 fn l_disp_string<T: LDisp>(a: &T) -> String { a.l_disp() }
 
-trait LIndexOf<X> { fn l_index_of(&self, x: &X) -> i128; }
-impl LIndexOf<LS> for LS { fn l_index_of(&self, x: &LS) -> i128 { self.text.find(&x.text).map(|b| self.text[..b].chars().count() as i128).unwrap_or(-1) } }
+trait LIndexOf<X> { fn l_index_of(&self, x: &X) -> i64; }
+impl LIndexOf<LS> for LS { fn l_index_of(&self, x: &LS) -> i64 { self.text.find(&x.text).map(|b| self.text[..b].chars().count() as i64).unwrap_or(-1) } }
 impl<T: LEq> LIndexOf<T> for Rc<Vec<T>> {
-    fn l_index_of(&self, x: &T) -> i128 { self.iter().position(|v| v.l_eq(x)).map(|i| i as i128).unwrap_or(-1) }
+    #[inline(always)]
+    fn l_index_of(&self, x: &T) -> i64 { self.iter().position(|v| v.l_eq(x)).map(|i| i as i64).unwrap_or(-1) }
 }
-fn l_index_of<T: LIndexOf<X>, X>(a: &T, x: &X) -> i128 { a.l_index_of(x) }
+#[inline(always)]
+fn l_index_of<T: LIndexOf<X>, X>(a: &T, x: &X) -> i64 { a.l_index_of(x) }
 
-trait LInList<X> { fn l_in_list(&self, x: &X) -> i128; }
+trait LInList<X> { fn l_in_list(&self, x: &X) -> i64; }
 impl<T: LEq> LInList<T> for Rc<Vec<T>> {
-    fn l_in_list(&self, x: &T) -> i128 { if self.iter().any(|v| v.l_eq(x)) { 1 } else { 0 } }
+    #[inline(always)]
+    fn l_in_list(&self, x: &T) -> i64 { if self.iter().any(|v| v.l_eq(x)) { 1 } else { 0 } }
 }
-fn l_in_list<T: LInList<X>, X>(a: &T, x: &X) -> i128 { a.l_in_list(x) }
+#[inline(always)]
+fn l_in_list<T: LInList<X>, X>(a: &T, x: &X) -> i64 { a.l_in_list(x) }
 
+#[inline(always)]
 fn arr_new<T>() -> Rc<Vec<T>> { Rc::new(Vec::new()) }
 
-fn l_ord(s: &LS) -> i128 { s.text.chars().next().map(|c| c as i128).unwrap_or(0) }
-fn l_chr(n: i128) -> LS { ls_of(char::from_u32(n as u32).unwrap_or('?').to_string()) }
-fn l_char_class(s: &LS) -> i128 { s.text.chars().next().map(cc_of).unwrap_or(0) }
-fn l_char_class_at(s: &LS, i: i128) -> i128 { s.char_at(i as usize).map(cc_of).unwrap_or(0) }
-fn l_scan_span(s: &LS, start: i128, set: &LS) -> i128 { s.scan_str(start as usize, &set.text, true) as i128 }
-fn l_scan_until(s: &LS, start: i128, set: &LS) -> i128 { s.scan_str(start as usize, &set.text, false) as i128 }
+#[inline(always)]
+fn l_ord(s: &LS) -> i64 { s.text.chars().next().map(|c| c as i64).unwrap_or(0) }
+#[inline(always)]
+fn l_chr(n: i64) -> LS { ls_of(char::from_u32(n as u32).unwrap_or('?').to_string()) }
+#[inline(always)]
+fn l_char_class(s: &LS) -> i64 { s.text.chars().next().map(cc_of).unwrap_or(0) }
+#[inline(always)]
+fn l_char_class_at(s: &LS, i: i64) -> i64 { s.char_at(i as usize).map(cc_of).unwrap_or(0) }
+#[inline(always)]
+fn l_scan_span(s: &LS, start: i64, set: &LS) -> i64 { s.scan_str(start as usize, &set.text, true) as i64 }
+#[inline(always)]
+fn l_scan_until(s: &LS, start: i64, set: &LS) -> i64 { s.scan_str(start as usize, &set.text, false) as i64 }
+#[inline(always)]
 fn l_env(name: &LS) -> LS { l_str_of(&std::env::var(&name.text).unwrap_or_default()) }
+#[inline(always)]
 fn l_read_file(p: &LS) -> LS { l_str_of(&std::fs::read_to_string(&p.text).unwrap_or_default()) }
-fn l_file_exists(p: &LS) -> i128 { if std::path::Path::new(&p.text).exists() { 1 } else { 0 } }
-fn l_write_file(p: &LS, c: &LS) -> i128 { if std::fs::write(&p.text, &c.text).is_ok() { c.text.len() as i128 } else { -1 } }
+#[inline(always)]
+fn l_file_exists(p: &LS) -> i64 { if std::path::Path::new(&p.text).exists() { 1 } else { 0 } }
+#[inline(always)]
+fn l_write_file(p: &LS, c: &LS) -> i64 { if std::fs::write(&p.text, &c.text).is_ok() { c.text.len() as i64 } else { -1 } }
+#[inline(always)]
 fn l_join_str(arr: &Rc<Vec<LS>>, sep: &LS) -> LS {
     let mut out = String::new();
     for (i, v) in arr.iter().enumerate() {
@@ -1284,10 +1405,12 @@ fn l_join_str(arr: &Rc<Vec<LS>>, sep: &LS) -> LS {
     }
     ls_of(out)
 }
+#[inline(always)]
 fn l_split_str(s: &LS, sep: &LS) -> Rc<Vec<LS>> {
     if sep.text.is_empty() { return Rc::new(vec![ls_of(s.text.clone())]); }
     Rc::new(s.text.split(&sep.text).map(|p| ls_of(p.to_string())).collect())
 }
+#[inline(always)]
 fn fnv_hex_str(text: &str) -> String {
     let mut h: u64 = 0xcbf29ce484222325;
     for b in text.as_bytes() { h ^= *b as u64; h = h.wrapping_mul(0x100000001b3); }
@@ -1295,19 +1418,23 @@ fn fnv_hex_str(text: &str) -> String {
     for b in text.as_bytes().iter().rev() { h2 ^= *b as u64; h2 = h2.wrapping_mul(0x100000001b3); }
     format!("{h:016x}{h2:016x}")
 }
+#[inline(always)]
 fn l_hash_str(s: &LS) -> LS { l_str_of(&fnv_hex_str(&s.text)) }
+#[inline(always)]
 fn l_cache_get(s: &LS) -> LS {
     if std::env::var("LUCK_CACHE").unwrap_or_default() != "1" { return ls_new(); }
     let path = format!("lucky/hull_v1_{}.lasm", fnv_hex_str(&s.text));
     l_str_of(&std::fs::read_to_string(&path).unwrap_or_default())
 }
-fn l_cache_put(k: &LS, body: &LS) -> i128 {
+#[inline(always)]
+fn l_cache_put(k: &LS, body: &LS) -> i64 {
     if std::env::var("LUCK_CACHE").unwrap_or_default() != "1" { return 0; }
     let _ = std::fs::create_dir_all("lucky");
     let path = format!("lucky/hull_v1_{}.lasm", fnv_hex_str(&k.text));
     if std::fs::write(&path, &body.text).is_ok() { 1 } else { 0 }
 }
-fn lex_next_typed(sv: &Sd, start: usize) -> (usize, String, i128) {
+#[inline(always)]
+fn lex_next_typed(sv: &Sd, start: usize) -> (usize, String, i64) {
     let n = sv.clen();
     let mut i = start.min(n);
     loop {
@@ -1356,15 +1483,17 @@ fn lex_next_typed(sv: &Sd, start: usize) -> (usize, String, i128) {
     };
     (i + 1, c1, kd)
 }
-fn l_next_token(s: &LS, start: i128) -> (i128, LS, i128) {
+#[inline(always)]
+fn l_next_token(s: &LS, start: i64) -> (i64, LS, i64) {
     let (n, t, k) = lex_next_typed(s, start as usize);
-    (n as i128, ls_of(t), k)
+    (n as i64, ls_of(t), k)
 }
-fn l_tokenize_all(s: &LS) -> (Rc<Vec<LS>>, Rc<Vec<i128>>, Rc<Vec<i128>>) {
+#[inline(always)]
+fn l_tokenize_all(s: &LS) -> (Rc<Vec<LS>>, Rc<Vec<i64>>, Rc<Vec<i64>>) {
     let n = s.clen();
     let mut toks: Vec<LS> = Vec::new();
-    let mut kinds: Vec<i128> = Vec::new();
-    let mut ends: Vec<i128> = Vec::new();
+    let mut kinds: Vec<i64> = Vec::new();
+    let mut ends: Vec<i64> = Vec::new();
     let mut stack: Vec<usize> = Vec::new();
     let mut i = 0usize;
     while i < n {
@@ -1374,7 +1503,7 @@ fn l_tokenize_all(s: &LS) -> (Rc<Vec<LS>>, Rc<Vec<i128>>, Rc<Vec<i128>>) {
         if !tok.is_empty() {
             let idx = toks.len();
             if tok == "{" { stack.push(idx); }
-            else if tok == "}" { if let Some(o) = stack.pop() { ends[o] = idx as i128; } }
+            else if tok == "}" { if let Some(o) = stack.pop() { ends[o] = idx as i64; } }
             ends.push(-1);
             toks.push(ls_of(tok));
             kinds.push(kd);
@@ -1382,15 +1511,17 @@ fn l_tokenize_all(s: &LS) -> (Rc<Vec<LS>>, Rc<Vec<i128>>, Rc<Vec<i128>>) {
     }
     (Rc::new(toks), Rc::new(kinds), Rc::new(ends))
 }
-fn l_brace_pairs(toks: &Rc<Vec<LS>>) -> Rc<Vec<i128>> {
-    let mut ends: Vec<i128> = vec![-1; toks.len()];
+#[inline(always)]
+fn l_brace_pairs(toks: &Rc<Vec<LS>>) -> Rc<Vec<i64>> {
+    let mut ends: Vec<i64> = vec![-1; toks.len()];
     let mut stack: Vec<usize> = Vec::new();
     for (i, t) in toks.iter().enumerate() {
         if t.text == "{" { stack.push(i); }
-        else if t.text == "}" { if let Some(o) = stack.pop() { ends[o] = i as i128; } }
+        else if t.text == "}" { if let Some(o) = stack.pop() { ends[o] = i as i64; } }
     }
     Rc::new(ends)
 }
+#[inline(always)]
 fn fn_key_for_typed(toks: &[LS], start: usize, end: usize, sig: &str) -> String {
     let mut buf = String::new();
     buf.push_str(sig);
@@ -1400,9 +1531,11 @@ fn fn_key_for_typed(toks: &[LS], start: usize, end: usize, sig: &str) -> String 
     for idx in s0..e { buf.push_str(&toks[idx].text); buf.push('\u{1e}'); }
     format!("fnv1:{}", fnv_hex_str(&buf))
 }
-fn l_fn_span_key(toks: &Rc<Vec<LS>>, start: i128, end: i128, extra: &LS) -> LS {
+#[inline(always)]
+fn l_fn_span_key(toks: &Rc<Vec<LS>>, start: i64, end: i64, extra: &LS) -> LS {
     l_str_of(&fn_key_for_typed(toks, start as usize, end as usize, &extra.text))
 }
+#[inline(always)]
 fn l_cache_get_many(keys: &Rc<Vec<LS>>) -> Rc<Vec<LS>> {
     let enabled = std::env::var("LUCK_CACHE").unwrap_or_default() == "1";
     Rc::new(keys.iter().map(|k| {
@@ -1412,7 +1545,8 @@ fn l_cache_get_many(keys: &Rc<Vec<LS>>) -> Rc<Vec<LS>> {
         }
     }).collect())
 }
-fn l_fn_cache_blocks(toks: &Rc<Vec<LS>>, names: &Rc<Vec<LS>>, params: &Rc<Vec<Rc<Vec<LS>>>>, starts: &Rc<Vec<i128>>, ends: &Rc<Vec<i128>>) -> Rc<Vec<LS>> {
+#[inline(always)]
+fn l_fn_cache_blocks(toks: &Rc<Vec<LS>>, names: &Rc<Vec<LS>>, params: &Rc<Vec<Rc<Vec<LS>>>>, starts: &Rc<Vec<i64>>, ends: &Rc<Vec<i64>>) -> Rc<Vec<LS>> {
     let n = names.len();
     let enabled = std::env::var("LUCK_CACHE").unwrap_or_default() == "1";
     let mut out = Vec::with_capacity(n);
@@ -1429,7 +1563,8 @@ fn l_fn_cache_blocks(toks: &Rc<Vec<LS>>, names: &Rc<Vec<LS>>, params: &Rc<Vec<Rc
     }
     Rc::new(out)
 }
-fn l_fn_cache_save(toks: &Rc<Vec<LS>>, name: &LS, params: &Rc<Vec<LS>>, start: i128, end: i128, block: &LS) -> i128 {
+#[inline(always)]
+fn l_fn_cache_save(toks: &Rc<Vec<LS>>, name: &LS, params: &Rc<Vec<LS>>, start: i64, end: i64, block: &LS) -> i64 {
     if std::env::var("LUCK_CACHE").unwrap_or_default() != "1" { return 0; }
     let mut sig = String::from("FUNC ");
     sig.push_str(&name.text);
