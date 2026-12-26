@@ -371,7 +371,7 @@ impl Gen {
                     }
                     "len" | "append" | "str" | "slice" | "index_of" | "ord" | "chr"
                     | "scan_span" | "scan_until" | "env" | "read_file" | "write_file"
-                    | "file_exists" | "to_string" | "char_class" | "char_class_at" | "next_token" | "brace_pairs" => {
+                    | "file_exists" | "to_string" | "char_class" | "char_class_at" | "next_token" | "brace_pairs" | "join_str" | "in_list" => {
                         Ok(format!("bi_{}({})", name, parts.join(", ")))
                     }
                     other => Err(format!("native backend: builtin {other:?} unsupported at line {l}")),
@@ -1124,6 +1124,37 @@ fn bi_next_token(sv: V, start: V) -> V {
         _ => 23,
     };
     V::arr(vec![V::I((i + 1) as i128), V::s(c1), V::I(kd)])
+}
+
+fn bi_in_list(arr: V, needle: V) -> V {
+    let items = match &arr {
+        V::A(a) => a.clone(),
+        other => panic!("in_list requires an array, got {}", type_of(other)),
+    };
+    let found = items.iter().any(|v| eq_v(v, &needle));
+    V::I(if found { 1 } else { 0 })
+}
+
+fn bi_join_str(items: V, sep: V) -> V {
+    let arr = match &items {
+        V::A(a) => a.clone(),
+        other => panic!("join_str requires an array, got {}", type_of(other)),
+    };
+    let sep = match &sep {
+        V::S(t) => t.text.clone(),
+        other => panic!("join_str separator must be a string, got {}", type_of(other)),
+    };
+    let mut out = String::new();
+    for (i, v) in arr.iter().enumerate() {
+        if i > 0 {
+            out.push_str(&sep);
+        }
+        match v {
+            V::S(t) => out.push_str(&t.text),
+            other => panic!("join_str expects string elements, got {}", type_of(other)),
+        }
+    }
+    V::s(out)
 }
 
 fn bi_brace_pairs(toks: V) -> V {

@@ -758,6 +758,58 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
             let j = scan_run(&text, start, &stops, false);
             Ok(Value::Number(Fraction::from_i128(j as i128)))
         }
+        "in_list" => {
+            expect_args(&args, 2, name)?;
+            let items = match &args[0] {
+                Value::Array(a) => a.clone(),
+                other => {
+                    return Err(format!(
+                        "in_list requires an array as first argument, got {}",
+                        other.type_name()
+                    ))
+                }
+            };
+            let needle = &args[1];
+            let found = items.iter().any(|v| v == needle);
+            Ok(Value::Number(Fraction::from_i128(if found { 1 } else { 0 })))
+        }
+        "join_str" => {
+            expect_args(&args, 2, name)?;
+            let items = match &args[0] {
+                Value::Array(a) => a.clone(),
+                other => {
+                    return Err(format!(
+                        "join_str requires an array, got {}",
+                        other.type_name()
+                    ))
+                }
+            };
+            let sep = match &args[1] {
+                Value::String(t) => t.as_str().to_string(),
+                other => {
+                    return Err(format!(
+                        "join_str separator must be a string, got {}",
+                        other.type_name()
+                    ))
+                }
+            };
+            let mut out = String::new();
+            for (i, v) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(&sep);
+                }
+                match v {
+                    Value::String(t) => out.push_str(t.as_str()),
+                    other => {
+                        return Err(format!(
+                            "join_str expects string elements, got {} at index {i}",
+                            other.type_name()
+                        ))
+                    }
+                }
+            }
+            Ok(Value::string(out))
+        }
         "brace_pairs" => {
             expect_args(&args, 1, name)?;
             let toks = match &args[0] {

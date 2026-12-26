@@ -38,14 +38,6 @@ let FN_BODY_START = []
 let FN_BODY_END = []
 
 # ── 小工具 ──────────────────────────────────────────────────────────────────
-fn in_list(arr, x) {
-  # 下沉到原生 index_of（避免 VM 循环扫描）
-  if index_of(arr, x) >= 0 {
-    return 1
-  }
-  return 0
-}
-
 fn has_tok() {
   if POS < len(TOKS) {
     return 1
@@ -121,11 +113,6 @@ fn tokenize(s) {
   return toks
 }
 
-# ── 发射器 ──────────────────────────────────────────────────────────────────
-fn emit(line) {
-  set OUTLINES = append(OUTLINES, line)
-}
-
 # ── 行文本工具与指令融合（holographic 局部视野融合的轻量实现）────────────
 fn is_local(name) {
   if IN_FN == 0 {
@@ -140,14 +127,7 @@ fn is_local(name) {
 # 尝试把简单比较（ident CMP num/ident/str，或 ident CMP len(ident)）直接发射成融合指令。
 # 成功返回 1（并推进 POS），否则返回 0 由通用 gen_expr 处理。
 fn join_lines(lines) {
-  let out = ""
-  let i = 0
-  let n = len(lines)
-  while i < n {
-    set out = out + lines[i] + "\n"
-    set i = i + 1
-  }
-  return out
+  return join_str(lines, "\n")
 }
 
 fn new_label(prefix) {
@@ -157,17 +137,17 @@ fn new_label(prefix) {
 
 fn load_var(name) {
   if in_list(LOCALS, name) == 1 {
-    let _c1 = emit("LOAD_LOCAL " + name)
+    set OUTLINES = append(OUTLINES, "LOAD_LOCAL " + name)
   } else {
-    let _c2 = emit("LOAD_GLOBAL " + name)
+    set OUTLINES = append(OUTLINES, "LOAD_GLOBAL " + name)
   }
 }
 
 fn store_var(name) {
   if in_list(LOCALS, name) == 1 {
-    let _c3 = emit("STORE_LOCAL " + name)
+    set OUTLINES = append(OUTLINES, "STORE_LOCAL " + name)
   } else {
-    let _c4 = emit("STORE_GLOBAL " + name)
+    set OUTLINES = append(OUTLINES, "STORE_GLOBAL " + name)
   }
 }
 
@@ -183,7 +163,7 @@ fn gen_array_literal() {
     }
   }
   let _c6 = expect("]")
-  let _c7 = emit("MAKE_ARRAY " + str(count))
+  set OUTLINES = append(OUTLINES, "MAKE_ARRAY " + str(count))
 }
 
 fn gen_primary() {
@@ -191,11 +171,11 @@ fn gen_primary() {
   let kd = KINDS[POS]
   if kd == 1 {
     set POS = POS + 1
-    let _c14 = emit("PUSH " + t)
+    set OUTLINES = append(OUTLINES, "PUSH " + t)
   }
   else if kd == 2 {
     set POS = POS + 1
-    let _c13 = emit("PUSH_STRING " + t)
+    set OUTLINES = append(OUTLINES, "PUSH_STRING " + t)
   }
   else {
     let special = 0
@@ -208,7 +188,7 @@ fn gen_primary() {
     else if kd == 10 {
       set POS = POS + 1
       let _c10 = gen_postfix()
-      let _c11 = emit("NEG")
+      set OUTLINES = append(OUTLINES, "NEG")
       set special = 1
     }
     else if kd == 16 {
@@ -234,7 +214,7 @@ fn gen_primary() {
           set iop = "INDEX_GL"
         }
         set POS = POS + 3
-        let _ixf = emit(iop + " " + t + " " + ix)
+        set OUTLINES = append(OUTLINES, iop + " " + t + " " + ix)
       }
       else if nkd == 14 {
         set POS = POS + 1
@@ -248,9 +228,9 @@ fn gen_primary() {
         }
         let _c16 = expect(")")
         if in_list(FUNCS, t) == 1 {
-          let _c17 = emit("CALL " + t + " " + str(argc))
+          set OUTLINES = append(OUTLINES, "CALL " + t + " " + str(argc))
         } else {
-          let _c18 = emit("BUILTIN " + t + " " + str(argc))
+          set OUTLINES = append(OUTLINES, "BUILTIN " + t + " " + str(argc))
         }
       } else {
         let _c19 = load_var(t)
@@ -265,7 +245,7 @@ fn gen_postfix() {
     set POS = POS + 1
     let _c21 = gen_expr(1)
     let _c22 = expect("]")
-    let _c23 = emit("INDEX_GET")
+    set OUTLINES = append(OUTLINES, "INDEX_GET")
   }
 }
 
@@ -282,7 +262,7 @@ fn gen_expr(minp) {
       if pr >= minp and pr > 0 {
         set POS = POS + 1
         let _c25 = gen_expr(pr + 1)
-        let _c26 = emit(OPK[kd])
+        set OUTLINES = append(OUTLINES, OPK[kd])
       }
       else {
         set more = 0
@@ -299,7 +279,7 @@ fn gen_cmp() {
     if kd >= 3 and kd <= 8 {
       set POS = POS + 1
       let _c28 = gen_expr(1)
-      let _c29 = emit(OPK[kd])
+      set OUTLINES = append(OUTLINES, OPK[kd])
     }
   }
 }
@@ -308,7 +288,7 @@ fn gen_not() {
   if POS < len(TOKS) and TOKS[POS] == "not" {
     set POS = POS + 1
     let _c30 = gen_not()
-    let _c31 = emit("NOT")
+    set OUTLINES = append(OUTLINES, "NOT")
   } else {
     let _c32 = gen_cmp()
   }
@@ -320,12 +300,12 @@ fn gen_and() {
     set POS = POS + 1
     let zero_l = new_label("andz")
     let end_l = new_label("andend")
-    let _c34 = emit("JZ " + zero_l)
+    set OUTLINES = append(OUTLINES, "JZ " + zero_l)
     let _c35 = gen_not()
-    let _c36 = emit("JMP " + end_l)
-    let _c37 = emit("LABEL " + zero_l)
-    let _c38 = emit("PUSH 0")
-    let _c39 = emit("LABEL " + end_l)
+    set OUTLINES = append(OUTLINES, "JMP " + end_l)
+    set OUTLINES = append(OUTLINES, "LABEL " + zero_l)
+    set OUTLINES = append(OUTLINES, "PUSH 0")
+    set OUTLINES = append(OUTLINES, "LABEL " + end_l)
   }
 }
 
@@ -335,17 +315,13 @@ fn gen_or() {
     set POS = POS + 1
     let one_l = new_label("orz")
     let end_l = new_label("orend")
-    let _c41 = emit("JNZ " + one_l)
+    set OUTLINES = append(OUTLINES, "JNZ " + one_l)
     let _c42 = gen_and()
-    let _c43 = emit("JMP " + end_l)
-    let _c44 = emit("LABEL " + one_l)
-    let _c45 = emit("PUSH 1")
-    let _c46 = emit("LABEL " + end_l)
+    set OUTLINES = append(OUTLINES, "JMP " + end_l)
+    set OUTLINES = append(OUTLINES, "LABEL " + one_l)
+    set OUTLINES = append(OUTLINES, "PUSH 1")
+    set OUTLINES = append(OUTLINES, "LABEL " + end_l)
   }
-}
-
-fn gen_bool() {
-  let _c47 = gen_or()
 }
 
 # ── 语句 ────────────────────────────────────────────────────────────────────
@@ -357,10 +333,6 @@ fn gen_block() {
 }
 
 # ── 分支式条件代码生成（and/or 短路成跳转链，不物化 1/0）──────────────────
-fn gen_cond_false(target) {
-  let _g = cf_or(target)
-}
-
 fn has_top_or() {
   let k = POS
   let go = 1
@@ -413,8 +385,8 @@ fn cf_or(false_t) {
       set POS = POS + 1
       let _b = cf_chain(end_l)
     }
-    let _j = emit("JMP " + false_t)
-    let _l = emit("LABEL " + end_l)
+    set OUTLINES = append(OUTLINES, "JMP " + false_t)
+    set OUTLINES = append(OUTLINES, "LABEL " + end_l)
   }
 }
 
@@ -425,8 +397,8 @@ fn cf_chain(true_l) {
     set POS = POS + 1
     let _b = cf_not(skip)
   }
-  let _j = emit("JMP " + true_l)
-  let _l = emit("LABEL " + skip)
+  set OUTLINES = append(OUTLINES, "JMP " + true_l)
+  set OUTLINES = append(OUTLINES, "LABEL " + skip)
 }
 
 fn cf_not(false_t) {
@@ -466,7 +438,7 @@ fn try_fused_cmp_jump(target, jt) {
       if jt == 1 {
         set fl0 = "JT"
       }
-      let _gl = emit("GLOBAL_LEN_CMP_" + fl0 + "_" + suf + " " + lhs + " " + TOKS[p0 + 4] + " " + target)
+      set OUTLINES = append(OUTLINES, "GLOBAL_LEN_CMP_" + fl0 + "_" + suf + " " + lhs + " " + TOKS[p0 + 4] + " " + target)
       set POS = p0 + 6
       return 1
     }
@@ -477,24 +449,24 @@ fn try_fused_cmp_jump(target, jt) {
     set fl = "JT"
   }
   if p0 + 5 < len(TOKS) and TOKS[p0 + 2] == "len" and TOKS[p0 + 3] == "(" and TOKS[p0 + 5] == ")" and KINDS[p0 + 4] == 0 and is_local(TOKS[p0 + 4]) == 1 {
-    let _jl = emit("LOCAL_LEN_CMP_" + fl + "_" + suf + " " + lhs + " " + TOKS[p0 + 4] + " " + target)
+    set OUTLINES = append(OUTLINES, "LOCAL_LEN_CMP_" + fl + "_" + suf + " " + lhs + " " + TOKS[p0 + 4] + " " + target)
     set POS = p0 + 6
     return 1
   }
   let rhs = TOKS[p0 + 2]
   let kd2 = KINDS[p0 + 2]
   if kd2 == 1 {
-    let _j1 = emit("LOCAL_" + fl + "_" + suf + " " + lhs + " " + rhs + " " + target)
+    set OUTLINES = append(OUTLINES, "LOCAL_" + fl + "_" + suf + " " + lhs + " " + rhs + " " + target)
     set POS = p0 + 3
     return 1
   }
   if kd2 == 0 and is_local(rhs) == 1 {
-    let _j2 = emit("LOCAL_CMP_" + fl + "_" + suf + " " + lhs + " " + rhs + " " + target)
+    set OUTLINES = append(OUTLINES, "LOCAL_CMP_" + fl + "_" + suf + " " + lhs + " " + rhs + " " + target)
     set POS = p0 + 3
     return 1
   }
   if kd2 == 2 and kd1 == 3 {
-    let _j3 = emit("LOCAL_EQ_STR_" + fl + " " + lhs + " " + rhs + " " + target)
+    set OUTLINES = append(OUTLINES, "LOCAL_EQ_STR_" + fl + " " + lhs + " " + rhs + " " + target)
     set POS = p0 + 3
     return 1
   }
@@ -510,10 +482,10 @@ fn cf_atom(false_t) {
       if kd >= 3 and kd <= 8 {
         set POS = POS + 1
         let _e2 = gen_expr(1)
-        let _o = emit(OPK[kd])
+        set OUTLINES = append(OUTLINES, OPK[kd])
       }
     }
-    let _j = emit("JZ " + false_t)
+    set OUTLINES = append(OUTLINES, "JZ " + false_t)
   }
 }
 
@@ -526,10 +498,10 @@ fn ct_atom(true_t) {
       if kd >= 3 and kd <= 8 {
         set POS = POS + 1
         let _e2 = gen_expr(1)
-        let _o = emit(OPK[kd])
+        set OUTLINES = append(OUTLINES, OPK[kd])
       }
     }
-    let _j = emit("JNZ " + true_t)
+    set OUTLINES = append(OUTLINES, "JNZ " + true_t)
   }
 }
 
@@ -537,23 +509,23 @@ fn gen_if() {
   set POS = POS + 1
   let else_l = new_label("else")
   let end_l = new_label("endif")
-  let _cf = gen_cond_false(else_l)
+  let _cf = cf_or(else_l)
   let _c52 = expect("{")
   let _c53 = gen_block()
   if POS < len(TOKS) and TOKS[POS] == "else" {
     set POS = POS + 1
-    let _c54 = emit("JMP " + end_l)
-    let _c55 = emit("LABEL " + else_l)
+    set OUTLINES = append(OUTLINES, "JMP " + end_l)
+    set OUTLINES = append(OUTLINES, "LABEL " + else_l)
     if POS < len(TOKS) and TOKS[POS] == "if" {
       let _c56 = gen_if()
     } else {
       let _c57 = expect("{")
       let _c58 = gen_block()
     }
-    let _c59 = emit("LABEL " + end_l)
+    set OUTLINES = append(OUTLINES, "LABEL " + end_l)
   } else {
-    let _c60 = emit("LABEL " + else_l)
-    let _c61 = emit("LABEL " + end_l)
+    set OUTLINES = append(OUTLINES, "LABEL " + else_l)
+    set OUTLINES = append(OUTLINES, "LABEL " + end_l)
   }
 }
 
@@ -561,16 +533,16 @@ fn gen_while() {
   set POS = POS + 1
   let start_l = new_label("while")
   let end_l = new_label("endwhile")
-  let _c62 = emit("LABEL " + start_l)
-  let _cf = gen_cond_false(end_l)
+  set OUTLINES = append(OUTLINES, "LABEL " + start_l)
+  let _cf = cf_or(end_l)
   let _c65 = expect("{")
   set LOOP_BR = append(LOOP_BR, end_l)
   set LOOP_CO = append(LOOP_CO, start_l)
   let _c66 = gen_block()
   set LOOP_BR = slice(LOOP_BR, 0, len(LOOP_BR) - 1)
   set LOOP_CO = slice(LOOP_CO, 0, len(LOOP_CO) - 1)
-  let _c67 = emit("JMP " + start_l)
-  let _c68 = emit("LABEL " + end_l)
+  set OUTLINES = append(OUTLINES, "JMP " + start_l)
+  set OUTLINES = append(OUTLINES, "LABEL " + end_l)
 }
 
 fn skip_fn() {
@@ -614,9 +586,9 @@ fn gen_stmt() {
       let _e = gen_expr(1)
       let _cl = expect(")")
       if IN_FN == 1 and in_list(LOCALS, name) == 1 {
-        let _ap = emit("APPEND_LOCAL " + name)
+        set OUTLINES = append(OUTLINES, "APPEND_LOCAL " + name)
       } else {
-        let _ap2 = emit("APPEND_GLOBAL " + name)
+        set OUTLINES = append(OUTLINES, "APPEND_GLOBAL " + name)
       }
       set did = 1
     }
@@ -625,17 +597,17 @@ fn gen_stmt() {
       set POS = POS + 2
       let _t = gen_expr(2)
       if is_local(name) == 1 {
-        let _a1 = emit("ADD_LOCAL " + name)
+        set OUTLINES = append(OUTLINES, "ADD_LOCAL " + name)
       } else {
-        let _a2 = emit("ADD_GLOBAL " + name)
+        set OUTLINES = append(OUTLINES, "ADD_GLOBAL " + name)
       }
       while POS < len(TOKS) and TOKS[POS] == "+" {
         set POS = POS + 1
         let _t2 = gen_expr(2)
         if is_local(name) == 1 {
-          let _a3 = emit("ADD_LOCAL " + name)
+          set OUTLINES = append(OUTLINES, "ADD_LOCAL " + name)
         } else {
-          let _a4 = emit("ADD_GLOBAL " + name)
+          set OUTLINES = append(OUTLINES, "ADD_GLOBAL " + name)
         }
       }
       set did = 1
@@ -644,20 +616,20 @@ fn gen_stmt() {
       # x = x - t：求值后取负再就地累加
       set POS = POS + 2
       let _dt = gen_expr(2)
-      let _ng = emit("NEG")
+      set OUTLINES = append(OUTLINES, "NEG")
       if is_local(name) == 1 {
-        let _d1 = emit("ADD_LOCAL " + name)
+        set OUTLINES = append(OUTLINES, "ADD_LOCAL " + name)
       } else {
-        let _d2 = emit("ADD_GLOBAL " + name)
+        set OUTLINES = append(OUTLINES, "ADD_GLOBAL " + name)
       }
       while POS < len(TOKS) and TOKS[POS] == "-" {
         set POS = POS + 1
         let _dt2 = gen_expr(2)
-        let _ng2 = emit("NEG")
+        set OUTLINES = append(OUTLINES, "NEG")
         if is_local(name) == 1 {
-          let _d3 = emit("ADD_LOCAL " + name)
+          set OUTLINES = append(OUTLINES, "ADD_LOCAL " + name)
         } else {
-          let _d4 = emit("ADD_GLOBAL " + name)
+          set OUTLINES = append(OUTLINES, "ADD_GLOBAL " + name)
         }
       }
       set did = 1
@@ -671,17 +643,17 @@ fn gen_stmt() {
     set POS = POS + 1
     let from = POS
     let _c71 = gen_expr(1)
-    let _c72 = emit("PRINT_NAMED \"" + q_escape(join_tokens(from, POS)) + "\"")
+    set OUTLINES = append(OUTLINES, "PRINT_NAMED \"" + q_escape(join_tokens(from, POS)) + "\"")
   }
   else if st == "assert" {
     set POS = POS + 1
-    let _c73 = gen_bool()
-    let _c74 = emit("ASSERT_TRUE")
+    let _c73 = gen_or()
+    set OUTLINES = append(OUTLINES, "ASSERT_TRUE")
   }
   else if st == "return" {
     set POS = POS + 1
     let _c75 = gen_expr(1)
-    let _c76 = emit("RET")
+    set OUTLINES = append(OUTLINES, "RET")
   }
   else if st == "if" {
     let _c77 = gen_if()
@@ -691,11 +663,11 @@ fn gen_stmt() {
   }
   else if st == "break" {
     set POS = POS + 1
-    let _br = emit("JMP " + LOOP_BR[len(LOOP_BR) - 1])
+    set OUTLINES = append(OUTLINES, "JMP " + LOOP_BR[len(LOOP_BR) - 1])
   }
   else if st == "continue" {
     set POS = POS + 1
-    let _co = emit("JMP " + LOOP_CO[len(LOOP_CO) - 1])
+    set OUTLINES = append(OUTLINES, "JMP " + LOOP_CO[len(LOOP_CO) - 1])
   }
   else if st == "fn" {
     let _c79 = skip_fn()
@@ -805,8 +777,8 @@ fn gen_functions() {
       set sig = sig + " " + params[ip]
       set ip = ip + 1
     }
-    let _c86 = emit(sig)
-    let _c87 = emit("LABEL fn_" + name)
+    set OUTLINES = append(OUTLINES, sig)
+    set OUTLINES = append(OUTLINES, "LABEL fn_" + name)
     set POS = start + 1
     while POS < end {
       let before = POS
@@ -815,8 +787,8 @@ fn gen_functions() {
         set POS = POS + 1
       }
     }
-    let _c89 = emit("PUSH 0")
-    let _c90 = emit("RET")
+    set OUTLINES = append(OUTLINES, "PUSH 0")
+    set OUTLINES = append(OUTLINES, "RET")
     set IN_FN = 0
     set LOCALS = []
     set k = k + 1
@@ -841,7 +813,7 @@ fn compile(src) {
   set LOCALS = []
   let _c91 = pre_scan()
   let _c92 = gen_program()
-  let _c93 = emit("HALT")
+  set OUTLINES = append(OUTLINES, "HALT")
   let _c94 = gen_functions()
   return join_lines(OUTLINES)
 }

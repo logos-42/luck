@@ -696,7 +696,7 @@ pub fn builtin_arity(name: &str) -> Option<usize> {
         | "tensor_norm" | "char_poly" | "cayley_hamilton_residual" | "eigen_sym"
         | "mass_spectrum" | "kinetic_energy" => Some(1),
         "min" | "max" | "pow" | "pass3" | "capacity" | "min_depth" | "gordon_tt"
-        | "write_file" | "char_class_at" | "next_token"
+        | "write_file" | "char_class_at" | "next_token" | "join_str" | "in_list"
         | "atan2" | "complex" | "polar" | "gamma" | "rapidity" | "gordon_tx"
         | "gordon_det" | "norm2"
         | "section" | "phase_combine" | "get" | "has_field" | "append" | "concat"
