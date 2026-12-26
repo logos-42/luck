@@ -371,7 +371,7 @@ impl Gen {
                     }
                     "len" | "append" | "str" | "slice" | "index_of" | "ord" | "chr"
                     | "scan_span" | "scan_until" | "env" | "read_file" | "write_file"
-                    | "file_exists" | "to_string" | "char_class" | "char_class_at" | "next_token" | "brace_pairs" | "join_str" | "in_list" | "tokenize_all" | "hash_str" | "cache_get" | "cache_put" | "split_str" | "fn_span_key" | "cache_get_many" | "fn_cache_blocks" | "fn_cache_save" | "parallel_available" => {
+                    | "file_exists" | "to_string" | "char_class" | "char_class_at" | "next_token" | "brace_pairs" | "join_str" | "in_list" | "tokenize_all" | "hash_str" | "cache_get" | "cache_put" | "split_str" | "fn_span_key" | "cache_get_many" | "fn_cache_blocks" | "fn_cache_save" | "parallel_available" | "token_key_scan" => {
                         Ok(format!("bi_{}({})", name, parts.join(", ")))
                     }
                     other => Err(format!("native backend: builtin {other:?} unsupported at line {l}")),
@@ -1406,8 +1406,8 @@ fn bi_cache_get_many(keys: V) -> V {
         }
         match k {
             V::S(t) => {
-                let path = format!("lucky/hull_v1_{}.lasm", fnv_hex_str(&t.text));
-                out.push(V::s(std::fs::read_to_string(&path).unwrap_or_default()));
+                let path = format!("lucky/hull_v2_{}.lasm", fnv_hex_str(&t.text));
+                out.push(V::s(cache_read_r(&path)));
             }
             _ => out.push(V::s_raw("")),
         }
@@ -1460,8 +1460,8 @@ fn bi_fn_cache_blocks(toks: V, names: V, params: V, starts: V, ends: V) -> V {
         let st = match starts_a.get(i) { Some(V::I(x)) => *x as usize, Some(V::Big(x)) => **x as usize, _ => 0 };
         let en = match ends_a.get(i) { Some(V::I(x)) => *x as usize, Some(V::Big(x)) => **x as usize, _ => 0 };
         let key = fn_key_for_native(&toks_a, st, en, &sig);
-        let path = format!("lucky/hull_v1_{}.lasm", fnv_hex_str(&key));
-        out.push(V::s(std::fs::read_to_string(&path).unwrap_or_default()));
+        let path = format!("lucky/hull_v2_{}.lasm", fnv_hex_str(&key));
+        out.push(V::s(cache_read_r(&path)));
     }
     V::arr(out)
 }
@@ -1486,8 +1486,8 @@ fn bi_fn_cache_save(toks: V, name: V, params: V, start: V, end: V, block: V) -> 
     }
     let key = fn_key_for_native(&toks_a, st, en, &sig);
     let _ = std::fs::create_dir_all("lucky");
-    let path = format!("lucky/hull_v1_{}.lasm", fnv_hex_str(&key));
-    let ok = std::fs::write(&path, block_s).is_ok();
+    let path = format!("lucky/hull_v2_{}.lasm", fnv_hex_str(&key));
+    let ok = cache_write_r(&path, block_s);
     V::I(if ok { 1 } else { 0 })
 }
 
@@ -1505,6 +1505,33 @@ fn fnv_hex_str(text: &str) -> String {
     format!("{h:016x}{h2:016x}")
 }
 
+
+fn cache_pack_r(body: &str) -> String {
+    format!(";LUCK2 {} {}\n{}", body.len(), fnv_hex_str(body), body)
+}
+fn cache_unpack_r(raw: &str) -> String {
+    let rest = match raw.strip_prefix(";LUCK2 ") { Some(r) => r, None => return String::new() };
+    let nl = match rest.find('\n') { Some(i) => i, None => return String::new() };
+    let hdr = &rest[..nl];
+    let body = &rest[nl + 1..];
+    let mut it = hdr.split_whitespace();
+    let len: usize = match it.next().and_then(|x| x.parse().ok()) { Some(v) => v, None => return String::new() };
+    let hash = match it.next() { Some(h) => h, None => return String::new() };
+    if body.len() != len || fnv_hex_str(body) != hash { return String::new(); }
+    body.to_string()
+}
+fn cache_write_r(path: &str, body: &str) -> bool {
+    let _ = std::fs::create_dir_all("lucky");
+    let packed = cache_pack_r(body);
+    let tmp = format!("{path}.tmp.{}", std::process::id());
+    if std::fs::write(&tmp, &packed).is_err() { let _ = std::fs::remove_file(&tmp); return false; }
+    if std::fs::rename(&tmp, path).is_err() { let _ = std::fs::remove_file(&tmp); return false; }
+    true
+}
+fn cache_read_r(path: &str) -> String {
+    std::fs::read_to_string(path).map(|r| cache_unpack_r(&r)).unwrap_or_default()
+}
+fn bi_token_key_scan(_sv: V) -> V { V::s_raw("") }
 fn bi_cache_get(sv: V) -> V {
     let text = match &sv {
         V::S(s) => s.text.clone(),
@@ -1513,8 +1540,8 @@ fn bi_cache_get(sv: V) -> V {
     if std::env::var("LUCK_CACHE").unwrap_or_default() != "1" {
         return V::s_raw("");
     }
-    let path = format!("lucky/hull_v1_{}.lasm", fnv_hex_str(&text));
-    V::s(std::fs::read_to_string(&path).unwrap_or_default())
+    let path = format!("lucky/hull_v2_{}.lasm", fnv_hex_str(&text));
+    V::s(cache_read_r(&path))
 }
 
 fn bi_cache_put(sv: V, body: V) -> V {
@@ -1530,8 +1557,8 @@ fn bi_cache_put(sv: V, body: V) -> V {
         return V::I(0);
     }
     let _ = std::fs::create_dir_all("lucky");
-    let path = format!("lucky/hull_v1_{}.lasm", fnv_hex_str(&text));
-    let ok = std::fs::write(&path, body_text).is_ok();
+    let path = format!("lucky/hull_v2_{}.lasm", fnv_hex_str(&text));
+    let ok = cache_write_r(&path, &body_text);
     vi(if ok { 1 } else { 0 })
 }
 

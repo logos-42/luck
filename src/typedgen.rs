@@ -1494,6 +1494,32 @@ fn fnv_hex_str(text: &str) -> String {
     format!("{h:016x}{h2:016x}")
 }
 #[inline(always)]
+fn cache_pack_s(body: &str) -> String {
+    format!(";LUCK2 {} {}\n{}", body.len(), fnv_hex_str(body), body)
+}
+fn cache_unpack_s(raw: &str) -> String {
+    let rest = match raw.strip_prefix(";LUCK2 ") { Some(r) => r, None => return String::new() };
+    let nl = match rest.find('\n') { Some(i) => i, None => return String::new() };
+    let hdr = &rest[..nl];
+    let body = &rest[nl + 1..];
+    let mut it = hdr.split_whitespace();
+    let len: usize = match it.next().and_then(|x| x.parse().ok()) { Some(v) => v, None => return String::new() };
+    let hash = match it.next() { Some(h) => h, None => return String::new() };
+    if body.len() != len || fnv_hex_str(body) != hash { return String::new(); }
+    body.to_string()
+}
+fn cache_write_atomic_s(path: &str, body: &str) -> bool {
+    let _ = std::fs::create_dir_all("lucky");
+    let packed = cache_pack_s(body);
+    let tmp = format!("{path}.tmp.{}", std::process::id());
+    if std::fs::write(&tmp, &packed).is_err() { let _ = std::fs::remove_file(&tmp); return false; }
+    if std::fs::rename(&tmp, path).is_err() { let _ = std::fs::remove_file(&tmp); return false; }
+    true
+}
+fn cache_read_valid_s(path: &str) -> String {
+    std::fs::read_to_string(path).map(|r| cache_unpack_s(&r)).unwrap_or_default()
+}
+#[inline(always)]
 fn l_hash_str(s: &LS) -> LS { l_str_of(&fnv_hex_str(&s.text)) }
 #[inline(always)]
 fn l_token_cache_key(toks: &Arc<Vec<LS>>, kinds: &Arc<Vec<i64>>) -> LS {
@@ -1509,15 +1535,15 @@ fn l_token_cache_key(toks: &Arc<Vec<LS>>, kinds: &Arc<Vec<i64>>) -> LS {
 #[inline(always)]
 fn l_cache_get(s: &LS) -> LS {
     if std::env::var("LUCK_CACHE").unwrap_or_default() != "1" { return ls_new(); }
-    let path = format!("lucky/hull_v1_{}.lasm", fnv_hex_str(&s.text));
-    l_str_of(&std::fs::read_to_string(&path).unwrap_or_default())
+    let path = format!("lucky/hull_v2_{}.lasm", fnv_hex_str(&s.text));
+    l_str_of(&cache_read_valid_s(&path))
 }
 #[inline(always)]
 fn l_cache_put(k: &LS, body: &LS) -> i64 {
     if std::env::var("LUCK_CACHE").unwrap_or_default() != "1" { return 0; }
     let _ = std::fs::create_dir_all("lucky");
-    let path = format!("lucky/hull_v1_{}.lasm", fnv_hex_str(&k.text));
-    if std::fs::write(&path, &body.text).is_ok() { 1 } else { 0 }
+    let path = format!("lucky/hull_v2_{}.lasm", fnv_hex_str(&k.text));
+    if cache_write_atomic_s(&path, &body.text) { 1 } else { 0 }
 }
 #[inline(always)]
 fn lex_next_typed(sv: &Sd, start: usize) -> (usize, String, i64) {
@@ -1695,17 +1721,25 @@ fn fn_key_for_typed(toks: &[LS], start: usize, end: usize, sig: &str) -> String 
     format!("fnv1:{}", fnv_hex_str(&buf))
 }
 #[inline(always)]
-fn tk_hash_tok(h: &mut u64, bytes: &[u8], kind: i64) {
-    for b in bytes { *h ^= *b as u64; *h = h.wrapping_mul(0x100000001b3); }
-    *h ^= 0x1f; *h = h.wrapping_mul(0x100000001b3);
-    for b in kind.to_string().as_bytes() { *h ^= *b as u64; *h = h.wrapping_mul(0x100000001b3); }
-    *h ^= 0x1e; *h = h.wrapping_mul(0x100000001b3);
+fn tk_upd(h: &mut u64, h2: &mut u64, bytes: &[u8]) {
+    for b in bytes {
+        *h ^= *b as u64; *h = h.wrapping_mul(0x100000001b3);
+        *h2 ^= (*b as u64).wrapping_add(0x9e); *h2 = h2.wrapping_mul(0x100000001b3);
+    }
+}
+#[inline(always)]
+fn tk_hash_tok(h: &mut u64, h2: &mut u64, bytes: &[u8], kind: i64) {
+    tk_upd(h, h2, bytes);
+    tk_upd(h, h2, &[0x1f]);
+    tk_upd(h, h2, kind.to_string().as_bytes());
+    tk_upd(h, h2, &[0x1e]);
 }
 fn l_token_key_scan(s: &LS) -> LS {
     if std::env::var("LUCK_CACHE").unwrap_or_default() != "1" { return ls_new(); }
     let b = s.text.as_bytes();
     let n = b.len();
     let mut h: u64 = 0xcbf29ce484222325;
+    let mut h2: u64 = 0x84222325cbf29ce4;
     let mut i = 0usize;
     let is_word = |c: u8| (c.is_ascii_alphanumeric() || c == b'_');
     while i < n {
@@ -1723,20 +1757,20 @@ fn l_token_key_scan(s: &LS) -> LS {
                 else { i += 1; }
             }
             if !closed { return ls_new(); }
-            tk_hash_tok(&mut h, &b[start..i], 2);
+            tk_hash_tok(&mut h, &mut h2, &b[start..i], 2);
             continue;
         }
         if c >= 0x80 { return ls_new(); }
         if c.is_ascii_alphabetic() || c == b'_' {
             let start = i;
             while i < n && is_word(b[i]) { i += 1; }
-            tk_hash_tok(&mut h, &b[start..i], 0);
+            tk_hash_tok(&mut h, &mut h2, &b[start..i], 0);
             continue;
         }
         if c.is_ascii_digit() {
             let start = i;
             while i < n && b[i].is_ascii_digit() { i += 1; }
-            tk_hash_tok(&mut h, &b[start..i], 1);
+            tk_hash_tok(&mut h, &mut h2, &b[start..i], 1);
             continue;
         }
         let two = if i + 1 < n { Some((c, b[i + 1])) } else { None };
@@ -1746,17 +1780,18 @@ fn l_token_key_scan(s: &LS) -> LS {
                 (b'<', b'=') => Some(6), (b'>', b'=') => Some(8),
                 _ => None,
             };
-            if let Some(k) = k2 { tk_hash_tok(&mut h, &b[i..i + 2], k); i += 2; continue; }
+            if let Some(k) = k2 { tk_hash_tok(&mut h, &mut h2, &b[i..i + 2], k); i += 2; continue; }
         }
         let k = match c {
             b'<' => 5, b'>' => 7, b'+' => 9, b'-' => 10, b'*' => 11, b'/' => 12, b'%' => 13,
             b'(' => 14, b')' => 15, b'[' => 16, b']' => 17, b'{' => 18, b'}' => 19,
             b',' => 20, b'.' => 21, b'=' => 22, _ => 23,
         };
-        tk_hash_tok(&mut h, &b[i..i + 1], k);
+        tk_hash_tok(&mut h, &mut h2, &b[i..i + 1], k);
         i += 1;
     }
-    l_str_of(&format!("tok|{h:016x}"))
+    tk_upd(&mut h, &mut h2, &(i as u64).to_le_bytes());
+    l_str_of(&format!("tok|{h:016x}{h2:016x}"))
 }
 #[inline(always)]
 fn l_fn_span_key(toks: &Arc<Vec<LS>>, start: i64, end: i64, extra: &LS) -> LS {
@@ -1767,8 +1802,8 @@ fn l_cache_get_many(keys: &Arc<Vec<LS>>) -> Arc<Vec<LS>> {
     let enabled = std::env::var("LUCK_CACHE").unwrap_or_default() == "1";
     Arc::new(keys.iter().map(|k| {
         if !enabled { ls_new() } else {
-            let path = format!("lucky/hull_v1_{}.lasm", fnv_hex_str(&k.text));
-            l_str_of(&std::fs::read_to_string(&path).unwrap_or_default())
+            let path = format!("lucky/hull_v2_{}.lasm", fnv_hex_str(&k.text));
+            l_str_of(&cache_read_valid_s(&path))
         }
     }).collect())
 }
@@ -1794,8 +1829,8 @@ fn l_fn_cache_blocks(toks: &Arc<Vec<LS>>, names: &Arc<Vec<LS>>, params: &Arc<Vec
         for (out_chunk, key_chunk) in out.chunks_mut(per).zip(keys.chunks(per)) {
             scope.spawn(move || {
                 for (o, k) in out_chunk.iter_mut().zip(key_chunk.iter()) {
-                    let path = format!("lucky/hull_v1_{}.lasm", fnv_hex_str(k));
-                    *o = l_str_of(&std::fs::read_to_string(&path).unwrap_or_default());
+                    let path = format!("lucky/hull_v2_{}.lasm", fnv_hex_str(k));
+                    *o = l_str_of(&cache_read_valid_s(&path));
                 }
             });
         }
@@ -1811,8 +1846,8 @@ fn l_fn_cache_save(toks: &Arc<Vec<LS>>, name: &LS, params: &Arc<Vec<LS>>, start:
     for p in params.iter() { sig.push(' '); sig.push_str(&p.text); }
     let key = fn_key_for_typed(toks, start as usize, end as usize, &sig);
     let _ = std::fs::create_dir_all("lucky");
-    let path = format!("lucky/hull_v1_{}.lasm", fnv_hex_str(&key));
-    if std::fs::write(&path, &block.text).is_ok() { 1 } else { 0 }
+    let path = format!("lucky/hull_v2_{}.lasm", fnv_hex_str(&key));
+    if cache_write_atomic_s(&path, &block.text) { 1 } else { 0 }
 }
 fn par_map_state<T, R, F>(base: &T, items: &[i64], f: F) -> Vec<R>
 where

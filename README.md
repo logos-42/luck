@@ -119,3 +119,9 @@ is the smaller level-0 bootstrap (embedded source string).
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+## Cache / serve hardening
+- Cache files use format `;LUCK2 <len> <fnv128hex>\n<body>` under `lucky/hull_v2_*.lasm`; reads validate header, byte length and hash and return empty on mismatch (corruption/tamper/truncation -> cache miss -> recompile).
+- Writes are atomic: `lucky/...tmp.<pid>` then rename; temp files removed on failure.
+- Cache key version v2 + token-stream key is dual 64-bit FNV (128-bit) with token count mixed; `token_key_scan` single-pass normalization for comments/whitespace.
+- `LUCK_SERVE=1` is local-only, single-threaded, trusted-input mode: it accepts `src<TAB>out` paths and Luck programs can use file/env builtins; do not expose to untrusted clients or run concurrently sharing env.
