@@ -676,6 +676,12 @@ pub fn builtin_arity(name: &str) -> Option<usize> {
     if let Some(n) = crate::hull::arity(name) {
         return Some(n);
     }
+    if name == "parallel_available" {
+        return Some(0);
+    }
+    if name == "parallel_call" {
+        return Some(2);
+    }
     match name {
         "abs" | "closure" | "threshold" | "spinor_sign" | "floor"
         | "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan"

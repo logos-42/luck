@@ -59,8 +59,11 @@ New builtin `parallel_call(fn_name, items) -> [results]` (same semantics in VM a
 
 - Done: function-boundary cache (fn_cache_blocks/fn_cache_save), label namespace +
   per-function LABELS reset, parallel prefetch reads, tokenize_all chunked threads.
-- Todo: runtime `parallel_call` primitive + extracting compile_fn_block from luckc
-  (gen_* currently read/write global POS/OUTLINES/LOOP_* implicitly; needs explicit
-  thread-local State or method rewrite first).
+- Done: typedgen runtime `parallel_call` via Arc/OnceLock (Sd/arrays Send+Sync), State
+  Clone per worker, `par_map_state` scoped threads; luckc `gen_one_fn(k)` task
+  function + parallel path (gated `LUCK_PARALLEL=1`); VM side keeps sequential
+  `parallel_available()=0`. Output byte-identical to sequential; on the shared
+  test server (load ~6.5) parallel version measured slower than sequential
+  (thread/allocator contention), so it remains opt-in pending tuning.
 - Risk: gen_stmt/gen_expr deeply depend on global POS/LOCALS/LOOP_*; mechanical
   refactor to a thread-local State object is recommended before enabling threads.

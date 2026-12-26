@@ -749,61 +749,91 @@ fn gen_program() {
   }
 }
 
+fn gen_one_fn(k) {
+  # 纯任务式单函数编译：只读共享 token/元数据表，写自己的 POS/LABELS/LOCALS/OUTLINES。
+  # 标签按函数名命名空间化且 LABELS 每函数从 0 重置，块文本与函数顺序无关。
+  let name = FN_NAMES[k]
+  let params = FN_PARAMS[k]
+  let start = FN_BODY_START[k]
+  let end = FN_BODY_END[k]
+  set CUR_FN = name
+  let sig = "FUNC " + name
+  let ip = 0
+  while ip < len(params) {
+    set sig = sig + " " + params[ip]
+    set ip = ip + 1
+  }
+  set LABELS = 0
+  set IN_FN = 1
+  set LOCALS = []
+  set LOOP_BR = []
+  set LOOP_CO = []
+  set OUTLINES = []
+  let p = 0
+  while p < len(params) {
+    set LOCALS = append(LOCALS, params[p])
+    set p = p + 1
+  }
+  set OUTLINES = append(OUTLINES, sig)
+  set OUTLINES = append(OUTLINES, "LABEL fn_" + name)
+  set POS = start + 1
+  while POS < end {
+    let before = POS
+    let _c88 = gen_stmt()
+    if POS == before {
+      set POS = POS + 1
+    }
+  }
+  set OUTLINES = append(OUTLINES, "PUSH 0")
+  set OUTLINES = append(OUTLINES, "RET")
+  set IN_FN = 0
+  set LOCALS = []
+  return join_str(OUTLINES, "\n")
+}
+
 fn gen_functions() {
-  # 函数边界内容寻址缓存（原生多核预取）：键 = 函数 token 跨度哈希 + 签名。
   let cache_on = env("LUCK_CACHE")
   let blocks = fn_cache_blocks(TOKS, FN_NAMES, FN_PARAMS, FN_BODY_START, FN_BODY_END)
+  let par_on = parallel_available()
+  let pblocks = []
+  if par_on == 1 {
+    let idxs = []
+    let ii = 0
+    while ii < len(FN_NAMES) {
+      set idxs = append(idxs, ii)
+      set ii = ii + 1
+    }
+    set pblocks = parallel_call("gen_one_fn", idxs)
+  }
   let k = 0
   while k < len(FN_NAMES) {
     let name = FN_NAMES[k]
     let params = FN_PARAMS[k]
     let start = FN_BODY_START[k]
     let end = FN_BODY_END[k]
-    set CUR_FN = name
-    let sig = "FUNC " + name
-    let ip = 0
-    while ip < len(params) {
-      set sig = sig + " " + params[ip]
-      set ip = ip + 1
-    }
     let cached = blocks[k]
+    let blk = ""
     if cached != "" {
-      let cl = split_str(cached, "\n")
-      let ci = 0
-      while ci < len(cl) {
-        set OUTLINES = append(OUTLINES, cl[ci])
-        set ci = ci + 1
-      }
+      set blk = cached
+    }
+    else if par_on == 1 {
+      set blk = pblocks[k]
     }
     else {
-      let obefore = len(OUTLINES)
-      set LABELS = 0
-      set IN_FN = 1
-      set LOCALS = []
-      let p = 0
-      while p < len(params) {
-        set LOCALS = append(LOCALS, params[p])
-        set p = p + 1
-      }
-      set OUTLINES = append(OUTLINES, sig)
-      set OUTLINES = append(OUTLINES, "LABEL fn_" + name)
-      set POS = start + 1
-      while POS < end {
-        let before = POS
-        let _c88 = gen_stmt()
-        if POS == before {
-          set POS = POS + 1
-        }
-      }
-      set OUTLINES = append(OUTLINES, "PUSH 0")
-      set OUTLINES = append(OUTLINES, "RET")
-      if cache_on == "1" {
-        let blk = join_str(slice(OUTLINES, obefore, len(OUTLINES)), "\n")
-        let _sf = fn_cache_save(TOKS, name, params, start, end, blk)
-      }
+      let saved = OUTLINES
+      let b2 = gen_one_fn(k)
+      set OUTLINES = saved
+      set blk = b2
     }
-    set IN_FN = 0
-    set LOCALS = []
+    let cl = split_str(blk, "\n")
+    let ci = 0
+    while ci < len(cl) {
+      set OUTLINES = append(OUTLINES, cl[ci])
+      set ci = ci + 1
+    }
+    if cached == "" and cache_on == "1" {
+      let _sf = fn_cache_save(TOKS, name, params, start, end, blk)
+    }
     set k = k + 1
   }
   set CUR_FN = ""

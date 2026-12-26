@@ -2,7 +2,7 @@
 //! emission for the same subset as `rustgen`. Falls back to `rustgen` on any
 //! unresolved type or unsupported construct.
 //!
-//! Types: Int -> i64, Str -> Rc<Sd> (`LS`), Arr(T) -> Rc<Vec<T>>, Tuple for
+//! Types: Int -> i64, Str -> Arc<Sd> (`LS`), Arr(T) -> Arc<Vec<T>>, Tuple for
 //! multi-return builtins (next_token/tokenize_all), Nil -> ().
 
 use std::collections::BTreeMap;
@@ -22,7 +22,7 @@ fn ty_str(t: &Ty) -> String {
     match t {
         Ty::Int => "i64".to_string(),
         Ty::Str => "LS".to_string(),
-        Ty::Arr(e) => format!("Rc<Vec<{}>>", ty_str(e)),
+        Ty::Arr(e) => format!("Arc<Vec<{}>>", ty_str(e)),
         Ty::Tuple(ts) => format!(
             "({})",
             ts.iter().map(ty_str).collect::<Vec<_>>().join(", ")
@@ -35,7 +35,7 @@ fn ty_default(t: &Ty) -> String {
     match t {
         Ty::Int => "0i64".to_string(),
         Ty::Str => "ls_new()".to_string(),
-        Ty::Arr(_) => "Rc::new(Vec::new())".to_string(),
+        Ty::Arr(_) => "Arc::new(Vec::new())".to_string(),
         Ty::Tuple(ts) => format!(
             "({})",
             ts.iter().map(ty_default).collect::<Vec<_>>().join(", ")
@@ -76,7 +76,7 @@ struct Infer {
     func_ret: BTreeMap<String, ITy>,
     func_has_ret: BTreeMap<String, bool>,
     locals: BTreeMap<String, BTreeMap<String, ITy>>,
-    deferred_len: Vec<ITy>,
+    deferred_len: Vec<(ITy, usize, String)>,
     deferred_index_of: Vec<(ITy, ITy)>,
     deferred_index: Vec<(ITy, ITy, Option<i64>, ITy)>,
 }
@@ -297,19 +297,42 @@ impl Infer {
                 self.deferred_index.push((tt, res.clone(), k, it));
                 res
             }
-            Expr::Call { name, args, .. } => {
-                let arg_tys: Vec<ITy> = args
-                    .iter()
-                    .map(|a| self.walk_expr(fn_name, a))
-                    .collect::<Result<_, _>>()?;
-                self.walk_call(name, arg_tys)?
+            Expr::Call { name, args, line } => {
+                if name == "parallel_available" {
+                    if !args.is_empty() {
+                        return Err("parallel_available takes no args".to_string());
+                    }
+                    ITy::Int
+                } else if name == "parallel_call" {
+                    if args.len() != 2 {
+                        return Err("parallel_call takes 2 args".to_string());
+                    }
+                    let fname = match &args[0] {
+                        Expr::String(s, _) => s.clone(),
+                        _ => return Err("parallel_call fn must be string literal".to_string()),
+                    };
+                    let ret = self
+                        .func_ret
+                        .get(&fname)
+                        .cloned()
+                        .ok_or_else(|| format!("parallel_call unknown fn {fname}"))?;
+                    let it = self.walk_expr(fn_name, &args[1])?;
+                    self.unify(it, ITy::Arr(Box::new(ITy::Int)))?;
+                    ITy::Arr(Box::new(ret))
+                } else {
+                    let arg_tys: Vec<ITy> = args
+                        .iter()
+                        .map(|a| self.walk_expr(fn_name, a))
+                        .collect::<Result<_, _>>()?;
+                    self.walk_call(name, arg_tys, *line)?
+                }
             }
             _ => return Err("unsupported expression".to_string()),
         };
         self.mark(e, t.clone());
         Ok(t)
     }
-    fn walk_call(&mut self, name: &str, args: Vec<ITy>) -> Result<ITy, String> {
+    fn walk_call(&mut self, name: &str, args: Vec<ITy>, line: usize) -> Result<ITy, String> {
         if let Some(ps) = self.func_params.get(name).cloned() {
             if ps.len() != args.len() {
                 return Err(format!("arity mismatch calling {name}"));
@@ -329,7 +352,7 @@ impl Infer {
         match name {
             "len" => {
                 need(name, &args, 1)?;
-                self.deferred_len.push(args[0].clone());
+                self.deferred_len.push((args[0].clone(), line, name.to_string()));
                 Ok(ITy::Int)
             }
             "append" => {
@@ -341,7 +364,7 @@ impl Infer {
             }
             "slice" => {
                 need(name, &args, 3)?;
-                self.deferred_len.push(args[0].clone());
+                self.deferred_len.push((args[0].clone(), line, name.to_string()));
                 self.unify(args[1].clone(), ITy::Int)?;
                 self.unify(args[2].clone(), ITy::Int)?;
                 Ok(args[0].clone())
@@ -537,14 +560,6 @@ fn infer(program: &[Stmt]) -> Result<InferOut, String> {
             inf.walk_stmts(&f.name, &f.body)?;
         }
     }
-    // deferred constraints
-    for t in std::mem::take(&mut inf.deferred_len) {
-        let d = inf.deep(&t);
-        match d {
-            ITy::Str | ITy::Arr(_) => {}
-            other => return Err(format!("len/slice arg not str/arr: {:?}", other)),
-        }
-    }
     for (a, b) in std::mem::take(&mut inf.deferred_index_of) {
         let d = inf.deep(&a);
         match d {
@@ -579,6 +594,14 @@ fn infer(program: &[Stmt]) -> Result<InferOut, String> {
                 inf.unify(idx_ty, ITy::Int)?;
             }
             other => return Err(format!("index target type {:?}", other)),
+        }
+    }
+    // deferred constraints
+    for (t, line, bname) in std::mem::take(&mut inf.deferred_len) {
+        let d = inf.deep(&t);
+        match d {
+            ITy::Str | ITy::Arr(_) => {}
+            other => return Err(format!("len/slice arg not str/arr at line {line} ({bname}): {:?}", other)),
         }
     }
     // Resolve function returns: no return => Nil
@@ -627,7 +650,7 @@ pub fn emit_rust_typed(program: &[Stmt]) -> Result<String, String> {
     let mut s = String::new();
     s.push_str(PRELUDE);
     s.push('\n');
-    s.push_str("struct State {\n");
+    s.push_str("#[derive(Clone)]\nstruct State {\n");
     for (name, ty) in &g.globals {
         s.push_str(&format!("    g_{}: {},\n", mangle(name), ty_str(ty)));
     }
@@ -653,11 +676,11 @@ pub fn emit_rust_typed(program: &[Stmt]) -> Result<String, String> {
         s.push_str(&g.stmt(st)?);
     }
     s.push_str("        Ok(())\n    }\n}\n");
-    s.push_str("fn lits_init() {\n");
+    s.push_str("fn lits_init() {\n    let v = vec![\n");
     for l in &g.lits {
-        s.push_str(&format!("    lits_push({});\n", rust_str_escape(l)));
+        s.push_str(&format!("        l_str_of({}),\n", rust_str_escape(l)));
     }
-    s.push_str("}\n");
+    s.push_str("    ];\n    let _ = LITS.set(v);\n}\n");
     s.push_str("fn main() {\n    lits_init();\n    let mut st = State::new();\n    if let Err(e) = st.run() {\n        eprintln!(\"error: {e}\");\n        std::process::exit(1);\n    }\n}\n");
     Ok(s)
 }
@@ -883,7 +906,7 @@ impl Gen {
                 for it in items {
                     parts.push(self.expr(it)?);
                 }
-                Ok(format!("Rc::new(vec![{}])", parts.join(", ")))
+                Ok(format!("Arc::new(vec![{}])", parts.join(", ")))
             }
             Expr::Var(name, _) => {
                 let r = self.var_ref(name)?;
@@ -939,6 +962,24 @@ impl Gen {
                 ))
             }
             Expr::Call { name, args, line } => {
+                if name == "parallel_available" {
+                    return Ok("(if std::env::var(\"LUCK_PARALLEL\").unwrap_or_default() == \"1\" { 1i64 } else { 0i64 })".to_string());
+                }
+                if name == "parallel_call" {
+                    if args.len() != 2 {
+                        return Err("parallel_call arity".to_string());
+                    }
+                    let fname = match &args[0] {
+                        Expr::String(s, _) => s.clone(),
+                        _ => return Err("parallel_call fn must be literal".to_string()),
+                    };
+                    let items = self.expr(&args[1])?;
+                    return Ok(format!(
+                        "Arc::new(par_map_state(&*self, &({}).as_slice(), |st: &mut State, it: i64| st.f_{}(it)))",
+                        items,
+                        mangle(&fname)
+                    ));
+                }
                 if self.funcs.contains_key(name) {
                     let mut block = String::from("{ ");
                     let mut names = Vec::new();
@@ -1106,7 +1147,7 @@ fn rust_str_escape(s: &str) -> String {
 }
 
 const PRELUDE: &str = r#"#![allow(unused, non_snake_case, non_fmt_panics)]
-use std::rc::Rc;
+use std::sync::{Arc, OnceLock};
 use std::cell::RefCell;
 use std::cmp::Ordering;
 
@@ -1114,56 +1155,50 @@ use std::cmp::Ordering;
 pub struct Sd {
     text: String,
     ascii: bool,
-    offs: RefCell<Option<Vec<u32>>>,
+    offs: OnceLock<Vec<u32>>,
 }
-type LS = Rc<Sd>;
+type LS = Arc<Sd>;
 
-thread_local! {
-    static LITS: RefCell<Vec<LS>> = RefCell::new(Vec::new());
-}
-#[inline(always)]
-fn lits_push(t: &str) {
-    LITS.with(|l| l.borrow_mut().push(Rc::new(Sd::new(t.to_string()))));
-}
+static LITS: OnceLock<Vec<LS>> = OnceLock::new();
 #[inline(always)]
 fn vlit(i: usize) -> LS {
-    LITS.with(|l| l.borrow()[i].clone())
+    LITS.get().unwrap()[i].clone()
 }
 
 #[inline(always)]
-fn ls_new() -> LS { Rc::new(Sd::new(String::new())) }
+fn ls_new() -> LS { Arc::new(Sd::new(String::new())) }
 #[inline(always)]
-fn ls_of(t: String) -> LS { Rc::new(Sd::new(t)) }
+fn ls_of(t: String) -> LS { Arc::new(Sd::new(t)) }
 #[inline(always)]
-fn l_str_of(s: &str) -> LS { Rc::new(Sd::new(s.to_string())) }
+fn l_str_of(s: &str) -> LS { Arc::new(Sd::new(s.to_string())) }
 
 impl Sd {
     #[inline(always)]
     fn new(t: String) -> Self {
         let a = t.is_ascii();
-        Sd { text: t, ascii: a, offs: RefCell::new(None) }
+        Sd { text: t, ascii: a, offs: OnceLock::new() }
     }
     #[inline(always)]
     fn clen(&self) -> usize {
-        if self.ascii { self.text.len() } else { self.ensure_offs(); self.offs.borrow().as_ref().unwrap().len() - 1 }
+        if self.ascii { self.text.len() } else { self.ensure_offs(); self.offs.get().unwrap().len() - 1 }
     }
     #[inline(always)]
     fn ensure_offs(&self) {
-        if self.offs.borrow().is_none() {
+        self.offs.get_or_init(|| {
             let mut v: Vec<u32> = self.text.char_indices().map(|(b, _)| b as u32).collect();
             v.push(self.text.len() as u32);
-            *self.offs.borrow_mut() = Some(v);
-        }
+            v
+        });
     }
     #[inline(always)]
     fn char_at(&self, idx: usize) -> Option<char> {
         if self.ascii { self.text.as_bytes().get(idx).map(|b| *b as char) }
-        else { self.ensure_offs(); let offs = self.offs.borrow(); let offs = offs.as_ref().unwrap(); let tot = offs.len() - 1; if idx >= tot { None } else { self.text[offs[idx] as usize..offs[idx+1] as usize].chars().next() } }
+        else { self.ensure_offs(); let offs = self.offs.get().unwrap(); let tot = offs.len() - 1; if idx >= tot { None } else { self.text[offs[idx] as usize..offs[idx+1] as usize].chars().next() } }
     }
     #[inline(always)]
     fn slice_chars(&self, start: usize, end: usize) -> String {
         if self.ascii { self.text[start..end].to_string() }
-        else { self.ensure_offs(); let offs = self.offs.borrow(); let offs = offs.as_ref().unwrap(); let tot = offs.len() - 1; let s = start.min(tot); let e = end.min(tot); self.text[offs[s] as usize..offs[e] as usize].to_string() }
+        else { self.ensure_offs(); let offs = self.offs.get().unwrap(); let tot = offs.len() - 1; let s = start.min(tot); let e = end.min(tot); self.text[offs[s] as usize..offs[e] as usize].to_string() }
     }
     #[inline(always)]
     fn scan_str(&self, start: usize, set: &str, want_in: bool) -> usize {
@@ -1176,8 +1211,7 @@ impl Sd {
             return j;
         }
         self.ensure_offs();
-        let offs = self.offs.borrow();
-        let offs = offs.as_ref().unwrap();
+        let offs = self.offs.get().unwrap();
         let total = offs.len() - 1;
         let ascii_set = set.is_ascii();
         let mut mask = [false; 256];
@@ -1210,8 +1244,8 @@ impl LAdd for i64 { fn l_add(self, r: i64) -> i64 { self + r } }
 impl LAdd for LS {
     #[inline(always)]
     fn l_add(mut self, r: LS) -> LS {
-        if Rc::strong_count(&self) == 1 {
-            if let Some(sd) = Rc::get_mut(&mut self) {
+        if Arc::strong_count(&self) == 1 {
+            if let Some(sd) = Arc::get_mut(&mut self) {
                 sd.text.push_str(&r.text);
                 return self;
             }
@@ -1221,18 +1255,18 @@ impl LAdd for LS {
         ls_of(t)
     }
 }
-impl<T: Clone> LAdd for Rc<Vec<T>> {
+impl<T: Clone> LAdd for Arc<Vec<T>> {
     #[inline(always)]
-    fn l_add(mut self, r: Rc<Vec<T>>) -> Rc<Vec<T>> {
-        if Rc::strong_count(&self) == 1 {
-            if let Some(v) = Rc::get_mut(&mut self) {
+    fn l_add(mut self, r: Arc<Vec<T>>) -> Arc<Vec<T>> {
+        if Arc::strong_count(&self) == 1 {
+            if let Some(v) = Arc::get_mut(&mut self) {
                 v.extend(r.iter().cloned());
                 return self;
             }
         }
         let mut v = (*self).clone();
         v.extend(r.iter().cloned());
-        Rc::new(v)
+        Arc::new(v)
     }
 }
 #[inline(always)]
@@ -1241,11 +1275,11 @@ trait LAddSelf { fn l_add_self(&mut self, r: Self); }
 impl LAddSelf for i64 { fn l_add_self(&mut self, r: i64) { *self += r; } }
 impl LAddSelf for LS {
     #[inline(always)]
-    fn l_add_self(&mut self, r: LS) { Rc::make_mut(self).text.push_str(&r.text); }
+    fn l_add_self(&mut self, r: LS) { Arc::make_mut(self).text.push_str(&r.text); }
 }
-impl<T: Clone> LAddSelf for Rc<Vec<T>> {
+impl<T: Clone> LAddSelf for Arc<Vec<T>> {
     #[inline(always)]
-    fn l_add_self(&mut self, r: Rc<Vec<T>>) { Rc::make_mut(self).extend(r.iter().cloned()); }
+    fn l_add_self(&mut self, r: Arc<Vec<T>>) { Arc::make_mut(self).extend(r.iter().cloned()); }
 }
 #[inline(always)]
 fn l_add_self<T: LAddSelf>(a: &mut T, b: T) { a.l_add_self(b); }
@@ -1265,7 +1299,7 @@ fn l_neg(a: i64) -> i64 { -a }
 
 trait LLen { fn l_len(&self) -> i64; }
 impl LLen for LS { fn l_len(&self) -> i64 { self.clen() as i64 } }
-impl<T> LLen for Rc<Vec<T>> { fn l_len(&self) -> i64 { self.len() as i64 } }
+impl<T> LLen for Arc<Vec<T>> { fn l_len(&self) -> i64 { self.len() as i64 } }
 #[inline(always)]
 fn l_len<T: LLen>(a: &T) -> i64 { a.l_len() }
 
@@ -1281,7 +1315,7 @@ impl LIndex for LS {
         } else { l_str_of(&self.char_at(i).unwrap_or_else(|| panic!("string index out of bounds")).to_string()) }
     }
 }
-impl<T: Clone> LIndex for Rc<Vec<T>> {
+impl<T: Clone> LIndex for Arc<Vec<T>> {
     type Out = T;
     #[inline(always)]
     fn l_idx(&self, i: i64) -> T { self[i as usize].clone() }
@@ -1299,29 +1333,29 @@ impl LSlice for LS {
         else { l_str_of(&self.slice_chars(s, e)) }
     }
 }
-impl<T: Clone> LSlice for Rc<Vec<T>> {
+impl<T: Clone> LSlice for Arc<Vec<T>> {
     #[inline(always)]
-    fn l_slice(&self, s: i64, e: i64) -> Rc<Vec<T>> { Rc::new(self[s as usize..e as usize].to_vec()) }
+    fn l_slice(&self, s: i64, e: i64) -> Arc<Vec<T>> { Arc::new(self[s as usize..e as usize].to_vec()) }
 }
 #[inline(always)]
 fn l_slice<T: LSlice>(a: &T, s: i64, e: i64) -> T { a.l_slice(s, e) }
 
 trait LAppend<E> { fn l_append(&self, e: E) -> Self; }
-impl<T: Clone> LAppend<T> for Rc<Vec<T>> {
+impl<T: Clone> LAppend<T> for Arc<Vec<T>> {
     #[inline(always)]
-    fn l_append(&self, e: T) -> Rc<Vec<T>> { let mut v = (**self).clone(); v.push(e); Rc::new(v) }
+    fn l_append(&self, e: T) -> Arc<Vec<T>> { let mut v = (**self).clone(); v.push(e); Arc::new(v) }
 }
 #[inline(always)]
 fn l_append<T: LAppend<E>, E>(a: &T, e: E) -> T { a.l_append(e) }
 #[inline(always)]
-fn l_append_self<T: Clone>(a: &mut Rc<Vec<T>>, e: T) { Rc::make_mut(a).push(e); }
+fn l_append_self<T: Clone>(a: &mut Arc<Vec<T>>, e: T) { Arc::make_mut(a).push(e); }
 
 trait LEq { fn l_eq(&self, o: &Self) -> bool; }
 impl LEq for i64 { fn l_eq(&self, o: &i64) -> bool { self == o } }
 impl LEq for LS { fn l_eq(&self, o: &LS) -> bool { self.text == o.text } }
-impl<T: LEq> LEq for Rc<Vec<T>> {
+impl<T: LEq> LEq for Arc<Vec<T>> {
     #[inline(always)]
-    fn l_eq(&self, o: &Rc<Vec<T>>) -> bool { self.len() == o.len() && self.iter().zip(o.iter()).all(|(a, b)| a.l_eq(b)) }
+    fn l_eq(&self, o: &Arc<Vec<T>>) -> bool { self.len() == o.len() && self.iter().zip(o.iter()).all(|(a, b)| a.l_eq(b)) }
 }
 #[inline(always)]
 fn l_eq<T: LEq>(a: &T, b: &T) -> bool { a.l_eq(b) }
@@ -1343,14 +1377,14 @@ fn l_ge<T: LOrd>(a: &T, b: &T) -> bool { a.l_cmp(b) != Ordering::Less }
 trait LTruthy { fn l_truthy(&self) -> bool; }
 impl LTruthy for i64 { fn l_truthy(&self) -> bool { *self != 0 } }
 impl LTruthy for LS { fn l_truthy(&self) -> bool { !self.text.is_empty() } }
-impl<T> LTruthy for Rc<Vec<T>> { fn l_truthy(&self) -> bool { !self.is_empty() } }
+impl<T> LTruthy for Arc<Vec<T>> { fn l_truthy(&self) -> bool { !self.is_empty() } }
 #[inline(always)]
 fn l_truthy<T: LTruthy>(a: &T) -> bool { a.l_truthy() }
 
 trait LDisp { fn l_disp(&self) -> String; }
 impl LDisp for i64 { fn l_disp(&self) -> String { self.to_string() } }
 impl LDisp for LS { fn l_disp(&self) -> String { self.text.clone() } }
-impl<T> LDisp for Rc<Vec<T>> { fn l_disp(&self) -> String { "[array]".to_string() } }
+impl<T> LDisp for Arc<Vec<T>> { fn l_disp(&self) -> String { "[array]".to_string() } }
 #[inline(always)]
 fn l_str<T: LDisp>(a: &T) -> LS { ls_of(a.l_disp()) }
 #[inline(always)]
@@ -1358,7 +1392,7 @@ fn l_disp_string<T: LDisp>(a: &T) -> String { a.l_disp() }
 
 trait LIndexOf<X> { fn l_index_of(&self, x: &X) -> i64; }
 impl LIndexOf<LS> for LS { fn l_index_of(&self, x: &LS) -> i64 { self.text.find(&x.text).map(|b| self.text[..b].chars().count() as i64).unwrap_or(-1) } }
-impl<T: LEq> LIndexOf<T> for Rc<Vec<T>> {
+impl<T: LEq> LIndexOf<T> for Arc<Vec<T>> {
     #[inline(always)]
     fn l_index_of(&self, x: &T) -> i64 { self.iter().position(|v| v.l_eq(x)).map(|i| i as i64).unwrap_or(-1) }
 }
@@ -1366,7 +1400,7 @@ impl<T: LEq> LIndexOf<T> for Rc<Vec<T>> {
 fn l_index_of<T: LIndexOf<X>, X>(a: &T, x: &X) -> i64 { a.l_index_of(x) }
 
 trait LInList<X> { fn l_in_list(&self, x: &X) -> i64; }
-impl<T: LEq> LInList<T> for Rc<Vec<T>> {
+impl<T: LEq> LInList<T> for Arc<Vec<T>> {
     #[inline(always)]
     fn l_in_list(&self, x: &T) -> i64 { if self.iter().any(|v| v.l_eq(x)) { 1 } else { 0 } }
 }
@@ -1374,7 +1408,7 @@ impl<T: LEq> LInList<T> for Rc<Vec<T>> {
 fn l_in_list<T: LInList<X>, X>(a: &T, x: &X) -> i64 { a.l_in_list(x) }
 
 #[inline(always)]
-fn arr_new<T>() -> Rc<Vec<T>> { Rc::new(Vec::new()) }
+fn arr_new<T>() -> Arc<Vec<T>> { Arc::new(Vec::new()) }
 
 #[inline(always)]
 fn l_ord(s: &LS) -> i64 { s.text.chars().next().map(|c| c as i64).unwrap_or(0) }
@@ -1397,7 +1431,7 @@ fn l_file_exists(p: &LS) -> i64 { if std::path::Path::new(&p.text).exists() { 1 
 #[inline(always)]
 fn l_write_file(p: &LS, c: &LS) -> i64 { if std::fs::write(&p.text, &c.text).is_ok() { c.text.len() as i64 } else { -1 } }
 #[inline(always)]
-fn l_join_str(arr: &Rc<Vec<LS>>, sep: &LS) -> LS {
+fn l_join_str(arr: &Arc<Vec<LS>>, sep: &LS) -> LS {
     let mut out = String::new();
     for (i, v) in arr.iter().enumerate() {
         if i > 0 { out.push_str(&sep.text); }
@@ -1406,9 +1440,9 @@ fn l_join_str(arr: &Rc<Vec<LS>>, sep: &LS) -> LS {
     ls_of(out)
 }
 #[inline(always)]
-fn l_split_str(s: &LS, sep: &LS) -> Rc<Vec<LS>> {
-    if sep.text.is_empty() { return Rc::new(vec![ls_of(s.text.clone())]); }
-    Rc::new(s.text.split(&sep.text).map(|p| ls_of(p.to_string())).collect())
+fn l_split_str(s: &LS, sep: &LS) -> Arc<Vec<LS>> {
+    if sep.text.is_empty() { return Arc::new(vec![ls_of(s.text.clone())]); }
+    Arc::new(s.text.split(&sep.text).map(|p| ls_of(p.to_string())).collect())
 }
 #[inline(always)]
 fn fnv_hex_str(text: &str) -> String {
@@ -1489,7 +1523,7 @@ fn l_next_token(s: &LS, start: i64) -> (i64, LS, i64) {
     (n as i64, ls_of(t), k)
 }
 #[inline(always)]
-fn l_tokenize_all(s: &LS) -> (Rc<Vec<LS>>, Rc<Vec<i64>>, Rc<Vec<i64>>) {
+fn l_tokenize_all(s: &LS) -> (Arc<Vec<LS>>, Arc<Vec<i64>>, Arc<Vec<i64>>) {
     let n = s.clen();
     let mut toks: Vec<LS> = Vec::new();
     let mut kinds: Vec<i64> = Vec::new();
@@ -1509,17 +1543,17 @@ fn l_tokenize_all(s: &LS) -> (Rc<Vec<LS>>, Rc<Vec<i64>>, Rc<Vec<i64>>) {
             kinds.push(kd);
         }
     }
-    (Rc::new(toks), Rc::new(kinds), Rc::new(ends))
+    (Arc::new(toks), Arc::new(kinds), Arc::new(ends))
 }
 #[inline(always)]
-fn l_brace_pairs(toks: &Rc<Vec<LS>>) -> Rc<Vec<i64>> {
+fn l_brace_pairs(toks: &Arc<Vec<LS>>) -> Arc<Vec<i64>> {
     let mut ends: Vec<i64> = vec![-1; toks.len()];
     let mut stack: Vec<usize> = Vec::new();
     for (i, t) in toks.iter().enumerate() {
         if t.text == "{" { stack.push(i); }
         else if t.text == "}" { if let Some(o) = stack.pop() { ends[o] = i as i64; } }
     }
-    Rc::new(ends)
+    Arc::new(ends)
 }
 #[inline(always)]
 fn fn_key_for_typed(toks: &[LS], start: usize, end: usize, sig: &str) -> String {
@@ -1532,13 +1566,13 @@ fn fn_key_for_typed(toks: &[LS], start: usize, end: usize, sig: &str) -> String 
     format!("fnv1:{}", fnv_hex_str(&buf))
 }
 #[inline(always)]
-fn l_fn_span_key(toks: &Rc<Vec<LS>>, start: i64, end: i64, extra: &LS) -> LS {
+fn l_fn_span_key(toks: &Arc<Vec<LS>>, start: i64, end: i64, extra: &LS) -> LS {
     l_str_of(&fn_key_for_typed(toks, start as usize, end as usize, &extra.text))
 }
 #[inline(always)]
-fn l_cache_get_many(keys: &Rc<Vec<LS>>) -> Rc<Vec<LS>> {
+fn l_cache_get_many(keys: &Arc<Vec<LS>>) -> Arc<Vec<LS>> {
     let enabled = std::env::var("LUCK_CACHE").unwrap_or_default() == "1";
-    Rc::new(keys.iter().map(|k| {
+    Arc::new(keys.iter().map(|k| {
         if !enabled { ls_new() } else {
             let path = format!("lucky/hull_v1_{}.lasm", fnv_hex_str(&k.text));
             l_str_of(&std::fs::read_to_string(&path).unwrap_or_default())
@@ -1546,7 +1580,7 @@ fn l_cache_get_many(keys: &Rc<Vec<LS>>) -> Rc<Vec<LS>> {
     }).collect())
 }
 #[inline(always)]
-fn l_fn_cache_blocks(toks: &Rc<Vec<LS>>, names: &Rc<Vec<LS>>, params: &Rc<Vec<Rc<Vec<LS>>>>, starts: &Rc<Vec<i64>>, ends: &Rc<Vec<i64>>) -> Rc<Vec<LS>> {
+fn l_fn_cache_blocks(toks: &Arc<Vec<LS>>, names: &Arc<Vec<LS>>, params: &Arc<Vec<Arc<Vec<LS>>>>, starts: &Arc<Vec<i64>>, ends: &Arc<Vec<i64>>) -> Arc<Vec<LS>> {
     let n = names.len();
     let enabled = std::env::var("LUCK_CACHE").unwrap_or_default() == "1";
     let mut out = Vec::with_capacity(n);
@@ -1561,10 +1595,10 @@ fn l_fn_cache_blocks(toks: &Rc<Vec<LS>>, names: &Rc<Vec<LS>>, params: &Rc<Vec<Rc
         let path = format!("lucky/hull_v1_{}.lasm", fnv_hex_str(&key));
         out.push(l_str_of(&std::fs::read_to_string(&path).unwrap_or_default()));
     }
-    Rc::new(out)
+    Arc::new(out)
 }
 #[inline(always)]
-fn l_fn_cache_save(toks: &Rc<Vec<LS>>, name: &LS, params: &Rc<Vec<LS>>, start: i64, end: i64, block: &LS) -> i64 {
+fn l_fn_cache_save(toks: &Arc<Vec<LS>>, name: &LS, params: &Arc<Vec<LS>>, start: i64, end: i64, block: &LS) -> i64 {
     if std::env::var("LUCK_CACHE").unwrap_or_default() != "1" { return 0; }
     let mut sig = String::from("FUNC ");
     sig.push_str(&name.text);
@@ -1573,5 +1607,44 @@ fn l_fn_cache_save(toks: &Rc<Vec<LS>>, name: &LS, params: &Rc<Vec<LS>>, start: i
     let _ = std::fs::create_dir_all("lucky");
     let path = format!("lucky/hull_v1_{}.lasm", fnv_hex_str(&key));
     if std::fs::write(&path, &block.text).is_ok() { 1 } else { 0 }
+}
+fn par_map_state<T, R, F>(base: &T, items: &[i64], f: F) -> Vec<R>
+where
+    T: Clone + Send + Sync,
+    R: Send,
+    F: Fn(&mut T, i64) -> R + Sync + Send + Copy,
+{
+    let n = items.len();
+    if n == 0 { return Vec::new(); }
+    let threads = std::thread::available_parallelism().map(|x| x.get()).unwrap_or(1).min(4).min(n);
+    let per = (n + threads - 1) / threads;
+    let mut chunks: Vec<Vec<i64>> = Vec::new();
+    let mut i = 0usize;
+    while i < n {
+        let e = (i + per).min(n);
+        chunks.push(items[i..e].to_vec());
+        i = e;
+    }
+    let mut parts: Vec<(usize, Vec<R>)> = Vec::new();
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for (ci, chunk) in chunks.into_iter().enumerate() {
+            handles.push(scope.spawn(move || {
+                let mut st = base.clone();
+                let mut out: Vec<R> = Vec::with_capacity(chunk.len());
+                for it in chunk {
+                    out.push(f(&mut st, it));
+                }
+                (ci, out)
+            }));
+        }
+        for h in handles {
+            if let Ok(p) = h.join() { parts.push(p); }
+        }
+    });
+    parts.sort_by_key(|p| p.0);
+    let mut out = Vec::with_capacity(n);
+    for (_, mut v) in parts { out.append(&mut v); }
+    out
 }
 "#;

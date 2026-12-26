@@ -371,7 +371,7 @@ impl Gen {
                     }
                     "len" | "append" | "str" | "slice" | "index_of" | "ord" | "chr"
                     | "scan_span" | "scan_until" | "env" | "read_file" | "write_file"
-                    | "file_exists" | "to_string" | "char_class" | "char_class_at" | "next_token" | "brace_pairs" | "join_str" | "in_list" | "tokenize_all" | "hash_str" | "cache_get" | "cache_put" | "split_str" | "fn_span_key" | "cache_get_many" | "fn_cache_blocks" | "fn_cache_save" => {
+                    | "file_exists" | "to_string" | "char_class" | "char_class_at" | "next_token" | "brace_pairs" | "join_str" | "in_list" | "tokenize_all" | "hash_str" | "cache_get" | "cache_put" | "split_str" | "fn_span_key" | "cache_get_many" | "fn_cache_blocks" | "fn_cache_save" | "parallel_available" => {
                         Ok(format!("bi_{}({})", name, parts.join(", ")))
                     }
                     other => Err(format!("native backend: builtin {other:?} unsupported at line {l}")),
@@ -1348,6 +1348,8 @@ fn tokenize_all_sd(sv: &Sd) -> V {
         V::arr(ends.into_iter().map(|x| vi(x as i128)).collect()),
     ])
 }
+
+fn bi_parallel_available() -> V { V::I(0) }
 
 fn bi_split_str(sv: V, sep: V) -> V {
     let text = match &sv {

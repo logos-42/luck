@@ -1040,6 +1040,14 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
                 ))
             }
         }
+        "parallel_available" => {
+            expect_args(&args, 0, name)?;
+            Ok(Value::Number(Fraction::from_i128(0)))
+        }
+        "parallel_call" => {
+            expect_args(&args, 2, name)?;
+            Err("parallel_call is only supported by the typed native backend".to_string())
+        }
         "split_str" => {
             expect_args(&args, 2, name)?;
             let text = match &args[0] {
