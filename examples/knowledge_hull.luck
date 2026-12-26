@@ -143,3 +143,61 @@ assert hull_walsh_coeff(4, 4) == 4/16
 assert hull_cond_moment(4, 10) == 2/5
 assert hull_cond_moment(4, 10) == hull_bias(7, 3)
 print "知识凸包十二块通过"
+# 第十三块：相位对正方形、三角剖分、临界偏差间隙、Bell 凸包/三变量 Bell
+let pp = hull_pair(3/4, 5/8)
+assert pp.sum == 11/8
+assert pp.p == 11/16
+assert pp.bias == 1/11
+assert pp.sign == 1
+assert pp.in_square == 1
+assert pp.triangle == 1
+assert pp.w0 == 1/4
+assert pp.w1 == 1/8
+assert pp.w2 == 5/8
+assert pp.forced_weight == 1/8
+assert hull_pair_val(3/4, 5/8, 1, -1) == 1/8
+let lr = hull_linear_readings(3/4, 5/8)
+assert lr.parent_gt_half == 1
+assert lr.x_gt_half == 1
+assert lr.y_gt_half == 1
+assert lr.sign == 1
+assert lr.tie == 0
+assert lr.threshold_bits_underdetermine == 1
+let cb = hull_cube_triangulate(1/2, 3/4, 1/4)
+assert cb.a == 3/4
+assert cb.b == 1/2
+assert cb.c == 1/4
+assert cb.w0 == 1/4
+assert cb.w1 == 1/4
+assert cb.w2 == 1/4
+assert cb.w3 == 1/4
+let bg = hull_bias_gap(7, 3, 4)
+assert bg.energy == 10
+assert bg.flux == 4
+assert bg.bias == 2/5
+assert bg.abs_bias == 2/5
+assert bg.inv_energy == 1/10
+assert bg.pow_gap == 1/16
+assert bg.even_gap == 1/5
+assert bg.ok == 1
+assert bg.even_ok == 1
+let bg0 = hull_bias_gap(4, 4, 3)
+assert bg0.tie == 1
+assert bg0.tie_free == 1
+assert bg0.ok == 1
+let be = hull_bell(0, 0, 0)
+assert be.qTT == 1/4
+assert be.qTF == 1/4
+assert be.qFT == 1/4
+assert be.qFF == 1/4
+assert be.sum == 1
+assert be.ok == 1
+let be_bad = hull_bell(2, 0, 0)
+assert be_bad.ok == 0
+let b3 = hull_bell3(0, 0, 0, 0, 0, 0, 0)
+assert b3.min == 1
+assert b3.nonneg_count == 8
+assert b3.ok == 1
+let b3b = hull_bell3(2, 0, 0, 0, 0, 0, 0)
+assert b3b.ok == 0
+print "知识凸包十三块通过"

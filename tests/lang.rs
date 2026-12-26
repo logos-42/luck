@@ -2428,3 +2428,11 @@ fn knowledge_hull_bias_spread_second_moment_and_walsh_moment() {
     assert!(run_source("let x = hull_cond_moment(1, 0)\n").is_err());
     assert!(run_source("let x = hull_second_moment(9, 0, 4)\n").is_err());
 }
+
+#[test]
+fn knowledge_hull_pair_triangulation_gap_and_bell() {
+    let src = "let pp = hull_pair(3/4, 5/8)\nassert pp.bias == 1/11\nassert pp.triangle == 1\nassert pp.w1 == 1/8\nassert pp.forced_weight == 1/8\nassert hull_pair_val(3/4, 5/8, 1, -1) == 1/8\nlet lr = hull_linear_readings(3/4, 5/8)\nassert lr.sign == 1\nassert lr.threshold_bits_underdetermine == 1\nlet cb = hull_cube_triangulate(1/2, 3/4, 1/4)\nassert cb.w0 == 1/4\nlet bg = hull_bias_gap(7, 3, 4)\nassert bg.inv_energy == 1/10\nassert bg.pow_gap == 1/16\nassert bg.even_gap == 1/5\nassert bg.ok == 1\nlet bg0 = hull_bias_gap(4, 4, 3)\nassert bg0.tie_free == 1\nlet be = hull_bell(0, 0, 0)\nassert be.qTT == 1/4\nassert be.sum == 1\nassert be.ok == 1\nassert hull_bell(2, 0, 0).ok == 0\nlet b3 = hull_bell3(0, 0, 0, 0, 0, 0, 0)\nassert b3.min == 1\nassert b3.nonneg_count == 8\nassert hull_bell3(2, 0, 0, 0, 0, 0, 0).ok == 0\n";
+    assert!(run_source(src).is_ok());
+    assert!(run_source("let x = hull_pair(1/4)\n").is_err());
+    assert!(run_source("let x = hull_bias_gap(7, 3, 130)\n").is_err());
+}
