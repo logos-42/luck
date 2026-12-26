@@ -31,12 +31,32 @@ impl StrData {
         self.ascii
     }
 
-    /// 按字符下标取子串；ASCII 直接字节切片 O(len)（无需从头数字符）。
+    /// 确保惰性 char→byte 偏移表已构建（非 ASCII 字符串的 O(1) 下标/切片基础）。
+    fn ensure_offsets(&self) {
+        if self.offsets.borrow().is_none() {
+            let mut v: Vec<u32> = self
+                .text
+                .char_indices()
+                .map(|(b, _)| b as u32)
+                .collect();
+            v.push(self.text.len() as u32);
+            *self.offsets.borrow_mut() = Some(v);
+        }
+    }
+
+    /// 按字符下标取子串；ASCII 直接字节切片；非 ASCII 用偏移表 O(end-start)，
+    /// 不再 chars().skip(start)（那是 O(start)，对长中文源码会退化成 O(n^2)）。
     pub fn slice_chars(&self, start: usize, end: usize) -> String {
         if self.ascii {
             self.text[start..end].to_string()
         } else {
-            self.text.chars().skip(start).take(end - start).collect()
+            self.ensure_offsets();
+            let offs = self.offsets.borrow();
+            let offs = offs.as_ref().unwrap();
+            let total = offs.len() - 1;
+            let s = start.min(total);
+            let e = end.min(total);
+            self.text[offs[s] as usize..offs[e] as usize].to_string()
         }
     }
 
@@ -81,7 +101,13 @@ impl StrData {
     }
 
     pub fn char_len(&self) -> usize {
-        self.text.chars().count()
+        if self.ascii {
+            self.text.len()
+        } else {
+            self.ensure_offsets();
+            let offs = self.offsets.borrow();
+            offs.as_ref().unwrap().len() - 1
+        }
     }
 
     /// 就地追加字符串（供 ADD_GLOBAL/ADD_LOCAL 的字符串累加优化使用）。
