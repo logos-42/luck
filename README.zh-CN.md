@@ -21,7 +21,9 @@ Luck 用于数学建模、形式验证与语言实验，**不是**通用工程�
 - **运行时**：静态分析、常量折叠优化、可验证 Luck-ASM 后端、资源限制。字符串与数组
   引用计数共享（克隆 O(1)）；字符串下标首次访问后 O(1)；编译器把 `x = x + ...`
   链下降为就地 `ADD_GLOBAL`/`ADD_LOCAL`。在栈式 VM 上自编译 `luckc.luck`
-  （177 万条 VM 指令）约 0.4 秒，Rust 编译器约 4 毫秒。
+  （98 万条 VM 指令，在默认 100 万预算内）约 0.3 秒，Rust 编译器约 4 毫秒。
+  优化器会融合带类型且栈平衡的超级指令（`LOCAL_CMP_*`、`LOCAL_LEN_CMP_*`、
+  `INDEX_LL/GG/LG/GL`、`EQ_STR` 等），VM 运行时跳过 `LABEL` 伪指令。
 - **工程**：纯安全 Rust，无 `unsafe`（`#![forbid(unsafe_code)]`）、无第三方依赖；
   构建产物为文本汇编。
 - **I/O**：`read_file(path)`（≤ 64 MB）、`write_file(path, text)` → 字节数、

@@ -8,6 +8,41 @@ use crate::ops;
 use crate::value::Value;
 use crate::LangError;
 
+/// 比较运算种类（用于 CMP_* 超级指令）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CmpKind {
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+impl CmpKind {
+    fn op_name(self) -> &'static str {
+        match self {
+            CmpKind::Eq => "EQ",
+            CmpKind::Ne => "NE",
+            CmpKind::Lt => "LT",
+            CmpKind::Le => "LE",
+            CmpKind::Gt => "GT",
+            CmpKind::Ge => "GE",
+        }
+    }
+    fn parse(s: &str) -> Option<CmpKind> {
+        match s {
+            "EQ" => Some(CmpKind::Eq),
+            "NE" => Some(CmpKind::Ne),
+            "LT" => Some(CmpKind::Lt),
+            "LE" => Some(CmpKind::Le),
+            "GT" => Some(CmpKind::Gt),
+            "GE" => Some(CmpKind::Ge),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum AsmInstr {
     Field(String, Vec<Fraction>),
@@ -31,6 +66,25 @@ pub enum AsmInstr {
     /// 由高层编译器只在 rhs 不引用 x 时生成。
     AddGlobal(String),
     AddLocal(String),
+    /// 超级指令：局部/全局变量与立即数比较（合并 LOAD_* + PUSH + CMP）。
+    CmpLocal(String, CmpKind, Fraction),
+    CmpGlobal(String, CmpKind, Fraction),
+    /// 超级指令：局部/全局字符串与字面量 `==`（合并 LOAD_* + PUSH_STRING + EQ）。
+    LocalEqStr(String, String),
+    GlobalEqStr(String, String),
+    /// 超级指令：栈顶值与字符串字面量 `==`（合并 PUSH_STRING + EQ）。
+    EqStr(String),
+    /// 超级指令：两个局部变量比较（合并 LOAD_LOCAL + LOAD_LOCAL + CMP）。
+    CmpLocalLocal(String, CmpKind, String),
+    /// 超级指令：局部变量与另一个局部变量的 len 比较（LOAD a; LOAD b; BUILTIN len 1; CMP）。
+    CmpLocalLen(String, CmpKind, String),
+    /// 超级指令：局部变量的 len（LOAD_LOCAL + BUILTIN len 1）。
+    LocalLen(String),
+    /// 超级指令：`table[index]`（LOAD table; LOAD index; INDEX_GET）。
+    IndexLocalLocal(String, String),
+    IndexGlobalGlobal(String, String),
+    IndexLocalGlobal(String, String),
+    IndexGlobalLocal(String, String),
     LoadLocal(String),
     StoreGlobal(String),
     StoreLocal(String),
@@ -205,6 +259,26 @@ impl AsmInstr {
             AsmInstr::LoadGlobal(n) => format!("LOAD_GLOBAL {n}"),
             AsmInstr::AddGlobal(n) => format!("ADD_GLOBAL {n}"),
             AsmInstr::AddLocal(n) => format!("ADD_LOCAL {n}"),
+            AsmInstr::CmpLocal(n, k, imm) => {
+                format!("LOCAL_{} {} {}", k.op_name(), n, imm.display_exact())
+            }
+            AsmInstr::CmpGlobal(n, k, imm) => {
+                format!("GLOBAL_{} {} {}", k.op_name(), n, imm.display_exact())
+            }
+            AsmInstr::LocalEqStr(n, v) => format!("LOCAL_EQ_STR {} {}", n, quote_asm(v)),
+            AsmInstr::GlobalEqStr(n, v) => format!("GLOBAL_EQ_STR {} {}", n, quote_asm(v)),
+            AsmInstr::EqStr(v) => format!("EQ_STR {}", quote_asm(v)),
+            AsmInstr::CmpLocalLocal(a, k, b) => {
+                format!("LOCAL_CMP_{} {} {}", k.op_name(), a, b)
+            }
+            AsmInstr::CmpLocalLen(a, k, b) => {
+                format!("LOCAL_LEN_CMP_{} {} {}", k.op_name(), a, b)
+            }
+            AsmInstr::LocalLen(n) => format!("LOCAL_LEN {n}"),
+            AsmInstr::IndexLocalLocal(a, b) => format!("INDEX_LL {a} {b}"),
+            AsmInstr::IndexGlobalGlobal(a, b) => format!("INDEX_GG {a} {b}"),
+            AsmInstr::IndexLocalGlobal(a, b) => format!("INDEX_LG {a} {b}"),
+            AsmInstr::IndexGlobalLocal(a, b) => format!("INDEX_GL {a} {b}"),
             AsmInstr::LoadLocal(n) => format!("LOAD_LOCAL {n}"),
             AsmInstr::StoreGlobal(n) => format!("STORE_GLOBAL {n}"),
             AsmInstr::StoreLocal(n) => format!("STORE_LOCAL {n}"),
@@ -1272,6 +1346,18 @@ pub fn compile_program(program: &[Stmt], analysis: &Analysis) -> Result<Vec<AsmI
 /// 中间结果。
 const FOLD_MAX_BITS: usize = 64;
 
+fn cmp_kind_of(ins: &AsmInstr) -> Option<CmpKind> {
+    match ins {
+        AsmInstr::Eq => Some(CmpKind::Eq),
+        AsmInstr::Ne => Some(CmpKind::Ne),
+        AsmInstr::Lt => Some(CmpKind::Lt),
+        AsmInstr::Le => Some(CmpKind::Le),
+        AsmInstr::Gt => Some(CmpKind::Gt),
+        AsmInstr::Ge => Some(CmpKind::Ge),
+        _ => None,
+    }
+}
+
 fn fold_unary_number(a: &Fraction, op: &AsmInstr) -> Option<Fraction> {
     if a.bit_len() > FOLD_MAX_BITS {
         return None;
@@ -1374,6 +1460,112 @@ pub fn optimize_asm(instrs: &[AsmInstr]) -> Vec<AsmInstr> {
         let mut changed = false;
         let mut i = 0usize;
         while i < current.len() {
+            // 超级指令合并：语义等价的 2~4 条指令 → 1 条，减少动态指令数与 dispatch。
+            if i + 3 < current.len() {
+                if let (
+                    AsmInstr::LoadLocal(a),
+                    AsmInstr::LoadLocal(b),
+                    AsmInstr::Builtin(bname, 1),
+                    cop,
+                ) = (&current[i], &current[i + 1], &current[i + 2], &current[i + 3])
+                {
+                    if bname == "len" {
+                        if let Some(kind) = cmp_kind_of(cop) {
+                            out.push(AsmInstr::CmpLocalLen(a.clone(), kind, b.clone()));
+                            i += 4;
+                            changed = true;
+                            continue;
+                        }
+                    }
+                }
+            }
+            if i + 2 < current.len() {
+                let (a, b, c) = (&current[i], &current[i + 1], &current[i + 2]);
+                if matches!(c, AsmInstr::IndexGet) {
+                    let fused = match (a, b) {
+                        (AsmInstr::LoadLocal(x), AsmInstr::LoadLocal(y)) => {
+                            Some(AsmInstr::IndexLocalLocal(x.clone(), y.clone()))
+                        }
+                        (AsmInstr::LoadGlobal(x), AsmInstr::LoadGlobal(y)) => {
+                            Some(AsmInstr::IndexGlobalGlobal(x.clone(), y.clone()))
+                        }
+                        (AsmInstr::LoadLocal(x), AsmInstr::LoadGlobal(y)) => {
+                            Some(AsmInstr::IndexLocalGlobal(x.clone(), y.clone()))
+                        }
+                        (AsmInstr::LoadGlobal(x), AsmInstr::LoadLocal(y)) => {
+                            Some(AsmInstr::IndexGlobalLocal(x.clone(), y.clone()))
+                        }
+                        _ => None,
+                    };
+                    if let Some(ins) = fused {
+                        out.push(ins);
+                        i += 3;
+                        changed = true;
+                        continue;
+                    }
+                }
+            }
+            if i + 1 < current.len() {
+                if let (AsmInstr::LoadLocal(a), AsmInstr::Builtin(bname, 1)) =
+                    (&current[i], &current[i + 1])
+                {
+                    if bname == "len" {
+                        out.push(AsmInstr::LocalLen(a.clone()));
+                        i += 2;
+                        changed = true;
+                        continue;
+                    }
+                }
+            }
+            if i + 2 < current.len() {
+                if let (AsmInstr::LoadLocal(a), AsmInstr::LoadLocal(b), cop) =
+                    (&current[i], &current[i + 1], &current[i + 2])
+                {
+                    if let Some(kind) = cmp_kind_of(cop) {
+                        out.push(AsmInstr::CmpLocalLocal(a.clone(), kind, b.clone()));
+                        i += 3;
+                        changed = true;
+                        continue;
+                    }
+                }
+                let triple = (&current[i], &current[i + 1], &current[i + 2]);
+                if let (AsmInstr::LoadLocal(n), AsmInstr::Push(k), op) = triple {
+                    if let Some(kind) = cmp_kind_of(op) {
+                        out.push(AsmInstr::CmpLocal(n.clone(), kind, k.clone()));
+                        i += 3;
+                        changed = true;
+                        continue;
+                    }
+                }
+                if let (AsmInstr::LoadGlobal(n), AsmInstr::Push(k), op) = triple {
+                    if let Some(kind) = cmp_kind_of(op) {
+                        out.push(AsmInstr::CmpGlobal(n.clone(), kind, k.clone()));
+                        i += 3;
+                        changed = true;
+                        continue;
+                    }
+                }
+                if let (AsmInstr::LoadLocal(n), AsmInstr::PushString(t), AsmInstr::Eq) = triple {
+                    out.push(AsmInstr::LocalEqStr(n.clone(), t.clone()));
+                    i += 3;
+                    changed = true;
+                    continue;
+                }
+                if let (AsmInstr::LoadGlobal(n), AsmInstr::PushString(t), AsmInstr::Eq) = triple {
+                    out.push(AsmInstr::GlobalEqStr(n.clone(), t.clone()));
+                    i += 3;
+                    changed = true;
+                    continue;
+                }
+            }
+            if i + 1 < current.len() {
+                if let (AsmInstr::PushString(t), AsmInstr::Eq) = (&current[i], &current[i + 1]) {
+                    out.push(AsmInstr::EqStr(t.clone()));
+                    i += 2;
+                    changed = true;
+                    continue;
+                }
+            }
             if i + 2 < current.len() {
                 if let (AsmInstr::Push(a), AsmInstr::Push(b), op) =
                     (&current[i], &current[i + 1], &current[i + 2])
@@ -1609,6 +1801,11 @@ fn fixed_stack_effect(ins: &AsmInstr) -> Option<(usize, usize)> {
         IndexGet | PhaseAlong => (2, 1),
         SetField(..) | StoreGlobal(..) | StoreLocal(..) | Print | PrintNamed(..)
         | AssertTrue | AddGlobal(..) | AddLocal(..) => (1, 0),
+        CmpLocal(..) | CmpGlobal(..) | LocalEqStr(..) | GlobalEqStr(..) => (0, 1),
+        CmpLocalLocal(..) | CmpLocalLen(..) | LocalLen(..) => (0, 1),
+        IndexLocalLocal(..) | IndexGlobalGlobal(..) | IndexLocalGlobal(..)
+        | IndexGlobalLocal(..) => (0, 1),
+        EqStr(..) => (1, 1),
         Builtin(_, argc) => (*argc, 1),
         Neg | Abs | Sqrt | Sin | Cos | Tan | Asin | Acos | Atan | Sinh | Cosh | Tanh
         | Atanh | Exp | Ln | Ceil | Round | Sign | Conj | Re | Im | Arg | NormSq
@@ -2016,11 +2213,22 @@ pub fn verify_asm(instrs: &[AsmInstr]) -> Result<AsmReport, LangError> {
                     )));
                 }
             }
-            AsmInstr::AddGlobal(name) => {
+            AsmInstr::AddGlobal(name)
+            | AsmInstr::CmpGlobal(name, ..)
+            | AsmInstr::GlobalEqStr(name, _)
+            | AsmInstr::IndexGlobalGlobal(name, _)
+            | AsmInstr::IndexLocalGlobal(_, name) => {
                 if !global_stores.contains(name) {
                     return Err(verr(pc, format!(
-                        "ADD_GLOBAL references variable {name:?} that is never assigned by STORE_GLOBAL"
+                        "ADD_GLOBAL/CMP_GLOBAL references variable {name:?} that is never assigned by STORE_GLOBAL"
                     )));
+                }
+                if let AsmInstr::IndexGlobalGlobal(_, b) = ins {
+                    if !global_stores.contains(b) {
+                        return Err(verr(pc, format!(
+                            "INDEX_GG references variable {b:?} that is never assigned by STORE_GLOBAL"
+                        )));
+                    }
                 }
             }
             _ => {}
@@ -2067,7 +2275,11 @@ pub fn verify_asm(instrs: &[AsmInstr]) -> Result<AsmReport, LangError> {
                     return Err(verr(pc, "STORE_LOCAL outside function".to_string()));
                 }
             }
-            AsmInstr::LoadLocal(name) | AsmInstr::AddLocal(name) => {
+            AsmInstr::LoadLocal(name)
+            | AsmInstr::AddLocal(name)
+            | AsmInstr::CmpLocal(name, ..)
+            | AsmInstr::LocalEqStr(name, _)
+            | AsmInstr::LocalLen(name) => {
                 let Some(idx) = pc_to_func[pc] else {
                     return Err(verr(pc, match ins {
                         AsmInstr::AddLocal(_) => "ADD_LOCAL outside function".to_string(),
@@ -2077,6 +2289,46 @@ pub fn verify_asm(instrs: &[AsmInstr]) -> Result<AsmReport, LangError> {
                 if !func_locals[idx].contains(name) {
                     return Err(verr(pc, format!(
                         "LOAD_LOCAL/ADD_LOCAL references local variable {name:?} not declared by a parameter or STORE_LOCAL"
+                    )));
+                }
+            }
+            AsmInstr::CmpLocalLocal(a, _, b) | AsmInstr::CmpLocalLen(a, _, b) => {
+                let Some(idx) = pc_to_func[pc] else {
+                    return Err(verr(pc, "local comparison outside function".to_string()));
+                };
+                if !func_locals[idx].contains(a) || !func_locals[idx].contains(b) {
+                    return Err(verr(pc, format!(
+                        "LOCAL_CMP references local variable not declared by a parameter or STORE_LOCAL ({a:?}, {b:?})"
+                    )));
+                }
+            }
+            AsmInstr::IndexLocalLocal(a, b) | AsmInstr::IndexLocalGlobal(a, b) => {
+                let Some(idx) = pc_to_func[pc] else {
+                    return Err(verr(pc, "INDEX_L* outside function".to_string()));
+                };
+                if !func_locals[idx].contains(a) {
+                    return Err(verr(pc, format!(
+                        "INDEX_L* references local variable {a:?} not declared by a parameter or STORE_LOCAL"
+                    )));
+                }
+                if matches!(ins, AsmInstr::IndexLocalLocal(..)) && !func_locals[idx].contains(b) {
+                    return Err(verr(pc, format!(
+                        "INDEX_LL references local variable {b:?} not declared by a parameter or STORE_LOCAL"
+                    )));
+                }
+            }
+            AsmInstr::IndexGlobalLocal(a, b) => {
+                let Some(idx) = pc_to_func[pc] else {
+                    return Err(verr(pc, "INDEX_GL outside function".to_string()));
+                };
+                if !func_locals[idx].contains(b) {
+                    return Err(verr(pc, format!(
+                        "INDEX_GL references local variable {b:?} not declared by a parameter or STORE_LOCAL"
+                    )));
+                }
+                if !global_stores.contains(a) {
+                    return Err(verr(pc, format!(
+                        "INDEX_GL references global variable {a:?} that is never assigned by STORE_GLOBAL"
                     )));
                 }
             }
@@ -2164,12 +2416,20 @@ fn check_asm_token_count(op: &str, len: usize) -> Result<(), String> {
     };
     match op {
         "FIELD" | "REGION" | "FUNC" | "MAKE_STRUCT" => at_least(2),
-        "SNAPSHOT" | "MU" | "BUILTIN" | "CALL" => exact(3),
+        "SNAPSHOT" | "MU" | "BUILTIN" | "CALL" | "LOCAL_EQ" | "LOCAL_NE" | "LOCAL_LT"
+        | "LOCAL_LE" | "LOCAL_GT" | "LOCAL_GE" | "GLOBAL_EQ" | "GLOBAL_NE" | "GLOBAL_LT"
+        | "GLOBAL_LE" | "GLOBAL_GT" | "GLOBAL_GE" | "LOCAL_EQ_STR" | "GLOBAL_EQ_STR"
+        | "LOCAL_CMP_EQ" | "LOCAL_CMP_NE" | "LOCAL_CMP_LT" | "LOCAL_CMP_LE" | "LOCAL_CMP_GT"
+        | "LOCAL_CMP_GE" | "LOCAL_LEN_CMP_EQ" | "LOCAL_LEN_CMP_NE" | "LOCAL_LEN_CMP_LT"
+        | "LOCAL_LEN_CMP_LE" | "LOCAL_LEN_CMP_GT" | "LOCAL_LEN_CMP_GE" | "INDEX_LL"
+        | "INDEX_GG" | "INDEX_LG" | "INDEX_GL" => exact(3),
         "KAPPA" | "PUSH" | "PUSH_STRING" | "LOAD_FIELD" | "MAKE_ARRAY"
         | "SET_FIELD" | "LOAD_GLOBAL" | "LOAD_LOCAL" | "STORE_GLOBAL"
         | "ADD_GLOBAL" | "ADD_LOCAL"
         | "STORE_LOCAL" | "JMP" | "JZ" | "JNZ" | "LABEL" | "PRINT_NAMED"
-        | "PRINT_FIELD" | "PUSH_MU" | "PUSH_MASSFACTOR" | "PUSH_RCI" => exact(2),
+        | "PRINT_FIELD" | "PUSH_MU" | "PUSH_MASSFACTOR" | "PUSH_RCI" | "EQ_STR" | "LOCAL_LEN" => {
+            exact(2)
+        }
         "PARAM" => exact(3),
         "FLATTEN" | "PUSH_ENERGY" => range(2, 3),
         "UPDATE" => range(4, 5),
@@ -2277,6 +2537,60 @@ pub fn parse_asm(source: &str) -> Result<Vec<AsmInstr>, LangError> {
                 AsmInstr::Push(v)
             }
             "PUSH_STRING" => AsmInstr::PushString(need(&toks, 1, "string")?.to_string()),
+            "LOCAL_EQ" | "LOCAL_NE" | "LOCAL_LT" | "LOCAL_LE" | "LOCAL_GT" | "LOCAL_GE" => {
+                let kind = CmpKind::parse(&op["LOCAL_".len()..]).ok_or_else(|| line_err(format!("bad op {op}")))?;
+                let name = need(&toks, 1, "name")?.to_string();
+                let imm = parse_frac(need(&toks, 2, "immediate")?).map_err(|e| line_err(e.message))?;
+                AsmInstr::CmpLocal(name, kind, imm)
+            }
+            "GLOBAL_EQ" | "GLOBAL_NE" | "GLOBAL_LT" | "GLOBAL_LE" | "GLOBAL_GT" | "GLOBAL_GE" => {
+                let kind = CmpKind::parse(&op["GLOBAL_".len()..]).ok_or_else(|| line_err(format!("bad op {op}")))?;
+                let name = need(&toks, 1, "name")?.to_string();
+                let imm = parse_frac(need(&toks, 2, "immediate")?).map_err(|e| line_err(e.message))?;
+                AsmInstr::CmpGlobal(name, kind, imm)
+            }
+            "LOCAL_EQ_STR" => {
+                let name = need(&toks, 1, "name")?.to_string();
+                let v = need(&toks, 2, "string")?.to_string();
+                AsmInstr::LocalEqStr(name, v)
+            }
+            "GLOBAL_EQ_STR" => {
+                let name = need(&toks, 1, "name")?.to_string();
+                let v = need(&toks, 2, "string")?.to_string();
+                AsmInstr::GlobalEqStr(name, v)
+            }
+            "EQ_STR" => AsmInstr::EqStr(need(&toks, 1, "string")?.to_string()),
+            "LOCAL_CMP_EQ" | "LOCAL_CMP_NE" | "LOCAL_CMP_LT" | "LOCAL_CMP_LE" | "LOCAL_CMP_GT"
+            | "LOCAL_CMP_GE" => {
+                let kind = CmpKind::parse(&op["LOCAL_CMP_".len()..]).ok_or_else(|| line_err(format!("bad op {op}")))?;
+                let a = need(&toks, 1, "local a")?.to_string();
+                let b = need(&toks, 2, "local b")?.to_string();
+                AsmInstr::CmpLocalLocal(a, kind, b)
+            }
+            "LOCAL_LEN_CMP_EQ" | "LOCAL_LEN_CMP_NE" | "LOCAL_LEN_CMP_LT" | "LOCAL_LEN_CMP_LE"
+            | "LOCAL_LEN_CMP_GT" | "LOCAL_LEN_CMP_GE" => {
+                let kind = CmpKind::parse(&op["LOCAL_LEN_CMP_".len()..]).ok_or_else(|| line_err(format!("bad op {op}")))?;
+                let a = need(&toks, 1, "local a")?.to_string();
+                let b = need(&toks, 2, "local b")?.to_string();
+                AsmInstr::CmpLocalLen(a, kind, b)
+            }
+            "LOCAL_LEN" => AsmInstr::LocalLen(need(&toks, 1, "local")?.to_string()),
+            "INDEX_LL" => AsmInstr::IndexLocalLocal(
+                need(&toks, 1, "table local")?.to_string(),
+                need(&toks, 2, "index local")?.to_string(),
+            ),
+            "INDEX_GG" => AsmInstr::IndexGlobalGlobal(
+                need(&toks, 1, "table global")?.to_string(),
+                need(&toks, 2, "index global")?.to_string(),
+            ),
+            "INDEX_LG" => AsmInstr::IndexLocalGlobal(
+                need(&toks, 1, "table local")?.to_string(),
+                need(&toks, 2, "index global")?.to_string(),
+            ),
+            "INDEX_GL" => AsmInstr::IndexGlobalLocal(
+                need(&toks, 1, "table global")?.to_string(),
+                need(&toks, 2, "index local")?.to_string(),
+            ),
             "LOAD_FIELD" => AsmInstr::LoadField(need(&toks, 1, "field")?.to_string()),
             "MAKE_ARRAY" => {
                 let n = need(&toks, 1, "array length")?
@@ -2806,6 +3120,32 @@ pub fn run_asm(instrs: &[AsmInstr]) -> Result<VmResult, LangError> {
     run_asm_with_config(instrs, &VmConfig::from_env())
 }
 
+/// 与内建 `len` 相同的长度语义（供 LOCAL_LEN 超级指令复用）。
+fn value_len(v: &Value) -> Result<usize, String> {
+    match v {
+        Value::String(s) => Ok(s.char_len()),
+        Value::Array(a) => Ok(a.len()),
+        Value::Struct(_, f) => Ok(f.len()),
+        Value::Tensor(t) => Ok(t.data.len()),
+        Value::Phase(p) => Ok(p.direction.len()),
+        Value::Section { normal, .. } => Ok(normal.len()),
+        Value::Number(_) => Err("len is not defined for a scalar number".to_string()),
+    }
+}
+
+fn compare_values(a: &Value, b: &Value, kind: CmpKind) -> Result<Value, LangError> {
+    use std::cmp::Ordering;
+    let out = match kind {
+        CmpKind::Eq => *a == *b,
+        CmpKind::Ne => *a != *b,
+        CmpKind::Lt => ops::order_values(a, b).map_err(LangError::new)? == Ordering::Less,
+        CmpKind::Le => ops::order_values(a, b).map_err(LangError::new)? != Ordering::Greater,
+        CmpKind::Gt => ops::order_values(a, b).map_err(LangError::new)? == Ordering::Greater,
+        CmpKind::Ge => ops::order_values(a, b).map_err(LangError::new)? != Ordering::Less,
+    };
+    Ok(Value::bool(out))
+}
+
 pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmResult, LangError> {
     let mut labels: BTreeMap<String, usize> = BTreeMap::new();
     let mut funcs: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -2855,12 +3195,28 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
     let mut frames: Vec<Frame> = Vec::new();
     let mut pc = 0usize;
     let mut executed = 0usize;
+    // 可选执行剖面：LUCK_PROFILE=1 时按 pc 统计执行次数，结束时输出热指令到 stderr。
+    let profile = std::env::var("LUCK_PROFILE").is_ok();
+    let mut pc_counts: Vec<u64> = if profile { vec![0; instrs.len()] } else { Vec::new() };
     let default_field = "flow".to_string();
 
     let err = |msg: String| LangError::new(msg);
 
     while pc < instrs.len() {
+        // LABEL 在运行时只是空操作：直接跳过，不占指令计数也不走 dispatch。
+        while matches!(instrs[pc], AsmInstr::Label(_)) {
+            pc += 1;
+            if pc >= instrs.len() {
+                break;
+            }
+        }
+        if pc >= instrs.len() {
+            break;
+        }
         executed += 1;
+        if profile {
+            pc_counts[pc] += 1;
+        }
         if executed > config.max_steps {
             return Err(err(format!(
                 "execution step limit exceeded ({} instructions); set LUCK_MAX_STEPS to raise",
@@ -3140,6 +3496,102 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                     let old = slot.clone();
                     *slot = ops::add_values(old, rhs).map_err(LangError::new)?;
                 }
+            }
+            AsmInstr::CmpLocal(name, kind, imm) => {
+                let frame = frames.last().ok_or_else(|| err("LOCAL_CMP outside function".to_string()))?;
+                let v = frame
+                    .locals
+                    .get(name)
+                    .ok_or_else(|| err(format!("unknown local variable {name:?}")))?;
+                stack.push(compare_values(v, &Value::Number(imm.clone()), *kind)?);
+            }
+            AsmInstr::CmpGlobal(name, kind, imm) => {
+                let v = globals
+                    .get(name)
+                    .ok_or_else(|| err(format!("unknown variable {name:?}")))?;
+                stack.push(compare_values(v, &Value::Number(imm.clone()), *kind)?);
+            }
+            AsmInstr::LocalEqStr(name, lit) => {
+                let frame = frames.last().ok_or_else(|| err("LOAD_LOCAL outside function".to_string()))?;
+                let v = frame
+                    .locals
+                    .get(name)
+                    .ok_or_else(|| err(format!("unknown local variable {name:?}")))?;
+                stack.push(Value::bool(*v == Value::string(lit.clone())));
+            }
+            AsmInstr::GlobalEqStr(name, lit) => {
+                let v = globals
+                    .get(name)
+                    .ok_or_else(|| err(format!("unknown variable {name:?}")))?;
+                stack.push(Value::bool(*v == Value::string(lit.clone())));
+            }
+            AsmInstr::EqStr(lit) => {
+                let v = pop_value(&mut stack)?;
+                stack.push(Value::bool(v == Value::string(lit.clone())));
+            }
+            AsmInstr::CmpLocalLocal(a, kind, b) => {
+                let frame = frames.last().ok_or_else(|| err("LOCAL_CMP outside function".to_string()))?;
+                let va = frame
+                    .locals
+                    .get(a)
+                    .ok_or_else(|| err(format!("unknown local variable {a:?}")))?;
+                let vb = frame
+                    .locals
+                    .get(b)
+                    .ok_or_else(|| err(format!("unknown local variable {b:?}")))?;
+                stack.push(compare_values(va, vb, *kind)?);
+            }
+            AsmInstr::CmpLocalLen(a, kind, b) => {
+                let frame = frames.last().ok_or_else(|| err("LOCAL_LEN_CMP outside function".to_string()))?;
+                let va = frame
+                    .locals
+                    .get(a)
+                    .ok_or_else(|| err(format!("unknown local variable {a:?}")))?;
+                let vb = frame
+                    .locals
+                    .get(b)
+                    .ok_or_else(|| err(format!("unknown local variable {b:?}")))?;
+                let n = value_len(vb).map_err(LangError::new)?;
+                stack.push(compare_values(va, &Value::Number(Fraction::from_i128(n as i128)), *kind)?);
+            }
+            AsmInstr::IndexLocalLocal(a, b)
+            | AsmInstr::IndexGlobalGlobal(a, b)
+            | AsmInstr::IndexLocalGlobal(a, b)
+            | AsmInstr::IndexGlobalLocal(a, b) => {
+                let lookup = |name: &str, local: bool| -> Result<Value, LangError> {
+                    if local {
+                        let frame = frames.last().ok_or_else(|| err(format!("unknown local variable {name:?}")))?;
+                        frame
+                            .locals
+                            .get(name)
+                            .cloned()
+                            .ok_or_else(|| err(format!("unknown local variable {name:?}")))
+                    } else {
+                        globals
+                            .get(name)
+                            .cloned()
+                            .ok_or_else(|| err(format!("unknown variable {name:?}")))
+                    }
+                };
+                let (ta, tb) = match ins {
+                    AsmInstr::IndexLocalLocal(..) => (true, true),
+                    AsmInstr::IndexGlobalGlobal(..) => (false, false),
+                    AsmInstr::IndexLocalGlobal(..) => (true, false),
+                    _ => (false, true),
+                };
+                let table = lookup(a, ta)?;
+                let index = lookup(b, tb)?;
+                let out = ops::index_value(table, index).map_err(LangError::new)?;
+                stack.push(out);
+            }
+            AsmInstr::LocalLen(name) => {
+                let frame = frames.last().ok_or_else(|| err("LOCAL_LEN outside function".to_string()))?;
+                let v = frame
+                    .locals
+                    .get(name)
+                    .ok_or_else(|| err(format!("unknown local variable {name:?}")))?;
+                let n = value_len(v).map_err(LangError::new)?;
+                stack.push(Value::Number(Fraction::from_i128(n as i128)));
             }
             AsmInstr::StoreGlobal(name) => {
                 let v = pop_value(&mut stack)?;
@@ -3986,6 +4438,20 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
         return Err(err("function did not return".to_string()));
     }
 
+    if profile {
+        let mut rows: Vec<(u64, usize)> = pc_counts
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| **c > 0)
+            .map(|(pc, c)| (*c, pc))
+            .collect();
+        rows.sort_by(|a, b| b.0.cmp(&a.0));
+        rows.truncate(400);
+        eprintln!("-- LUCK_PROFILE top instructions (count pc instruction) --");
+        for (c, pc) in rows {
+            eprintln!("{c}\t{pc}\t{}", render_asm(&instrs[pc..pc + 1]));
+        }
+    }
     Ok(VmResult { fields, snapshots, mus, cost, steps,
         instructions: executed, outputs, warnings, ledger })
 }
