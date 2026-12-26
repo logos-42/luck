@@ -39,11 +39,24 @@ TMP=$(mktemp -d 2>/dev/null || mktemp -d -t luck-install)
 cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT INT TERM
 
+download() {
+    if [ "$FETCH" = "curl -fsSL" ]; then
+        curl -fsSL --connect-timeout 20 "$1" -o "$TMP/luck.tar.gz"
+    else
+        wget -qO "$TMP/luck.tar.gz" "$1"
+    fi
+}
 say "Downloading Luck ($URL)"
-if [ "$FETCH" = "curl -fsSL" ]; then
-    curl -fsSL "$URL" -o "$TMP/luck.tar.gz" || die "download failed: $URL"
-else
-    wget -qO "$TMP/luck.tar.gz" "$URL" || die "download failed: $URL"
+if ! download "$URL"; then
+    REST=${REPO_URL#https://github.com/}
+    REST=${REST%.git}
+    if [ -n "${REST:-}" ] && [ "$REST" != "$REPO_URL" ] && [ -z "${LUCK_TARBALL_URL:-}" ]; then
+        ALT="https://codeload.github.com/$REST/tar.gz/$REF"
+        say "Retrying via $ALT"
+        download "$ALT" || die "download failed: $URL and $ALT"
+    else
+        die "download failed: $URL"
+    fi
 fi
 tar -xzf "$TMP/luck.tar.gz" -C "$TMP" || die "extract failed"
 SRC=$(find "$TMP" -maxdepth 1 -mindepth 1 -type d | head -n 1)
