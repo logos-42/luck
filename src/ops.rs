@@ -469,6 +469,9 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
     if crate::pnp_math::is_builtin(name) {
         return crate::pnp_math::call(name, args);
     }
+    if crate::energy::is_builtin(name) {
+        return crate::energy::call(name, args);
+    }
     match name {
         // 文件 I/O 与进程环境（自举编译器需要读源文件、写产物）
         "read_file" => {

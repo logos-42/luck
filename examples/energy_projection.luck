@@ -1,0 +1,84 @@
+# 整数 = 几何能量的投影（参考 P=NP 能量/相位/尺度口径 + 算术张量几何 ATG）。
+# 格点胞腔：dim = 尺度 k（比特数），volume = 2^k，能量 E = 条数，相位 p = E/volume。
+# energy_of_int(n) 把整数 n 实现为带方向符号的 |n| 条单位能量（最小胞腔）。
+
+let a = energy_of_int(3)
+assert a.value == 3
+assert a.bars == 3
+assert a.sign == 1
+assert a.dim == 2
+assert a.volume == 4
+assert a.phase == 3/4
+assert a.exact_cell == 0
+assert energy_project(a) == 3
+assert energy_bars(a) == 3
+assert energy_sign(a) == 1
+assert energy_dim(a) == 2
+assert energy_volume(a) == 4
+assert energy_phase(a) == 3/4
+# P=NP 恒等式：能量 = 体积 × 相位
+assert energy_volume(a) * energy_phase(a) == energy_bars(a)
+
+# 加法 = 不相交格点能量的并合（条数相加）
+let b = energy_of_int(5)
+let c = energy_add(a, b)
+assert energy_project(c) == 8
+assert c.bars == 8
+assert c.dim == 3
+assert c.volume == 8
+assert c.phase == 1
+assert c.exact_cell == 1
+
+# 减法 = 反向条数抵消；能量几何带方向符号
+let d = energy_sub(a, b)
+assert energy_project(d) == -2
+assert d.sign == -1
+assert d.bars == 2
+# 减法保留并合时的最大胞腔尺度（dim 由 max(父胞腔, ceil_log2 条数) 决定）
+assert d.dim == 3
+assert d.volume == 8
+assert d.phase == 1/4
+let cancel = energy_add(a, energy_of_int(-3))
+assert energy_project(cancel) == 0
+assert cancel.sign == 0
+assert cancel.bars == 0
+assert cancel.phase == 0
+
+# 乘法 = 张量积（ATG wire product / P=NP 不相交块）：
+# 索引大小相乘、尺度（log2 代价）相加、相位相乘、能量相乘
+let t = energy_tensor(a, b)
+assert energy_project(t) == 15
+assert t.bars == 15
+assert t.dim == 5
+assert t.volume == 32
+assert t.phase == 15/32
+assert energy_phase(t) == energy_phase(a) * energy_phase(b)
+assert energy_volume(t) == energy_volume(a) * energy_volume(b)
+# 整数乘法经几何投影落地：project(tensor(a,b)) = project(a) * project(b)
+assert energy_project(t) == energy_project(a) * energy_project(b)
+assert energy_project(energy_tensor(energy_of_int(-3), energy_of_int(4))) == -12
+
+# 事件面劈分（P=NP event_measure_split）：能量可加、相位在胞腔内可加
+let parts = energy_branch(c, 3)
+assert energy_project(parts[0]) == 3
+assert energy_project(parts[1]) == 5
+assert energy_project(parts[0]) + energy_project(parts[1]) == energy_project(c)
+assert energy_phase(parts[0]) + energy_phase(parts[1]) == energy_phase(c)
+assert energy_dim(parts[0]) == energy_dim(c)
+assert energy_dim(parts[1]) == energy_dim(c)
+
+# 索引比特成本（ATG：log2 索引大小；P=NP 边界 indexCost = |S| = log2 2^|S|）
+assert energy_index_cost(1) == 0
+assert energy_index_cost(2) == 1
+assert energy_index_cost(3) == 2
+assert energy_index_cost(4) == 2
+assert energy_index_cost(8) == 3
+
+# 共享索引线代价：cost = 凸包半周长 × log2(索引大小)
+# 两点线（距离 1、索引大小 2^k 的胞腔）代价恰为 k；三点单位三角形半周长 3/2
+assert energy_wire_cost(1, 8) == 3
+assert energy_wire_cost(1, c) == 3
+assert energy_wire_cost(3/2, energy_of_int(8)) == 9/2
+assert energy_wire_cost(2, 16) == 8
+
+print "能量投影算术通过"

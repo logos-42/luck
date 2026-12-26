@@ -670,6 +670,9 @@ pub fn builtin_arity(name: &str) -> Option<usize> {
     if let Some(n) = crate::pnp_math::arity(name) {
         return Some(n);
     }
+    if let Some(n) = crate::energy::arity(name) {
+        return Some(n);
+    }
     match name {
         "abs" | "closure" | "threshold" | "spinor_sign" | "floor"
         | "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan"

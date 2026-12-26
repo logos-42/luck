@@ -2381,3 +2381,17 @@ fn native_rust_backend_subset_smoke() {
     // 不在原生子集内的构造应显式报错而不是静默降级
     assert!(compile_source("let p = phase(1)\n", "rust").is_err());
 }
+
+#[test]
+fn energy_projection_arithmetic_and_tensor_geometry() {
+    // 整数=几何能量投影：加法并合、减法抵消、乘法张量积、事件劈分、
+    // P=NP 能量=体积×相位，以及 ATG 共享索引代价公式。
+    let src = "let a = energy_of_int(3)\nlet b = energy_of_int(5)\nlet t = energy_tensor(a, b)\nassert energy_project(energy_add(a, b)) == 8\nassert energy_project(energy_sub(a, b)) == -2\nassert energy_project(t) == 15\nassert t.dim == 5\nassert t.phase == 15/32\nassert energy_phase(t) == energy_phase(a) * energy_phase(b)\nassert energy_wire_cost(3/2, energy_of_int(8)) == 9/2\nassert energy_volume(t) == 32\nprint energy_project(t)\n";
+    let res = run(src);
+    let out = res.outputs.join("\n");
+    assert!(out.contains("15"), "{out}");
+    // 非整数不能提升为能量投影；负能量不能劈分；越界索引报错。
+    assert!(run_source("let x = energy_of_int(1/2)\n").is_err());
+    assert!(run_source("let p = energy_branch(energy_of_int(3), 5)\n").is_err());
+    assert!(run_source("let p = energy_branch(energy_of_int(-3), 1)\n").is_err());
+}

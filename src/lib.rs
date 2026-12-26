@@ -8,6 +8,7 @@ pub mod asm;
 pub mod ast;
 pub mod cache;
 pub mod constfold;
+pub mod energy;
 pub mod fraction;
 pub mod holo;
 pub mod rustgen;

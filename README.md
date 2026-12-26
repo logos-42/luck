@@ -21,7 +21,23 @@ CLI around a deterministic VM and verifiable assembly backend.
 - **Math**: geometry, determinants, tensors, metrics, spectral/mass calculations,
   PDEs, four-force sectors, phase bottom layer (`phase_canon`, `phase_winding`,
   `phase_order`, `phase_quantized`, `phase_majorana`, `phase_conj`, `phase_diff`,
-  `flavor_osc`), and P-NP finite structures.
+  `flavor_osc`), P-NP finite structures, and the **integer-as-geometric-energy
+  projection** layer (`src/energy.rs`, from P-NP energy/phase/scale and
+  arithmetic tensor geometry): a geometric cell has scale `dim = k`,
+  `volume = 2^k`, energy `bars` (count of unit energy bars), phase
+  `p = bars / volume`, and `energy = volume * p`. `energy_of_int(n)` lifts an
+  integer to its minimal cell geometry, `energy_project(g)` projects it back
+  to `sign * bars`; `energy_add`/`energy_sub` combine/cancel bars on disjoint
+  cells (P-NP event additivity), `energy_tensor` is the tensor product
+  (energy multiplies, scale/log-cost adds, phase multiplies), `energy_branch`
+  is the P-NP event split `E = E_left + E_right`, and
+  `energy_index_cost` / `energy_wire_cost` implement the ATG shared-index cost
+  `half_perimeter * log2(index size)` using exact cell bits `dim = log2(2^dim)`
+  (2-point line: distance × log2 d; unit triangle half-perimeter 3/2).
+  Boundary: internal `Number` stays an exact rational for speed; the geometric
+  layer is an exact algebraic readout (`examples/energy_projection.luck`), with
+  Euclidean square-roots not evaluated (half-perimeter is supplied as an exact
+  rational) and `dim <= 120`.
 - **Runtime**: static analysis, constant-folding optimization, a verifiable
   Luck-ASM backend, and resource limits. Strings and arrays are reference-counted
   (O(1) clone); string indexing is O(1) after a lazy char-offset table; the

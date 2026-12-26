@@ -17,7 +17,20 @@ Luck 用于数学建模、形式验证与语言实验，**不是**通用工程�
 - **语言**：变量与控制流、函数、数组、结构体、张量、模块，以及引力控制与相位扇区语句。
 - **数学**：几何、行列式、张量、度规、谱与质量计算、PDE、四力扇区、相位底层
   （`phase_canon`、`phase_winding`、`phase_order`、`phase_quantized`、
-  `phase_majorana`、`phase_conj`、`phase_diff`、`flavor_osc`）与 P-NP 有限结构。
+  `phase_majorana`、`phase_conj`、`phase_diff`、`flavor_osc`）、P-NP 有限结构，
+  以及**整数=几何能量投影**层（`src/energy.rs`，取自 P-NP 能量/相位/尺度口径与
+  算术张量几何）：几何胞腔有尺度 `dim = k`、体积 `volume = 2^k`、能量条数
+  `bars`、相位 `p = bars / volume`，恒有 `能量 = 体积 × 相位`。
+  `energy_of_int(n)` 把整数提升为最小胞腔几何，`energy_project(g)` 投影回
+  `sign * bars`；`energy_add`/`energy_sub` 做不相交格点上的并合/反向抵消
+  （P-NP 事件可加性），`energy_tensor` 是张量积（能量相乘、尺度/log 代价相加、
+  相位相乘），`energy_branch` 是 P-NP 事件面劈分 `E = E_left + E_right`，
+  `energy_index_cost` / `energy_wire_cost` 实现算术张量几何的共享索引代价
+  `半周长 × log2(索引大小)`（用胞腔比特尺度 `dim = log2(2^dim)` 精确计算；
+  两点线 = 距离 × log2 d，单位三角形半周长 3/2）。
+  边界：内部 `Number` 仍用精确有理数以保证速度，几何层是精确代数读出层
+  （`examples/energy_projection.luck`）；欧氏开方不计算（半周长由调用者给精确
+  有理数），`dim <= 120`。
 - **运行时**：静态分析、常量折叠优化、可验证 Luck-ASM 后端、资源限制。字符串与数组
   引用计数共享（克隆 O(1)）；字符串下标首次访问后 O(1)；编译器把 `x = x + ...`
   链下降为就地 `ADD_GLOBAL`/`ADD_LOCAL`。在栈式 VM 上自编译 `luckc.luck` 约 0.08 秒（444,500 条 VM 指令，落在默认
