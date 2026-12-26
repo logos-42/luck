@@ -681,7 +681,35 @@ pub fn emit_rust_typed(program: &[Stmt]) -> Result<String, String> {
         s.push_str(&format!("        l_str_of({}),\n", rust_str_escape(l)));
     }
     s.push_str("    ];\n    let _ = LITS.set(v);\n}\n");
-    s.push_str("fn main() {\n    lits_init();\n    let mut st = State::new();\n    if let Err(e) = st.run() {\n        eprintln!(\"error: {e}\");\n        std::process::exit(1);\n    }\n}\n");
+    s.push_str(r#"fn main() {
+    lits_init();
+    if std::env::var("LUCK_SERVE").unwrap_or_default() == "1" {
+        use std::io::{BufRead, Write};
+        let stdin = std::io::stdin();
+        for line in stdin.lock().lines() {
+            let line = match line { Ok(l) => l, Err(_) => break };
+            if line.is_empty() { continue; }
+            let mut it = line.splitn(2, '\t');
+            let src = it.next().unwrap_or("");
+            let out = it.next().unwrap_or("");
+            std::env::set_var("LUCK_SRC", src);
+            std::env::set_var("LUCK_OUT", out);
+            let mut st = State::new();
+            match st.run() {
+                Ok(()) => println!("OK"),
+                Err(e) => println!("ERR {e}"),
+            }
+            let _ = std::io::stdout().flush();
+        }
+        return;
+    }
+    let mut st = State::new();
+    if let Err(e) = st.run() {
+        eprintln!("error: {e}");
+        std::process::exit(1);
+    }
+}
+"#);
     Ok(s)
 }
 
