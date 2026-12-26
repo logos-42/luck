@@ -113,6 +113,15 @@ pub enum AsmInstr {
     EnergyMin,
     MinEnergyBudget,
     Rank2MassSq,
+    LorentzForce,
+    LorentzPower,
+    ChargeFlux,
+    WilsonLoop,
+    Hypercharge,
+    WeakCharge,
+    ColorSinglet,
+    ColorTriality,
+    TidalGradient,
     Eq,
     Ne,
     Lt,
@@ -268,6 +277,15 @@ impl AsmInstr {
             AsmInstr::EnergyMin => "ENERGY_MIN".to_string(),
             AsmInstr::MinEnergyBudget => "MIN_ENERGY_BUDGET".to_string(),
             AsmInstr::Rank2MassSq => "RANK2_MASS_SQ".to_string(),
+            AsmInstr::LorentzForce => "LORENTZ_FORCE".to_string(),
+            AsmInstr::LorentzPower => "LORENTZ_POWER".to_string(),
+            AsmInstr::ChargeFlux => "CHARGE_FLUX".to_string(),
+            AsmInstr::WilsonLoop => "WILSON_LOOP".to_string(),
+            AsmInstr::Hypercharge => "HYPERCHARGE".to_string(),
+            AsmInstr::WeakCharge => "WEAK_CHARGE".to_string(),
+            AsmInstr::ColorSinglet => "COLOR_SINGLET".to_string(),
+            AsmInstr::ColorTriality => "COLOR_TRIALITY".to_string(),
+            AsmInstr::TidalGradient => "TIDAL_GRADIENT".to_string(),
             AsmInstr::Eq => "EQ".to_string(),
             AsmInstr::Ne => "NE".to_string(),
             AsmInstr::Lt => "LT".to_string(),
@@ -523,6 +541,10 @@ impl<'a> Compiler<'a> {
                 self.emit(AsmInstr::AssertField(name.clone(), op == "==", values.clone()));
             }
             Stmt::Repeat { count, body, .. } => {
+                // 0 次重复不执行块体（旧实现是 do-while 计数，repeat 0 会下溢成死循环）。
+                if *count == 0 {
+                    return Ok(());
+                }
                 let tmp = format!("__rep_{}", self.temp_id);
                 self.temp_id += 1;
                 self.emit(AsmInstr::Push(Fraction::from_i128(*count as i128)));
@@ -1038,6 +1060,54 @@ impl<'a> Compiler<'a> {
                         _ => unreachable!(),
                     });
                 }
+                "lorentz_force" => {
+                    if args.len() != 10 {
+                        return Err(LangError::at(*line, "lorentz_force expects 10 arguments".to_string()));
+                    }
+                    for arg in args {
+                        self.compile_expr(arg)?;
+                    }
+                    self.emit(AsmInstr::LorentzForce);
+                }
+                "lorentz_power" => {
+                    if args.len() != 7 {
+                        return Err(LangError::at(*line, "lorentz_power expects 7 arguments".to_string()));
+                    }
+                    for arg in args {
+                        self.compile_expr(arg)?;
+                    }
+                    self.emit(AsmInstr::LorentzPower);
+                }
+                "charge_flux" | "wilson_loop" => {
+                    if args.len() != 1 {
+                        return Err(LangError::at(*line, format!("{name} expects 1 argument")));
+                    }
+                    self.compile_expr(&args[0])?;
+                    self.emit(if name == "charge_flux" { AsmInstr::ChargeFlux } else { AsmInstr::WilsonLoop });
+                }
+                "hypercharge" | "weak_charge" => {
+                    if args.len() != 2 {
+                        return Err(LangError::at(*line, format!("{name} expects 2 arguments")));
+                    }
+                    for arg in args {
+                        self.compile_expr(arg)?;
+                    }
+                    self.emit(if name == "hypercharge" { AsmInstr::Hypercharge } else { AsmInstr::WeakCharge });
+                }
+                "color_singlet" | "color_triality" | "tidal_gradient" => {
+                    if args.len() != 3 {
+                        return Err(LangError::at(*line, format!("{name} expects 3 arguments")));
+                    }
+                    for arg in args {
+                        self.compile_expr(arg)?;
+                    }
+                    self.emit(match name.as_str() {
+                        "color_singlet" => AsmInstr::ColorSinglet,
+                        "color_triality" => AsmInstr::ColorTriality,
+                        "tidal_gradient" => AsmInstr::TidalGradient,
+                        _ => unreachable!(),
+                    });
+                }
                 "min_energy_budget" => {
                     if args.len() != 5 {
                         return Err(LangError::at(*line, "min_energy_budget expects 5 arguments"));
@@ -1480,17 +1550,21 @@ fn fixed_stack_effect(ins: &AsmInstr) -> Option<(usize, usize)> {
         Neg | Abs | Sqrt | Sin | Cos | Tan | Asin | Acos | Atan | Sinh | Cosh | Tanh
         | Atanh | Exp | Ln | Ceil | Round | Sign | Conj | Re | Im | Arg | NormSq
         | CisTurns | SpinorU | GordonXX | Closure | SpinorSign | Threshold | Floor
-        | Not => (1, 1),
+        | ChargeFlux | WilsonLoop | Not => (1, 1),
         Add | Sub | Mul | Div | Mod | PowOp | Min | Max | Atan2 | Complex | Polar
         | Gamma | Rapidity | GordonTx | GordonDet | Norm2 | Pass3 | Capacity | GordonTT
-        | MinDepth | Pow | And | Or | Eq | Ne | Lt | Le | Gt | Ge => (2, 1),
+        | MinDepth | Pow | Hypercharge | WeakCharge | And | Or | Eq | Ne | Lt | Le | Gt
+        | Ge => (2, 1),
         NewtonianPhi | EscapeVelocity | OrbitalVelocity | SchwarzschildRadius | Norm3
-        | ProperTime | FlowDeviation | DefectMu | FreqDepth => (3, 1),
+        | ProperTime | FlowDeviation | DefectMu | FreqDepth | ColorSinglet | ColorTriality
+        | TidalGradient => (3, 1),
         Dot2 | Dist2 | Cross2 | GramDet2 | LorentzT | LorentzX | Det2 | HoloOk
         | EnergyMin | GordonProperTime | Rank2MassSq => (4, 1),
         MinkowskiDot1 | GeodesicInterval | MinEnergyBudget => (5, 1),
         Dot3 | Dist3 | CrossX | CrossY | CrossZ => (6, 1),
+        LorentzPower => (7, 1),
         Det3 | MinkowskiDot4 => (9, 1),
+        LorentzForce => (10, 1),
         Det4 => (16, 1),
         Jmp(..) | Jz(..) | Jnz(..) | Call(..) | Ret | Halt | DetN | DotN => return None,
     })
@@ -2039,7 +2113,10 @@ fn check_asm_token_count(op: &str, len: usize) -> Result<(), String> {
         | "SPINOR_SIGN" | "THRESHOLD" | "FLOOR" | "PASS3" | "POW" | "DET2"
         | "PROPER_TIME" | "FLOW_DEVIATION" | "GORDON_TT" | "GORDON_PROPER_TIME"
         | "DEFECT_MU" | "CAPACITY" | "HOLO_OK" | "MIN_DEPTH" | "FREQ_DEPTH"
-        | "ENERGY_MIN" | "MIN_ENERGY_BUDGET" | "RANK2_MASS_SQ" | "EQ" | "NE"
+        | "ENERGY_MIN" | "MIN_ENERGY_BUDGET" | "RANK2_MASS_SQ" | "LORENTZ_FORCE"
+        | "LORENTZ_POWER" | "CHARGE_FLUX" | "WILSON_LOOP" | "HYPERCHARGE"
+        | "WEAK_CHARGE" | "COLOR_SINGLET" | "COLOR_TRIALITY" | "TIDAL_GRADIENT"
+        | "EQ" | "NE"
         | "LT" | "LE" | "GT" | "GE" | "NOT" | "AND" | "OR" | "RET" | "HALT"
         | "PRINT" | "ASSERT_TRUE" | "PUSH_COST" | "PUSH_STEPS" | "PUSH_KAPPA" => {
             exact(1)
@@ -2229,6 +2306,15 @@ pub fn parse_asm(source: &str) -> Result<Vec<AsmInstr>, LangError> {
             "ENERGY_MIN" => AsmInstr::EnergyMin,
             "MIN_ENERGY_BUDGET" => AsmInstr::MinEnergyBudget,
             "RANK2_MASS_SQ" => AsmInstr::Rank2MassSq,
+            "LORENTZ_FORCE" => AsmInstr::LorentzForce,
+            "LORENTZ_POWER" => AsmInstr::LorentzPower,
+            "CHARGE_FLUX" => AsmInstr::ChargeFlux,
+            "WILSON_LOOP" => AsmInstr::WilsonLoop,
+            "HYPERCHARGE" => AsmInstr::Hypercharge,
+            "WEAK_CHARGE" => AsmInstr::WeakCharge,
+            "COLOR_SINGLET" => AsmInstr::ColorSinglet,
+            "COLOR_TRIALITY" => AsmInstr::ColorTriality,
+            "TIDAL_GRADIENT" => AsmInstr::TidalGradient,
             "EQ" => AsmInstr::Eq,
             "NE" => AsmInstr::Ne,
             "LT" => AsmInstr::Lt,
@@ -3465,6 +3551,96 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                 let a = pop_num(&mut stack)?;
                 let det = a * d - b * c;
                 stack.push(Value::Number(det.norm_sq()));
+            }
+            AsmInstr::LorentzForce => {
+                let a = pop_n(&mut stack, 10)?;
+                let e = [a[1].clone(), a[2].clone(), a[3].clone()];
+                let b = [a[4].clone(), a[5].clone(), a[6].clone()];
+                let v = [a[7].clone(), a[8].clone(), a[9].clone()];
+                let f = crate::sectors::lorentz_force(&a[0], &e, &b, &v);
+                stack.push(Value::Array(f.into_iter().map(Value::Number).collect()));
+            }
+            AsmInstr::LorentzPower => {
+                let a = pop_n(&mut stack, 7)?;
+                let e = [a[1].clone(), a[2].clone(), a[3].clone()];
+                let v = [a[4].clone(), a[5].clone(), a[6].clone()];
+                stack.push(Value::Number(crate::sectors::lorentz_power(&a[0], &e, &v)));
+            }
+            AsmInstr::ChargeFlux => {
+                let field = pop_value(&mut stack)?;
+                let xs = match field {
+                    Value::Array(items) => items
+                        .into_iter()
+                        .map(|v| v.into_number().map_err(LangError::new))
+                        .collect::<Result<Vec<_>, _>>()?,
+                    other => {
+                        return Err(err(format!(
+                            "CHARGE_FLUX requires a numeric array, got {}",
+                            other.type_name()
+                        )))
+                    }
+                };
+                stack.push(Value::Number(
+                    crate::sectors::charge_flux(&xs).map_err(LangError::new)?,
+                ));
+            }
+            AsmInstr::WilsonLoop => {
+                let turns = pop_value(&mut stack)?;
+                let xs = match turns {
+                    Value::Array(items) => items
+                        .into_iter()
+                        .map(|v| v.into_number().map_err(LangError::new))
+                        .collect::<Result<Vec<_>, _>>()?,
+                    other => {
+                        return Err(err(format!(
+                            "WILSON_LOOP requires a numeric array, got {}",
+                            other.type_name()
+                        )))
+                    }
+                };
+                stack.push(Value::Number(
+                    crate::sectors::wilson_loop(&xs).map_err(LangError::new)?,
+                ));
+            }
+            AsmInstr::Hypercharge => {
+                let t3 = pop_num(&mut stack)?;
+                let q = pop_num(&mut stack)?;
+                stack.push(Value::Number(crate::sectors::hypercharge(q, t3)));
+            }
+            AsmInstr::WeakCharge => {
+                let y = pop_num(&mut stack)?;
+                let t3 = pop_num(&mut stack)?;
+                stack.push(Value::Number(
+                    crate::sectors::weak_charge(t3, y).map_err(LangError::new)?,
+                ));
+            }
+            AsmInstr::ColorSinglet => {
+                let a = pop_n(&mut stack, 3)?;
+                let (r, g, b) = (
+                    a[0].to_i128_exact().ok_or_else(|| err("COLOR_SINGLET requires exact integers".to_string()))?,
+                    a[1].to_i128_exact().ok_or_else(|| err("COLOR_SINGLET requires exact integers".to_string()))?,
+                    a[2].to_i128_exact().ok_or_else(|| err("COLOR_SINGLET requires exact integers".to_string()))?,
+                );
+                stack.push(Value::bool(crate::sectors::color_singlet(r, g, b)));
+            }
+            AsmInstr::ColorTriality => {
+                let a = pop_n(&mut stack, 3)?;
+                let (r, g, b) = (
+                    a[0].to_i128_exact().ok_or_else(|| err("COLOR_TRIALITY requires exact integers".to_string()))?,
+                    a[1].to_i128_exact().ok_or_else(|| err("COLOR_TRIALITY requires exact integers".to_string()))?,
+                    a[2].to_i128_exact().ok_or_else(|| err("COLOR_TRIALITY requires exact integers".to_string()))?,
+                );
+                stack.push(Value::Number(Fraction::from_i128(
+                    crate::sectors::color_triality(r, g, b),
+                )));
+            }
+            AsmInstr::TidalGradient => {
+                let d = pop_num(&mut stack)?;
+                let v2 = pop_num(&mut stack)?;
+                let v1 = pop_num(&mut stack)?;
+                stack.push(Value::Number(
+                    crate::sectors::tidal_gradient(&v1, &v2, &d).map_err(LangError::new)?,
+                ));
             }
             AsmInstr::Not => {
                 let a = pop_num(&mut stack)?;

@@ -418,6 +418,9 @@ fn complex_sum_phases(phases: Vec<PhaseValue>, weights: Vec<f64>, normals: Optio
 }
 
 pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
+    if crate::sectors::is_builtin(name) {
+        return crate::sectors::call(name, args);
+    }
     if crate::pnp_math::is_builtin(name) {
         return crate::pnp_math::call(name, args);
     }

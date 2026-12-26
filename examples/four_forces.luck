@@ -1,0 +1,90 @@
+# four_forces.luck — 流动空间本体下的四力规范扇区
+#
+# 本体：单一空间流场 C。四种基本相互作用都是同一流场的「读出扇区」：
+#   引力 = 流动不均匀（GCA/TD 的 flatten/energy/mu + Gordon 度规 + 流动剪切）
+#   电磁 = U(1) 相位扇区（电荷 = div C，E = -∂t C，洛伦兹力，规范不变回路）
+#   弱   = SU(2) 同位旋扇区（Pauli 生成元对易子，Gell-Mann–Nishijima 超荷）
+#   强   = SU(3) 色扇区（Gell-Mann 精确有理基对易子，颜色单态与 Z3 中心荷）
+#
+# 全部是精确代数关系：实有理 / 整数量保持精确。
+
+# ── 引力扇区：流动不均匀 ──────────────────────────────────────────────────
+field flow = [0, 1, 0]
+region A = {0, 1}
+snapshot ref = flow
+mu m = 0
+flatten A
+update m using A from ref
+assert energy A == 0
+assert mu m == 1                  # η = 1 - Q/Q0 = 1，整块被拉平
+assert massfactor m == 0          # m_eff/m0 = 1 - mu = 0：该区域内引力关闭
+assert tidal_gradient(1, 2, 1/2) == 2   # 一维流场剪切 = 潮汐梯度
+assert gordon_tt(1/2, 1) == 3/4         # 1 - v^2/c^2，弱场对应 Φ = v^2/2
+
+# ── 电磁扇区：U(1) 相位 ─────────────────────────────────────────────────
+# E = -∂t C：C=[1,2] -> [3,2]，dt = 1/2
+let ef = flow_electric([1, 2], [3, 2], 1/2)
+assert ef[0] == -4
+assert ef[1] == 0
+# 电荷 = div C：一维链上的净通量 = 末项 - 首项
+assert charge_flux([1, 3, 5, 2]) == 1
+# 洛伦兹力 F = q (E + v x B)：B = +z 方向，v = +x 方向 -> v x B = -y
+let f = lorentz_force(1, 0, 0, 0, 0, 0, 1, 1, 0, 0)
+assert f[0] == 0
+assert f[1] == -1
+assert f[2] == 0
+assert lorentz_power(1, 1, 0, 0, 1, 0, 0) == 1
+# U(1) 规范不变回路：exp(2*pi*i * Σ turns)
+let w = wilson_loop([1/4])
+assert re(w) == 0
+assert im(w) == 1
+assert wilson_loop([1/2]) == -1
+assert wilson_loop([1, 2]) == 1
+assert gauge_phase_sum([1/4, 1/2, 1/4]) == 1
+# Aharonov–Bohm 相位（圈数）q·Φ/(2πħ)
+assert close(ab_phase(1, 1, 1), 1 / (2 * pi), 1e-12)
+
+# ── 弱扇区：SU(2) 同位旋 ────────────────────────────────────────────────
+let t12 = su2_bracket(1, 2)        # [T1, T2] = i T3 = diag(i/2, -i/2)
+assert re(tensor_get(t12, [0, 0])) == 0
+assert im(tensor_get(t12, [0, 0])) == 1/2
+assert im(tensor_get(t12, [1, 1])) == -1/2
+assert tensor_get(pauli(2), [0, 1]) == complex(0, -1)
+# Gell-Mann–Nishijima：Y = 2(Q - T3)
+assert hypercharge(1, 0) == 2            # 质子：Q=1, T3=0 -> Y=2? （超荷约定按公式）
+assert hypercharge(-1, -1/2) == -1       # 电子：Q=-1, T3=-1/2 -> Y=-1
+assert hypercharge(2/3, 1/2) == 1/3      # 上夸克
+assert weak_charge(-1/2, -1) == -1       # Q = T3 + Y/2
+assert weak_charge(1/2, 1/3) == 2/3
+
+# ── 强扇区：SU(3) 色 ────────────────────────────────────────────────────
+let l3 = gell_mann(3)
+assert tensor_get(l3, [0, 0]) == 1
+assert tensor_get(l3, [1, 1]) == -1
+assert tensor_get(gell_mann(8), [2, 2]) == -2    # 精确有理基 T8 = diag(1, 1, -2)
+# [λ1, λ2] = 2i λ3
+let c12 = su3_bracket(1, 2)
+assert re(tensor_get(c12, [0, 0])) == 0
+assert im(tensor_get(c12, [0, 0])) == 2
+assert im(tensor_get(c12, [1, 1])) == -2
+assert tensor_get(c12, [0, 1]) == 0
+# [T4, T5] = i (T3 + T8) = i diag(2, 0, -2)
+let c45 = su3_bracket(4, 5)
+assert im(tensor_get(c45, [0, 0])) == 2
+assert im(tensor_get(c45, [1, 1])) == 0
+assert im(tensor_get(c45, [2, 2])) == -2
+# 颜色单态与 Z3 中心荷
+assert color_singlet(1, 1, 1) == 1
+assert color_singlet(1, 1, 0) == 0
+assert color_triality(1, 1, 1) == 0
+assert color_triality(1, 0, 0) == 1
+assert color_triality(2, 0, 0) == 2
+assert color_triality(-1, 0, 0) == 2
+
+# ── 耦合跑动与相对强度 ──────────────────────────────────────────────────
+assert running_coupling(1/10, 1, 5) == 1/5    # 1 - β0 α lnμ = 1/2
+assert running_coupling(1, 0, 7) == 1
+assert coupling_ratio(2, 1) == 4
+assert coupling_ratio(1/2, 3/4) == 4/9
+
+print 1

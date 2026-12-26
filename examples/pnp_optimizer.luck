@@ -1,0 +1,33 @@
+# pnp_optimizer.luck — P-NP 精确代数驱动的编译期常量折叠
+#
+# optimize 阶段会把「纯函数 + 常量参数」的 P-NP 查询直接求值：
+# 有限格点分支势 factorized_branch_potential、ZMod 周期相位 zmod / cycle_phase、
+# 绕行量 winding。折叠后条件成为常量，Luck-ASM 窥孔优化器随之删除死分支。
+# 运行 `luck compile examples/pnp_optimizer.luck --target asm` 可以看到死分支条件
+# 已被折成 `PUSH 0` / `PUSH 1`，`--stats` 报告 builtins 为 0。
+
+# 约束 [0, 0, 1]（NOR）：x0 = ¬(x0 ∨ x1) 唯一解 x0=0, x1=1。
+# 于是变量 0 的 false 分支有正质量（1），true 分支质量为零（0）。
+assert factorized_branch_potential(3, [[0, 0, 1]], [-1, -1, -1], 0, 0) == 1
+assert factorized_branch_potential(3, [[0, 0, 1]], [-1, -1, -1], 0, 1) == 0
+assert factorized_grid_mass(3, [[0, 0, 1]], [0, -1, -1]) == 8
+assert factorized_grid_mass(3, [[0, 0, 1]], [1, -1, -1]) == 0
+
+# 可满足分支照常执行；死分支的条件在编译期折成常量（0 == 1），永不执行。
+if factorized_branch_potential(3, [[0, 0, 1]], [-1, -1, -1], 0, 0) == 1 {
+  print 1
+}
+if factorized_branch_potential(3, [[0, 0, 1]], [-1, -1, -1], 0, 1) == 1 {
+  print 11
+}
+
+assert zmod(7, -1) == 6
+assert cycle_phase(5, 2, 0) == 3
+# 纯常量子表达式（二进制运算）先折成字面量再进入 P-NP 求值
+assert zmod(2 + 5, 0 - 1) == 6
+if winding([1, 1, -1]) == 1 {
+  print 9
+}
+
+let clauses = [[0, 1, 2]]
+print clauses

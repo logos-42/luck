@@ -1824,3 +1824,167 @@ fn compile_pipeline_report_and_speed_verification() {
     assert!(text.contains("\"modules\": 2"), "{text}");
     assert!(text.contains("\"pipeline\":"), "{text}");
 }
+
+#[test]
+fn four_force_sector_builtins() {
+    // 四力规范扇区层：电磁 U(1)、弱 SU(2)、强 SU(3)、引力流动梯度的精确代数检查。
+    let src = r#"
+        let f = lorentz_force(1, 0, 0, 0, 0, 0, 1, 1, 0, 0)
+        assert f[0] == 0
+        assert f[1] == -1
+        assert f[2] == 0
+        assert lorentz_power(2, 1, 2, 3, 1, 0, 1) == 8
+        let ef = flow_electric([1, 2], [3, 2], 1/2)
+        assert ef[0] == -4
+        assert ef[1] == 0
+        assert charge_flux([1, 3, 5, 2]) == 1
+        assert tidal_gradient(1, 2, 1/2) == 2
+        let w = wilson_loop([1/4])
+        assert re(w) == 0
+        assert im(w) == 1
+        assert wilson_loop([1/2]) == -1
+        assert wilson_loop([2, 1]) == 1
+        assert gauge_phase_sum([1/4, 1/2, 1/4]) == 1
+        assert close(ab_phase(1, 1, 1), 1 / (2 * pi), 1e-12)
+        let s = su2_bracket(1, 2)
+        assert re(tensor_get(s, [0, 0])) == 0
+        assert im(tensor_get(s, [0, 0])) == 1/2
+        assert im(tensor_get(s, [1, 1])) == -1/2
+        assert tensor_get(pauli(2), [0, 1]) == complex(0, -1)
+        let c = su3_bracket(4, 5)
+        assert im(tensor_get(c, [0, 0])) == 2
+        assert im(tensor_get(c, [1, 1])) == 0
+        assert im(tensor_get(c, [2, 2])) == -2
+        assert tensor_get(gell_mann(8), [2, 2]) == -2
+        assert hypercharge(-1, -1/2) == -1
+        assert hypercharge(2/3, 1/2) == 1/3
+        assert weak_charge(-1/2, -1) == -1
+        assert color_singlet(1, 1, 1) == 1
+        assert color_singlet(2, 1, 1) == 0
+        assert color_triality(1, 0, 0) == 1
+        assert color_triality(2, 0, 0) == 2
+        assert color_triality(-1, 0, 0) == 2
+        assert running_coupling(1/10, 1, 5) == 1/5
+        assert coupling_ratio(1/2, 3/4) == 4/9
+        print 7
+    "#;
+    let res = run(src);
+    assert_eq!(res.outputs, vec!["7 = 7".to_string()]);
+
+    // 参数错误必须报错，而不是静默给值。
+    for bad in [
+        "let x = pauli(4)\n",
+        "let x = gell_mann(9)\n",
+        "let x = su2_bracket(0, 1)\n",
+        "let x = su3_bracket(1, 9)\n",
+        "let x = color_singlet(1/2, 1, 1)\n",
+        "let x = charge_flux([])\n",
+        "let x = tidal_gradient(1, 2, 0)\n",
+        "let x = flow_electric([1], [1, 2], 1)\n",
+        "let x = ab_phase(1, 1, 0)\n",
+        "let x = running_coupling(1, 1, 1)\n",
+        "let x = coupling_ratio(1, 0)\n",
+    ] {
+        assert!(run_source(bad).is_err(), "expected error for {bad}");
+    }
+}
+
+#[test]
+fn four_force_asm_opcodes_and_compilation() {
+    // 手写 Luck-ASM 直接使用四力扇区指令；验证报告不得把它们记为通用 BUILTIN。
+    let asm_src = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/forces_demo.asm"),
+    )
+    .unwrap();
+    let instrs = parse_asm(&asm_src).unwrap();
+    let report = verify_asm(&instrs).unwrap();
+    assert!(report.builtins.is_empty(), "{:?}", report.builtins);
+    let res = run_asm(&instrs).unwrap();
+    assert_eq!(res.outputs, vec!["forces_ok = 1".to_string()]);
+
+    // 高层调用下降到专用操作码，而不是通用 BUILTIN。
+    // 用变量作为实参，避免常量折叠把整条查询折成字面量，从而真正覆盖到操作码下降。
+    let src = r#"
+        let q = 1
+        let vx = 1
+        let dz = 1
+        let f = lorentz_force(q, 0, 0, 0, 0, 0, dz, vx, 0, 0)
+        assert f[1] == -1
+        assert lorentz_power(q, 6, 0, 0, 2, vx, 0) == 12
+        let flow = [1, 3]
+        assert charge_flux(flow) == 2
+        let turns = [1/2]
+        assert wilson_loop(turns) == -1
+        assert hypercharge(q, 0) == 2
+        assert weak_charge(1/2, q) == 1
+        assert color_singlet(q, q, q) == 1
+        assert color_triality(q, 0, 0) == 1
+        assert tidal_gradient(q, 2, q) == 1
+        print 3
+    "#;
+    let asm = compile_source(src, "asm").unwrap();
+    for op in [
+        "LORENTZ_FORCE",
+        "LORENTZ_POWER",
+        "CHARGE_FLUX",
+        "WILSON_LOOP",
+        "HYPERCHARGE",
+        "WEAK_CHARGE",
+        "COLOR_SINGLET",
+        "COLOR_TRIALITY",
+        "TIDAL_GRADIENT",
+    ] {
+        assert!(asm.contains(op), "missing {op} in:\n{asm}");
+    }
+    let parsed = parse_asm(&asm).unwrap();
+    verify_asm(&parsed).unwrap();
+    assert_eq!(run_asm(&parsed).unwrap().outputs, run(src).outputs);
+}
+
+#[test]
+fn pnp_constant_folding_optimizes_without_changing_outputs() {
+    // P-NP 精确代数（有限格点分支势、绕行量、ZMod 周期相位）在编译期折叠：
+    // 分支条件变成常量，指令数减少，输出与未优化版本一致。
+    let src = r#"
+        let clauses = [[0, 1, 2]]
+        if factorized_branch_potential(3, [[0, 1, 2]], [-1, -1, -1], 0, 1) == 1 {
+          print 1
+        }
+        if winding([1, 1, -1]) == 1 {
+          print 9
+        }
+        assert zmod(7, -1) == 6
+        assert cycle_phase(5, 2, 0) == 3
+        repeat 0 { print 5 }
+        while 0 == 1 { print 6 }
+        print clauses
+    "#;
+    let program = parse_source(src).unwrap();
+    let analysis = analyze(&program);
+    let unopt = luck::asm::compile_program(&program, &analysis).unwrap();
+    let folded = luck::optimizer::optimize_program(&program);
+    let opt = luck::asm::compile_program(&folded, &analysis).unwrap();
+    assert!(opt.len() < unopt.len(), "optimizer did not shrink code");
+    let a = run_asm(&unopt).unwrap();
+    let b = run_asm(&opt).unwrap();
+    assert_eq!(a.outputs, b.outputs);
+    assert!(
+        !opt.iter().any(
+            |i| matches!(i, luck::asm::AsmInstr::Builtin(n, _) if n == "factorized_branch_potential")
+        ),
+        "P-NP branch potential should be folded away"
+    );
+    // print 的表达式标签不能被改写成常量。
+    assert!(b.outputs.iter().any(|o| o == "clauses = [[0, 1, 2]]"), "{:?}", b.outputs);
+    assert!(b.outputs.iter().any(|o| o == "9 = 9"), "{:?}", b.outputs);
+    assert!(b.outputs.iter().all(|o| !o.starts_with("winding(")), "{:?}", b.outputs);
+
+    // 求值失败的查询不得被优化器吞掉：运行期仍报同样的错。
+    let err_src = "assert zmod(0, 1) == 0\n";
+    let err_program = parse_source(err_src).unwrap();
+    let err_folded = luck::optimizer::optimize_program(&err_program);
+    let err_analysis = analyze(&err_program);
+    let err_asm = luck::asm::compile_program(&err_folded, &err_analysis).unwrap();
+    assert!(run_asm(&err_asm).is_err());
+    assert!(run_source(err_src).is_err());
+}

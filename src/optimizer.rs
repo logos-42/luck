@@ -6,7 +6,8 @@ use crate::ast::*;
 pub fn optimize_program(program: &[Stmt]) -> Vec<Stmt> {
     let mut regions: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     collect_regions(program, &mut regions);
-    optimize_block(program, &regions)
+    let optimized = optimize_block(program, &regions);
+    crate::constfold::fold_program(&optimized)
 }
 
 fn collect_regions(stmts: &[Stmt], regions: &mut BTreeMap<String, Vec<usize>>) {
