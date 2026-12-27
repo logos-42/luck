@@ -3,7 +3,9 @@
 Status: this document sets a production bar for the Luck App track. It is
 stricter than the generic checklists it borrows from; every release must pass
 the gates below. The current tree implements the first production-hardening
-slice (P0/P1 web runtime); native app-store packaging is still P2/P3.
+slice (P0/P1 web runtime); native app-store packaging is still P2/P3. For the
+complete phased plan (P0–P5, full language/toolchain/mobile/ecosystem scope and
+release gates), see `FULL_PRODUCTION_PLAN.md`.
 
 ## Standards reviewed
 
