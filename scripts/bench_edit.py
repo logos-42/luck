@@ -1,5 +1,5 @@
 import subprocess,time,os
-src=open('examples/selfhost/luckc.luck').read(); path='/tmp/luckc_codeedit.luck'
+src=open('examples/selfhost/luckc.lk').read(); path='/tmp/luckc_codeedit.lk'
 def wait_ok(p):
     while True:
         l=p.stdout.readline()

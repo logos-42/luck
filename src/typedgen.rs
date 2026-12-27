@@ -733,7 +733,7 @@ fn serve_sandbox_run(src: &str, out: &str) -> Result<(), String> {
     std::fs::create_dir_all(&sbx).map_err(|_| "mkdir sandbox".to_string())?;
     let _ = std::fs::set_permissions(&sbx, std::os::unix::fs::PermissionsExt::from_mode(0o700));
     let _ = std::os::unix::fs::chown(&sbx, Some(65534), Some(65534));
-    let in_path = format!("{sbx}/in.luck");
+    let in_path = format!("{sbx}/in.lk");
     std::fs::copy(&sc, &in_path).map_err(|_| "copy src".to_string())?;
     let _ = std::fs::set_permissions(&in_path, std::os::unix::fs::PermissionsExt::from_mode(0o644));
     let out_in = format!("{sbx}/out.lasm");

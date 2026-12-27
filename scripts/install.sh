@@ -116,4 +116,4 @@ case ":$PATH:" in
 esac
 
 say "Try it:  luck --help"
-say "Compile native:  luck compile examples/selfhost/luckc.luck --target rust -o /tmp/luckc.rs && rustc -O /tmp/luckc.rs -o /tmp/luckc"
+say "Compile native:  luck compile examples/selfhost/luckc.lk --target rust -o /tmp/luckc.rs && rustc -O /tmp/luckc.rs -o /tmp/luckc"

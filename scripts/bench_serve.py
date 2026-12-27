@@ -1,5 +1,5 @@
 import subprocess,time,os
-src=open('examples/selfhost/luckc.luck').read(); path='/tmp/luckc_e3.luck'
+src=open('examples/selfhost/luckc.lk').read(); path='/tmp/luckc_e3.lk'
 def wait_ok(p):
     while True:
         l=p.stdout.readline()
@@ -8,7 +8,7 @@ def bench(kind,n=15):
     env=dict(os.environ); env['LUCK_SERVE']='1'; env['LUCK_CACHE']='1'
     p=subprocess.Popen(['/tmp/luckc_s2'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=env,text=True,bufsize=1)
     if kind=='comment': open(path,'w').write(src)
-    srcpath=path if kind=='comment' else 'examples/selfhost/luckc.luck'
+    srcpath=path if kind=='comment' else 'examples/selfhost/luckc.lk'
     p.stdin.write(srcpath+'\t/tmp/so.lasm\n'); p.stdin.flush(); wait_ok(p)
     ts=[]
     for i in range(n):

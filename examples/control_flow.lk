@@ -1,4 +1,4 @@
-# control_flow.luck — for 范围、break/continue、内建、函数与引力控制
+# control_flow.lk — for 范围、break/continue、内建、函数与引力控制
 field flow = [4, 0, 0, 0]
 region A = {0, 1}
 region B = {2, 3}

@@ -33,6 +33,36 @@ LUCK_NO_PATH_EDIT=1                # 不修改 shell rc 文件
 若没有 `cargo`，安装脚本会自动通过 rustup 安装最小 Rust 工具链。依赖：POSIX sh、
 curl（或 wget）、tar、Rust（纯标准库，无第三方 crate）。
 
+## 自举编译器（`.lk`，编译期不需要 Rust/rustc/target）
+
+Luck 源文件统一使用 `.lk` 后缀。用 Luck 写的编译器
+`examples/selfhost/luckc.lk` 的引导汇编文件签入在
+`bootstrap/luckc_boot.lasm`，不动点字节一致：
+
+```
+luck selfhost examples/selfhost/t_add.lk -o t_add.lasm   # 内置 Luck 编译器，不需要 rustc
+luck selfhost examples/selfhost/luckc.lk -o /tmp/luckc_s1.lasm
+cmp /tmp/luckc_s1.lasm bootstrap/luckc_boot.lasm    # 自举不动点
+./scripts/luckc examples/selfhost/t_add.lk -o /tmp/t_add.lasm
+luck run-asm /tmp/t_add.lasm --no-summary
+```
+
+`luck selfhost` 在 Luck VM 上运行内置编译器 asm，不调用 `rustc`/`cargo`，
+不需要 `target/` 目录或 Rust 工具链。
+
+为什么某些路径还会用到 Rust 和 `target/`：
+
+- `luck` CLI 和 VM 本身是用 Rust 写的（`Cargo.toml`、`src/*.rs`）。
+  `cargo build --release` 把宿主二进制编译到 `target/release/luck`，这是一次性的
+  构建/安装步骤（curl 安装脚本会自动做）；`target/` 只是 Cargo 的构建缓存，
+  编译 `.lk` 程序不需要它。
+- `luck compile prog.lk --target rust -o prog.rs` 是可选的 AOT 原生后端：
+  它生成 Rust 源码，再让你运行 `rustc -O prog.rs -o prog`。这里出现 Rust 是因为
+  把 Rust 当作原生代码生成器；`luck run`、`luck compile --target asm`、
+  `luck run-asm`、`luck build`、`luck selfhost` 都不需要它。
+- 自举编译器覆盖的是 `luckc.lk` 使用的 Luck→Luck-ASM 片段（函数、递归、字符串、
+  数组、控制流、内建）；片段之外的完整语言程序用 `luck compile --target asm`。
+
 ## 源码编译
 
 ```
@@ -56,17 +86,17 @@ ln -sf luck /usr/local/bin/lk
 
 ```
 luck --version
-luck run examples/hello.luck
-luck test tests.luck
+luck run examples/hello.lk
+luck test tests.lk
 luck run-asm lucky/opt_s1.lasm
-luck compile prog.luck --target rust -o prog.rs && rustc -O prog.rs -o prog
-luck build prog.luck --target rust --dir lucky
+luck compile prog.lk --target rust -o prog.rs && rustc -O prog.rs -o prog
+luck build prog.lk --target rust --dir lucky
 ```
 
 native 自举编译器：
 
 ```
-LUCK_TYPED=1 luck compile examples/selfhost/luckc.luck --target rust -o /tmp/luckc.rs
+LUCK_TYPED=1 luck compile examples/selfhost/luckc.lk --target rust -o /tmp/luckc.rs
 rustc -O /tmp/luckc.rs -o /tmp/luckc
 ```
 
@@ -95,7 +125,7 @@ rustc -O /tmp/luckc.rs -o /tmp/luckc
   密度平坦时保持相位，否则显式报错），`energy_compose_cost(a, b, shared)` 把共享
   边界比特只计一次（`da + db - shared`）。
   边界：内部 `Number` 仍用精确有理数以保证速度，几何层是精确代数读出层
-  （`examples/energy_projection.luck`），`dim <= 120`，不做开方/欧氏度量计算。
+  （`examples/energy_projection.lk`），`dim <= 120`，不做开方/欧氏度量计算。
 - **知识凸包**（`src/hull.rs`，来自 P-NP `PhaseFluxHull`/`PhaseBiasHull`/
   `PhaseHullSynthesis`/`PhaseBiasMartingale`/`PhaseBoundaryAverage`）：
   `hull_state(e_true, e_false)` 给出能量、带符号通量、偏差、凸包区间 `[-E,E]`、
@@ -110,7 +140,7 @@ rustc -O /tmp/luckc.rs -o /tmp/luckc
   只删除或复用 total 表达式；I/O、断言、状态写与任何可能失败的求值（包括可能触发
   资源限制的函数调用）一律保留。字符串与数组
   引用计数共享（克隆 O(1)）；字符串下标首次访问后 O(1)；编译器把 `x = x + ...`
-  链下降为就地 `ADD_GLOBAL`/`ADD_LOCAL`。在栈式 VM 上自编译 `luckc.luck` 约 0.08 秒（148,576 条 VM 指令，落在默认
+  链下降为就地 `ADD_GLOBAL`/`ADD_LOCAL`。在栈式 VM 上自编译 `luckc.lk` 约 0.08 秒（148,576 条 VM 指令，落在默认
   100 万步预算内），Rust 编译器约 4 毫秒。两个编译器都使用分支式布尔代码生成、
   超级指令（`LOCAL_CMP_*`、`LOCAL_LEN_CMP_*`、`INDEX_LL/GG/LG/GL`、`EQ_STR` 等）、
   就地字符串/数组累加（`ADD_*`、`APPEND_*`，写时复制安全），VM 运行时跳过
@@ -119,9 +149,9 @@ rustc -O /tmp/luckc.rs -o /tmp/luckc
   代价 = 因子化质量，只合并以终止指令收尾的平衡纯窗口）。
   诊断：`LUCK_PROFILE=1`（指令计数）、`LUCK_SAMPLE=1`（按 pc 的墙钟采样）、
   `LUCK_HOLO=1`（各尺度层合并统计与相位 Z3 分桶）。
-  原生后端（AOT）：`lk compile prog.luck --target rust -o prog.rs` 对整数/字符串/
-  数组/控制流子集（覆盖 `luckc.luck`）生成 Rust 源码，`rustc -O prog.rs -o prog`
-  编译成原生二进制；原生 `luckc` 编译 `luckc.luck` 约 7–9 ms 墙钟，产物与
+  原生后端（AOT）：`lk compile prog.lk --target rust -o prog.rs` 对整数/字符串/
+  数组/控制流子集（覆盖 `luckc.lk`）生成 Rust 源码，`rustc -O prog.rs -o prog`
+  编译成原生二进制；原生 `luckc` 编译 `luckc.lk` 约 7–9 ms 墙钟，产物与
   `lk` 驱动自编译字节一致。
 - **工程**：纯安全 Rust，无 `unsafe`（`#![forbid(unsafe_code)]`）、无第三方依赖；
   构建产物为文本汇编。
@@ -131,7 +161,7 @@ rustc -O /tmp/luckc.rs -o /tmp/luckc
 
 ## 构建包（`lucky/`）与自举
 
-`luck build <file.luck> [--dir lucky] [--target asm|rust]` 把编译产物以内容寻址
+`luck build <file.lk> [--dir lucky] [--target asm|rust]` 把编译产物以内容寻址
 方式写进 `lucky/`（相当于 Rust 的 `target/`）：Luck-ASM 产物为
 `<stem>-<hash16>.lasm`，原生 Rust 目标为 `<stem>-<hash16>.rs`，并写索引
 `manifest.tsv`。缓存键 = SHA-256（编译器版本 + 目标 + 源文件字节 + 递归扫描到的
@@ -140,14 +170,14 @@ Luck-ASM 仍重新执行 `parse_asm` + `verify_asm`；产物损坏会重编。�
 `luck clean [--dir lucky]` 删除构建包。`lucky/` 下整数缓存加固文件
 （`hull_v3_*.lasm`）与该构建包相互独立。
 
-`examples/selfhost/luckc.luck` 是用 Luck 写的编译器（函数与递归、字符串、数组、
+`examples/selfhost/luckc.lk` 是用 Luck 写的编译器（函数与递归、字符串、数组、
 `and`/`or`/`not`、内建、文件 I/O），把 Luck 的一个片段编译成 Luck-ASM。
 服务器上的自举不动点：
 
 ```
-LUCK_SRC=examples/selfhost/luckc.luck LUCK_OUT=lucky/luckc_s1.lasm LUCK_MAX_STEPS=200000000 \
-  lk run examples/selfhost/luckc.luck
-LUCK_SRC=examples/selfhost/luckc.luck LUCK_OUT=lucky/luckc_s2.lasm LUCK_MAX_STEPS=500000000 \
+LUCK_SRC=examples/selfhost/luckc.lk LUCK_OUT=lucky/luckc_s1.lasm LUCK_MAX_STEPS=200000000 \
+  lk run examples/selfhost/luckc.lk
+LUCK_SRC=examples/selfhost/luckc.lk LUCK_OUT=lucky/luckc_s2.lasm LUCK_MAX_STEPS=500000000 \
   lk run-asm lucky/luckc_s1.lasm
 cmp lucky/luckc_s1.lasm lucky/luckc_s2.lasm   # 字节相同的不动点
 ```
@@ -155,7 +185,7 @@ cmp lucky/luckc_s1.lasm lucky/luckc_s2.lasm   # 字节相同的不动点
 该片段不含 struct、张量、模块、`for`/`break`/`continue`、`repeat`、相位/场/引力
 语句以及 P-NP/扇区内建；函数内声明按函数作用域处理；`luckc` 是单趟代码
 生成器，没有 Rust 管线的分析与优化器，且在栈式 VM 上自编译约 5 秒（所以要调高
-`LUCK_MAX_STEPS`）。`examples/luck_in_luck.luck` 是更小的 level 0 自举（源码嵌字符串）。
+`LUCK_MAX_STEPS`）。`examples/luck_in_luck.lk` 是更小的 level 0 自举（源码嵌字符串）。
 
 ## 边界
 

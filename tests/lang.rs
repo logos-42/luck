@@ -549,7 +549,7 @@ fn _unused_btreemap(_: BTreeMap<String, Fraction>) {}
 
 #[test]
 fn phase_vibration_predictions_and_assembly_equivalence() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/phase_vibration.luck");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/phase_vibration.lk");
     let src = fs::read_to_string(&path).unwrap();
     let res = run(&src);
     assert_eq!(res.outputs, vec![
@@ -890,7 +890,7 @@ fn field_pde_curvature_and_validation() {
 #[test]
 fn modules_imports_and_formatter_roundtrip() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/modules");
-    let main = dir.join("main.luck");
+    let main = dir.join("main.lk");
     let result = run_file(main.to_str().unwrap()).unwrap();
     assert!(result.outputs.iter().any(|s| s.contains("25")));
 
@@ -912,10 +912,10 @@ fn modules_imports_and_formatter_roundtrip() {
 fn module_import_cycle_and_feature_errors() {
     let tmp = std::env::temp_dir().join(format!("luck_test_{}", std::process::id()));
     let _ = fs::create_dir_all(&tmp);
-    let a = tmp.join("a.luck");
-    let b = tmp.join("b.luck");
-    fs::write(&a, "import \"b.luck\"\n").unwrap();
-    fs::write(&b, "import \"a.luck\"\n").unwrap();
+    let a = tmp.join("a.lk");
+    let b = tmp.join("b.lk");
+    fs::write(&a, "import \"b.lk\"\n").unwrap();
+    fs::write(&b, "import \"a.lk\"\n").unwrap();
     let err = parse_file(a.to_str().unwrap()).unwrap_err();
     assert!(err.message.contains("cyclic import"), "{err}");
     let _ = fs::remove_dir_all(&tmp);
@@ -1309,7 +1309,7 @@ fn asm_optimizer_semantics_and_safe_constant_folding() {
     assert_eq!(orig.outputs, res.outputs);
     assert!(res.outputs.is_empty());
 
-    let src = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/pnp_structures.luck")).unwrap();
+    let src = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/pnp_structures.lk")).unwrap();
     let asm = compile_source(&src, "asm").unwrap();
     let parsed = parse_asm(&asm).unwrap();
     let opt = optimize_asm(&parsed);
@@ -1804,7 +1804,7 @@ fn compile_pipeline_report_and_speed_verification() {
     assert_eq!(report.expanded_statements, again.expanded_statements);
 
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("examples/modules/main.luck");
+        .join("examples/modules/main.lk");
     let file_report = compile_report_file(path.to_str().unwrap()).unwrap();
     assert_eq!(file_report.modules, 2);
     assert!(file_report.functions >= 4);
@@ -2036,7 +2036,7 @@ fn phase_bottom_layer_primitives() {
 
     // 示例文件必须在 Luck VM 与优化路径下一致。
     let ex = fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/phase_bottom.luck"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/phase_bottom.lk"),
     )
     .unwrap();
     let res = run(&ex);
@@ -2059,7 +2059,7 @@ fn build_cache_lucky_package() {
 
     let dir = std::env::temp_dir().join(format!("luck_cache_test_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
-    let src_path = dir.join("prog.luck");
+    let src_path = dir.join("prog.lk");
     fs::create_dir_all(&dir).unwrap();
     fs::write(&src_path, "let x = 1 + 2\nprint x\nassert x == 3\n").unwrap();
 
@@ -2107,10 +2107,10 @@ fn build_cache_lucky_package() {
 
 #[test]
 fn self_hosted_compiler_runs_on_luck_vm() {
-    // luck_in_luck.luck 是 Luck 写的 mini-Luck→Luck-ASM 编译器（bootstrap level 0）：
+    // luck_in_luck.lk 是 Luck 写的 mini-Luck→Luck-ASM 编译器（bootstrap level 0）：
     // 在 Luck VM 里运行它，取出它生成的 ASM，再 verify + run。
     let src = fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/luck_in_luck.luck"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/luck_in_luck.lk"),
     )
     .unwrap();
     let res = run(&src);
@@ -2208,12 +2208,12 @@ fn reserved_constant_names_are_rejected() {
 
 #[test]
 fn luckc_self_hosted_compiler_compiles_functions_strings_arrays() {
-    // luckc.luck（Luck 写的编译器）通过 read_file/env/write_file 读入并编译
+    // luckc.lk（Luck 写的编译器）通过 read_file/env/write_file 读入并编译
     // 一个使用函数、字符串、数组、短路条件的程序，产物必须通过 verify_asm 且可执行。
     let dir = std::env::temp_dir().join(format!("luckc_test_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
-    let src_path = dir.join("in.luck");
+    let src_path = dir.join("in.lk");
     let out_path = dir.join("out.lasm");
     let prog = r#"
 fn add(x, y) {
@@ -2232,7 +2232,7 @@ if total == 4 and xs[1] == 2 {
 "#;
     fs::write(&src_path, prog).unwrap();
     let compiler = fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/selfhost/luckc.luck"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/selfhost/luckc.lk"),
     )
     .unwrap();
     std::env::set_var("LUCK_SRC", src_path.to_str().unwrap());
@@ -2493,10 +2493,10 @@ fn cache_tracks_import_dependencies_and_rust_target() {
     let _ = fs::remove_dir_all(&root);
     let dir = root.join("lucky");
     fs::create_dir_all(&root).unwrap();
-    let lib = root.join("lib.luck");
-    let prog = root.join("prog.luck");
+    let lib = root.join("lib.lk");
+    let prog = root.join("prog.lk");
     fs::write(&lib, "let base = 2\n").unwrap();
-    fs::write(&prog, "import \"lib.luck\"\nlet x = base + 3\nprint x\n").unwrap();
+    fs::write(&prog, "import \"lib.lk\"\nlet x = base + 3\nprint x\n").unwrap();
 
     let first = luck::cache::build_file(prog.to_str().unwrap(), &dir).unwrap();
     assert!(!first.cached);

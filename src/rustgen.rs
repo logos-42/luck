@@ -2,7 +2,7 @@
 //! 由系统 rustc 编译成本机二进制。目标：让 "用 Luck 写的编译器" 以原生速度
 //! 编译自身（与 Rust 版 `lk` 同量级），而不必把栈式 VM 的每条指令都跑一遍解释器。
 //!
-//! 支持的子集（足够覆盖 examples/selfhost/luckc.luck）：
+//! 支持的子集（足够覆盖 examples/selfhost/luckc.lk）：
 //! - 语句：let/set（含 `x = x + e` 就地累加、`x = append(x, e)` 就地 push）、
 //!   print/assert/return/if/while/break/continue、顶层语句与 fn 定义。
 //! - 表达式：整数（i128）、字符串、数组字面量、变量、a[i]、一元负、+ - * %、

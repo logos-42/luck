@@ -1,0 +1,7 @@
+#!/bin/sh
+# Compile a .lk source with the embedded Luck-written self-hosted compiler.
+# No rustc / cargo / target directory involved.
+#   ./scripts/luckc file.lk -o file.lasm
+set -eu
+LUCK=${LUCK:-luck}
+exec "$LUCK" selfhost "$@"

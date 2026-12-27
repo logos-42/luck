@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# 全量示例回归：每个 examples/**/*.luck 经 VM 运行，*.asm 经 run-asm。
-# 自举示例（selfhost/luckc.luck, selfhost/sandbox_inside.luck）需要 LUCK_SRC/LUCK_OUT；
+# 全量示例回归：每个 examples/**/*.lk 经 VM 运行，*.asm 经 run-asm。
+# 自举示例（selfhost/luckc.lk, selfhost/sandbox_inside.lk）需要 LUCK_SRC/LUCK_OUT；
 # 并校验 luckc 两次编译字节相同（不动点）。
 #
 # 用法：./scripts/test_examples.sh [binary]
@@ -52,7 +52,7 @@ run_case() {
 
 is_special() {
     case "$1" in
-        examples/selfhost/luckc.luck | examples/selfhost/sandbox_inside.luck) return 0 ;;
+        examples/selfhost/luckc.lk | examples/selfhost/sandbox_inside.lk) return 0 ;;
     esac
     return 1
 }
@@ -61,7 +61,7 @@ is_special() {
 while IFS= read -r f; do
     is_special "$f" && continue
     run_case "$f" run "$f"
-done < <(find examples -name '*.luck' | sort)
+done < <(find examples -name '*.lk' | sort)
 
 # 汇编示例
 while IFS= read -r f; do
@@ -69,11 +69,11 @@ while IFS= read -r f; do
 done < <(find examples -name '*.asm' | sort)
 
 # 自举：luckc 读源、写汇编；s1 再作为程序编译出 s2，两者必须字节相同。
-export LUCK_SRC="$PWD/examples/selfhost/luckc.luck"
+export LUCK_SRC="$PWD/examples/selfhost/luckc.lk"
 export LUCK_OUT="$TMP/luckc_s1.lasm"
-run_case "selfhost/luckc.luck (stage1)" run examples/selfhost/luckc.luck
+run_case "selfhost/luckc.lk (stage1)" run examples/selfhost/luckc.lk
 export LUCK_OUT="$TMP/luckc_s2.lasm"
-run_case "selfhost/luckc.luck (stage2 via s1)" run-asm "$TMP/luckc_s1.lasm"
+run_case "selfhost/luckc.lk (stage2 via s1)" run-asm "$TMP/luckc_s1.lasm"
 if [ -f "$TMP/luckc_s1.lasm" ] && [ -f "$TMP/luckc_s2.lasm" ]; then
     if cmp -s "$TMP/luckc_s1.lasm" "$TMP/luckc_s2.lasm"; then
         ok
@@ -85,9 +85,9 @@ else
 fi
 
 # sandbox 示例：需要读一个真实文件、写另一个文件
-export LUCK_SRC="$PWD/examples/program.luck"
+export LUCK_SRC="$PWD/examples/program.lk"
 export LUCK_OUT="$TMP/sandbox_out.txt"
-run_case "selfhost/sandbox_inside.luck" run examples/selfhost/sandbox_inside.luck
+run_case "selfhost/sandbox_inside.lk" run examples/selfhost/sandbox_inside.lk
 unset LUCK_SRC LUCK_OUT
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"

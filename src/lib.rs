@@ -74,7 +74,7 @@ pub fn parse_source(source: &str) -> Result<Vec<Stmt>, LangError> {
     parser::parse_source(source)
 }
 
-/// 解析源文件，递归解析 `import "relative.luck"`
+/// 解析源文件，递归解析 `import "relative.lk"`
 /// 语句（相对导入文件路径），然后展平模块。
 pub fn parse_file(path: &str) -> Result<Vec<Stmt>, LangError> {
     let abs = std::path::PathBuf::from(path);

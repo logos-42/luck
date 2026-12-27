@@ -1,8 +1,8 @@
-# luckc.luck — Luck 自举编译器（level 1）
+# luckc.lk — Luck 自举编译器（level 1）
 #
 # 用 Luck 写的 Luck 编译器：把 Luck 子集编译成 Luck-ASM 文本，并可通过
 # read_file/write_file 读源文件、写产物文件；路径来自 env("LUCK_SRC") /
-# env("LUCK_OUT")，缺省为 examples/selfhost/luckc.luck -> lucky/luckc_out.lasm。
+# env("LUCK_OUT")，缺省为 examples/selfhost/luckc.lk -> lucky/luckc_out.lasm。
 #
 # 子集覆盖：函数定义与递归调用（FUNC/LABEL/RET/CALL，含参数与局部变量）、
 # let/set/print/assert/return、if/else（含 else if）、while、整数四则与比较、
@@ -12,8 +12,8 @@
 # struct/tensor/for/break/continue 与相位/场语句——恰好够编译本文件自身。
 #
 # 自举验证（服务器）：
-#   LUCK_SRC=examples/selfhost/luckc.luck LUCK_OUT=lucky/luckc_s1.lasm lk run examples/selfhost/luckc.luck
-#   LUCK_SRC=examples/selfhost/luckc.luck LUCK_OUT=lucky/luckc_s2.lasm lk run-asm lucky/luckc_s1.lasm
+#   LUCK_SRC=examples/selfhost/luckc.lk LUCK_OUT=lucky/luckc_s1.lasm lk run examples/selfhost/luckc.lk
+#   LUCK_SRC=examples/selfhost/luckc.lk LUCK_OUT=lucky/luckc_s2.lasm lk run-asm lucky/luckc_s1.lasm
 #   cmp lucky/luckc_s1.lasm lucky/luckc_s2.lasm   # 不动点：自己编译自己得到同一产物
 
 let TOKS = []
@@ -890,7 +890,7 @@ fn compile(src) {
 # ── 驱动：读源文件 → 编译 → 写 Luck-ASM 产物 ───────────────────────────────
 let src_path = env("LUCK_SRC")
 if src_path == "" {
-  set src_path = "examples/selfhost/luckc.luck"
+  set src_path = "examples/selfhost/luckc.lk"
 }
 let out_path = env("LUCK_OUT")
 if out_path == "" {

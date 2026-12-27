@@ -1,4 +1,4 @@
-# four_forces.luck — 流动空间本体下的四力规范扇区
+# four_forces.lk — 流动空间本体下的四力规范扇区
 #
 # 本体：单一空间流场 C。四种基本相互作用都是同一流场的「读出扇区」：
 #   引力 = 流动不均匀（GCA/TD 的 flatten/energy/mu + Gordon 度规 + 流动剪切）

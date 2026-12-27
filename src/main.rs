@@ -7,7 +7,7 @@ use std::process;
 
 use luck::analyzer::analyze;
 use luck::ast::{fmt_field, render_program};
-use luck::asm::{compile_program, optimize_asm, parse_asm, render_asm, run_asm, verify_asm};
+use luck::asm::{compile_program, optimize_asm, parse_asm, render_asm, run_asm, run_asm_with_config, verify_asm, VmConfig};
 use luck::fraction::Fraction;
 use luck::*;
 
@@ -16,17 +16,18 @@ fn usage() -> String {
         "luck <command> [options]",
         "",
         "Commands:",
-        "  run <file.luck> [--json] [--no-summary] [-v]",
-        "  test <file.luck> [--json] [--no-summary]",
-        "  check <file.luck> [--json]",
-        "  compile <file.luck> [--target plan|asm] [--json] [--stats] [-o <file>]",
+        "  run <file.lk> [--json] [--no-summary] [-v]",
+        "  test <file.lk> [--json] [--no-summary]",
+        "  check <file.lk> [--json]",
+        "  compile <file.lk> [--target plan|asm|rust] [--json] [--stats] [-o <file>]",
+        "  selfhost <file.lk> [-o <file.asm>]  (embedded Luck-written compiler; no rustc/cargo)",
         "  run-asm <file.asm> [--json] [--no-summary]",
         "  verify-asm <file.asm> [--json]",
         "  asm-opt <file.asm> [-o <file>]",
-        "  build <file.luck> [--dir lucky] [--target asm|rust] [--json]",
+        "  build <file.lk> [--dir lucky] [--target asm|rust] [--json]",
         "  clean [--dir lucky]",
-        "  fmt <file.luck> [--write|--check]",
-        "  bench <file.luck> [--iterations N] [--json]",
+        "  fmt <file.lk> [--write|--check]",
+        "  bench <file.lk> [--iterations N] [--json]",
         "  repl",
         "  version",
         "",
@@ -35,12 +36,12 @@ fn usage() -> String {
         "  LUCK_MAX_VALUE_BITS",
         "",
         "Examples:",
-        "  luck run examples/program.luck",
-        "  luck compile examples/program.luck --target asm",
+        "  luck run examples/program.lk",
+        "  luck compile examples/program.lk --target asm",
         "  luck run-asm out.asm",
-        "  luck build examples/program.luck",
+        "  luck build examples/program.lk",
         "  luck run-asm lucky/program-<hash>.lasm",
-        "  luck bench examples/program.luck --iterations 1000",
+        "  luck bench examples/program.lk --iterations 1000",
     ]
     .join("\n")
 }
@@ -305,6 +306,65 @@ fn cmd_run_asm(args: &[String]) -> Result<i32, LangError> {
     Ok(0)
 }
 
+const LUCKC_BOOT: &str = include_str!("../bootstrap/luckc_boot.lasm");
+
+fn cmd_selfhost(args: &[String]) -> Result<i32, LangError> {
+    let file = args.first().ok_or_else(|| LangError::new("selfhost: missing file"))?;
+    let mut out_path: Option<String> = None;
+    let mut i = 1usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-o" | "--output" => {
+                i += 1;
+                out_path = Some(args.get(i).cloned().ok_or_else(|| LangError::new("selfhost: -o needs a path"))?);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if !std::path::Path::new(file).is_file() {
+        return Err(LangError::new(format!("{file}: missing source file (.lk)")));
+    }
+    let target_path = match &out_path {
+        Some(p) => p.clone(),
+        None => {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            std::env::temp_dir()
+                .join(format!("luck_selfhost_{}_{}.lasm", std::process::id(), stamp))
+                .to_string_lossy()
+                .to_string()
+        }
+    };
+    if std::path::Path::new(&target_path).exists() {
+        let _ = fs::remove_file(&target_path);
+    }
+    std::env::set_var("LUCK_SRC", file);
+    std::env::set_var("LUCK_OUT", &target_path);
+    let instrs = parse_asm(LUCKC_BOOT)?;
+    let report = verify_asm(&instrs)?;
+    let _ = report;
+    let mut cfg = VmConfig::from_env();
+    if cfg.max_steps < 100_000_000 {
+        cfg.max_steps = 100_000_000;
+    }
+    let vm = run_asm_with_config(&instrs, &cfg)?;
+    let text = fs::read_to_string(&target_path)
+        .map_err(|e| LangError::new(format!("selfhost: compiler produced no output at {target_path}: {e}")))?;
+    let out_instrs = parse_asm(&text)?;
+    verify_asm(&out_instrs)?;
+    if out_path.is_none() {
+        print!("{text}");
+        let _ = fs::remove_file(&target_path);
+    } else {
+        let _ = vm;
+        println!("selfhost: wrote {} ({} instructions)", target_path, out_instrs.len());
+    }
+    Ok(0)
+}
+
 fn cmd_bench(args: &[String]) -> Result<i32, LangError> {
     let file = args.first().ok_or_else(|| LangError::new("bench: missing file"))?;
     let mut iterations = 100usize;
@@ -467,7 +527,7 @@ fn cmd_build(args: &[String]) -> Result<i32, LangError> {
         }
         i += 1;
     }
-    let file = file.ok_or_else(|| LangError::new("build: missing file.luck"))?;
+    let file = file.ok_or_else(|| LangError::new("build: missing file.lk"))?;
     let out = luck::cache::build_file_for_target(&file, std::path::Path::new(&dir), &target)?;
     if json {
         println!(
@@ -647,6 +707,7 @@ fn main() {
         "test" => cmd_test(rest),
         "check" => cmd_check(rest),
         "compile" => cmd_compile(rest),
+        "selfhost" | "sh" => cmd_selfhost(rest),
         "run-asm" => cmd_run_asm(rest),
         "verify-asm" => cmd_verify_asm(rest),
         "asm-opt" => cmd_asm_opt(rest),

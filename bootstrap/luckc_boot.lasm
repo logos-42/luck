@@ -1,0 +1,2452 @@
+MAKE_ARRAY 0
+STORE_GLOBAL TOKS
+MAKE_ARRAY 0
+STORE_GLOBAL KINDS
+MAKE_ARRAY 0
+STORE_GLOBAL BRACE_END
+PUSH_STRING ""
+STORE_GLOBAL CUR_FN
+PUSH 0
+PUSH 0
+PUSH 0
+PUSH 0
+PUSH 0
+PUSH 0
+PUSH 0
+PUSH 0
+PUSH 0
+PUSH 2
+PUSH 2
+PUSH 3
+PUSH 3
+PUSH 3
+PUSH 0
+PUSH 0
+PUSH 0
+PUSH 0
+PUSH 0
+PUSH 0
+PUSH 0
+PUSH 0
+PUSH 0
+PUSH 0
+MAKE_ARRAY 24
+STORE_GLOBAL PREC_K
+PUSH_STRING ""
+PUSH_STRING ""
+PUSH_STRING ""
+PUSH_STRING "EQ"
+PUSH_STRING "NE"
+PUSH_STRING "LT"
+PUSH_STRING "LE"
+PUSH_STRING "GT"
+PUSH_STRING "GE"
+PUSH_STRING "ADD"
+PUSH_STRING "SUB"
+PUSH_STRING "MUL"
+PUSH_STRING "DIV"
+PUSH_STRING "MOD"
+PUSH_STRING ""
+PUSH_STRING ""
+PUSH_STRING ""
+PUSH_STRING ""
+PUSH_STRING ""
+PUSH_STRING ""
+PUSH_STRING ""
+PUSH_STRING ""
+PUSH_STRING ""
+PUSH_STRING ""
+MAKE_ARRAY 24
+STORE_GLOBAL OPK
+PUSH_STRING ""
+PUSH_STRING ""
+PUSH_STRING ""
+PUSH_STRING "EQ"
+PUSH_STRING "NE"
+PUSH_STRING "LT"
+PUSH_STRING "LE"
+PUSH_STRING "GT"
+PUSH_STRING "GE"
+PUSH_STRING ""
+PUSH_STRING ""
+PUSH_STRING ""
+PUSH_STRING ""
+PUSH_STRING ""
+PUSH_STRING ""
+PUSH_STRING ""
+PUSH_STRING ""
+PUSH_STRING ""
+PUSH_STRING ""
+PUSH_STRING ""
+PUSH_STRING ""
+PUSH_STRING ""
+PUSH_STRING ""
+PUSH_STRING ""
+MAKE_ARRAY 24
+STORE_GLOBAL SUFK
+PUSH 0
+STORE_GLOBAL POS
+PUSH 0
+STORE_GLOBAL LABELS
+MAKE_ARRAY 0
+STORE_GLOBAL OUTLINES
+MAKE_ARRAY 0
+STORE_GLOBAL LOOP_BR
+MAKE_ARRAY 0
+STORE_GLOBAL LOOP_CO
+MAKE_ARRAY 0
+STORE_GLOBAL FUNCS
+MAKE_ARRAY 0
+STORE_GLOBAL LOCALS
+PUSH 0
+STORE_GLOBAL IN_FN
+MAKE_ARRAY 0
+STORE_GLOBAL FN_NAMES
+MAKE_ARRAY 0
+STORE_GLOBAL FN_PARAMS
+MAKE_ARRAY 0
+STORE_GLOBAL FN_BODY_START
+MAKE_ARRAY 0
+STORE_GLOBAL FN_BODY_END
+PUSH_STRING "LUCK_SRC"
+BUILTIN env 1
+STORE_GLOBAL src_path
+LOAD_GLOBAL src_path
+PUSH_STRING ""
+EQ
+JZ else_1
+PUSH_STRING "examples/selfhost/luckc.lk"
+STORE_GLOBAL src_path
+LABEL else_1
+LABEL endif_2
+PUSH_STRING "LUCK_OUT"
+BUILTIN env 1
+STORE_GLOBAL out_path
+LOAD_GLOBAL out_path
+PUSH_STRING ""
+EQ
+JZ else_3
+PUSH_STRING "lucky/luckc_out.lasm"
+STORE_GLOBAL out_path
+LABEL else_3
+LABEL endif_4
+LOAD_GLOBAL src_path
+BUILTIN read_file 1
+STORE_GLOBAL source
+LOAD_GLOBAL source
+CALL compile 1
+STORE_GLOBAL asm
+LOAD_GLOBAL out_path
+LOAD_GLOBAL asm
+BUILTIN write_file 2
+STORE_GLOBAL written
+LOAD_GLOBAL written
+LOAD_GLOBAL asm
+BUILTIN len 1
+EQ
+ASSERT_TRUE
+PUSH_STRING "luckc done"
+PRINT_NAMED "\"luckc done\""
+HALT
+FUNC has_tok
+LABEL fn_has_tok
+GLOBAL_LEN_CMP_JF_LT POS TOKS else_has_tok_1
+PUSH 1
+RET
+LABEL else_has_tok_1
+LABEL endif_has_tok_2
+PUSH 0
+RET
+PUSH 0
+RET
+FUNC peek_is t
+LABEL fn_peek_is
+GLOBAL_LEN_CMP_JF_LT POS TOKS else_peek_is_1
+INDEX_GG TOKS POS
+LOAD_LOCAL t
+EQ
+JZ else_peek_is_1
+PUSH 1
+RET
+LABEL else_peek_is_1
+LABEL endif_peek_is_2
+PUSH 0
+RET
+PUSH 0
+RET
+FUNC expect t
+LABEL fn_expect
+GLOBAL_LEN_CMP_JF_LT POS TOKS else_expect_1
+INDEX_GG TOKS POS
+LOAD_LOCAL t
+EQ
+JZ else_expect_1
+PUSH 1
+ADD_GLOBAL POS
+LABEL else_expect_1
+LABEL endif_expect_2
+PUSH 0
+RET
+FUNC q_escape s
+LABEL fn_q_escape
+PUSH_STRING ""
+STORE_LOCAL out
+PUSH 0
+STORE_LOCAL i
+LOAD_LOCAL s
+BUILTIN len 1
+STORE_LOCAL n
+LABEL while_q_escape_1
+LOCAL_CMP_JF_LT i n endwhile_q_escape_2
+INDEX_LL s i
+STORE_LOCAL c
+LOCAL_EQ_STR_JF c "\"" else_q_escape_3
+PUSH_STRING "\\\""
+ADD_LOCAL out
+JMP endif_q_escape_4
+LABEL else_q_escape_3
+LOCAL_EQ_STR_JF c "\\" else_q_escape_5
+PUSH_STRING "\\\\"
+ADD_LOCAL out
+JMP endif_q_escape_6
+LABEL else_q_escape_5
+LOAD_LOCAL c
+ADD_LOCAL out
+LABEL endif_q_escape_6
+LABEL endif_q_escape_4
+PUSH 1
+ADD_LOCAL i
+JMP while_q_escape_1
+LABEL endwhile_q_escape_2
+LOAD_LOCAL out
+RET
+PUSH 0
+RET
+FUNC join_tokens from to
+LABEL fn_join_tokens
+PUSH_STRING ""
+STORE_LOCAL out
+LOAD_LOCAL from
+STORE_LOCAL k
+LABEL while_join_tokens_1
+LOCAL_CMP_JF_LT k to endwhile_join_tokens_2
+LOCAL_EQ_STR_JF out "" else_join_tokens_3
+INDEX_GL TOKS k
+STORE_LOCAL out
+JMP endif_join_tokens_4
+LABEL else_join_tokens_3
+PUSH_STRING " "
+INDEX_GL TOKS k
+ADD
+ADD_LOCAL out
+LABEL endif_join_tokens_4
+PUSH 1
+ADD_LOCAL k
+JMP while_join_tokens_1
+LABEL endwhile_join_tokens_2
+LOAD_LOCAL out
+RET
+PUSH 0
+RET
+FUNC tokenize s
+LABEL fn_tokenize
+LOAD_LOCAL s
+BUILTIN tokenize_all 1
+STORE_LOCAL r
+LOAD_LOCAL r
+PUSH 1
+INDEX_GET
+STORE_GLOBAL KINDS
+LOAD_LOCAL r
+PUSH 2
+INDEX_GET
+STORE_GLOBAL BRACE_END
+LOAD_LOCAL r
+PUSH 0
+INDEX_GET
+RET
+PUSH 0
+RET
+FUNC is_local name
+LABEL fn_is_local
+LOAD_GLOBAL IN_FN
+PUSH 0
+EQ
+JZ else_is_local_1
+PUSH 0
+RET
+LABEL else_is_local_1
+LABEL endif_is_local_2
+LOAD_GLOBAL LOCALS
+LOAD_LOCAL name
+BUILTIN index_of 2
+PUSH 0
+GE
+JZ else_is_local_3
+PUSH 1
+RET
+LABEL else_is_local_3
+LABEL endif_is_local_4
+PUSH 0
+RET
+PUSH 0
+RET
+FUNC join_lines lines
+LABEL fn_join_lines
+LOAD_LOCAL lines
+PUSH_STRING "\n"
+BUILTIN join_str 2
+RET
+PUSH 0
+RET
+FUNC new_label prefix
+LABEL fn_new_label
+PUSH 1
+ADD_GLOBAL LABELS
+LOAD_GLOBAL CUR_FN
+PUSH_STRING ""
+EQ
+JZ else_new_label_1
+LOAD_LOCAL prefix
+PUSH_STRING "_"
+ADD
+LOAD_GLOBAL LABELS
+BUILTIN str 1
+ADD
+RET
+LABEL else_new_label_1
+LABEL endif_new_label_2
+LOAD_LOCAL prefix
+PUSH_STRING "_"
+ADD
+LOAD_GLOBAL CUR_FN
+ADD
+PUSH_STRING "_"
+ADD
+LOAD_GLOBAL LABELS
+BUILTIN str 1
+ADD
+RET
+PUSH 0
+RET
+FUNC load_var name
+LABEL fn_load_var
+LOAD_GLOBAL LOCALS
+LOAD_LOCAL name
+BUILTIN in_list 2
+PUSH 1
+EQ
+JZ else_load_var_1
+PUSH_STRING "LOAD_LOCAL "
+LOAD_LOCAL name
+ADD
+APPEND_GLOBAL OUTLINES
+JMP endif_load_var_2
+LABEL else_load_var_1
+PUSH_STRING "LOAD_GLOBAL "
+LOAD_LOCAL name
+ADD
+APPEND_GLOBAL OUTLINES
+LABEL endif_load_var_2
+PUSH 0
+RET
+FUNC store_var name
+LABEL fn_store_var
+LOAD_GLOBAL LOCALS
+LOAD_LOCAL name
+BUILTIN in_list 2
+PUSH 1
+EQ
+JZ else_store_var_1
+PUSH_STRING "STORE_LOCAL "
+LOAD_LOCAL name
+ADD
+APPEND_GLOBAL OUTLINES
+JMP endif_store_var_2
+LABEL else_store_var_1
+PUSH_STRING "STORE_GLOBAL "
+LOAD_LOCAL name
+ADD
+APPEND_GLOBAL OUTLINES
+LABEL endif_store_var_2
+PUSH 0
+RET
+FUNC gen_array_literal
+LABEL fn_gen_array_literal
+PUSH 1
+ADD_GLOBAL POS
+PUSH 0
+STORE_LOCAL count
+LABEL while_gen_array_literal_1
+GLOBAL_LEN_CMP_JF_LT POS TOKS endwhile_gen_array_literal_2
+INDEX_GG TOKS POS
+PUSH_STRING "]"
+NE
+JZ endwhile_gen_array_literal_2
+PUSH 1
+CALL gen_expr 1
+STORE_LOCAL _c5
+PUSH 1
+ADD_LOCAL count
+GLOBAL_LEN_CMP_JF_LT POS TOKS else_gen_array_literal_3
+INDEX_GG TOKS POS
+PUSH_STRING ","
+EQ
+JZ else_gen_array_literal_3
+PUSH 1
+ADD_GLOBAL POS
+LABEL else_gen_array_literal_3
+LABEL endif_gen_array_literal_4
+JMP while_gen_array_literal_1
+LABEL endwhile_gen_array_literal_2
+PUSH_STRING "]"
+CALL expect 1
+STORE_LOCAL _c6
+PUSH_STRING "MAKE_ARRAY "
+LOAD_LOCAL count
+BUILTIN str 1
+ADD
+APPEND_GLOBAL OUTLINES
+PUSH 0
+RET
+FUNC gen_primary
+LABEL fn_gen_primary
+INDEX_GG TOKS POS
+STORE_LOCAL t
+INDEX_GG KINDS POS
+STORE_LOCAL kd
+LOCAL_JF_EQ kd 1 else_gen_primary_1
+PUSH 1
+ADD_GLOBAL POS
+PUSH_STRING "PUSH "
+LOAD_LOCAL t
+ADD
+APPEND_GLOBAL OUTLINES
+JMP endif_gen_primary_2
+LABEL else_gen_primary_1
+LOCAL_JF_EQ kd 2 else_gen_primary_3
+PUSH 1
+ADD_GLOBAL POS
+PUSH_STRING "PUSH_STRING "
+LOAD_LOCAL t
+ADD
+APPEND_GLOBAL OUTLINES
+JMP endif_gen_primary_4
+LABEL else_gen_primary_3
+PUSH 0
+STORE_LOCAL special
+LOCAL_JF_EQ kd 14 else_gen_primary_5
+PUSH 1
+ADD_GLOBAL POS
+PUSH 1
+CALL gen_expr 1
+STORE_LOCAL _c8
+PUSH_STRING ")"
+CALL expect 1
+STORE_LOCAL _c9
+PUSH 1
+STORE_LOCAL special
+JMP endif_gen_primary_6
+LABEL else_gen_primary_5
+LOCAL_JF_EQ kd 10 else_gen_primary_7
+PUSH 1
+ADD_GLOBAL POS
+CALL gen_postfix 0
+STORE_LOCAL _c10
+PUSH_STRING "NEG"
+APPEND_GLOBAL OUTLINES
+PUSH 1
+STORE_LOCAL special
+JMP endif_gen_primary_8
+LABEL else_gen_primary_7
+LOCAL_JF_EQ kd 16 else_gen_primary_9
+CALL gen_array_literal 0
+STORE_LOCAL _c12
+PUSH 1
+STORE_LOCAL special
+LABEL else_gen_primary_9
+LABEL endif_gen_primary_10
+LABEL endif_gen_primary_8
+LABEL endif_gen_primary_6
+LOCAL_JF_EQ special 0 else_gen_primary_11
+PUSH 1
+ADD_GLOBAL POS
+PUSH 23
+STORE_LOCAL nkd
+GLOBAL_LEN_CMP_JF_LT POS TOKS else_gen_primary_13
+INDEX_GG KINDS POS
+STORE_LOCAL nkd
+LABEL else_gen_primary_13
+LABEL endif_gen_primary_14
+LOCAL_JF_EQ nkd 16 else_gen_primary_15
+LOAD_GLOBAL POS
+PUSH 2
+ADD
+LOAD_GLOBAL TOKS
+BUILTIN len 1
+LT
+JZ else_gen_primary_15
+LOAD_GLOBAL KINDS
+LOAD_GLOBAL POS
+PUSH 2
+ADD
+INDEX_GET
+PUSH 17
+EQ
+JZ else_gen_primary_15
+LOAD_GLOBAL KINDS
+LOAD_GLOBAL POS
+PUSH 1
+ADD
+INDEX_GET
+PUSH 0
+EQ
+JZ else_gen_primary_15
+LOAD_GLOBAL TOKS
+LOAD_GLOBAL POS
+PUSH 1
+ADD
+INDEX_GET
+STORE_LOCAL ix
+PUSH_STRING "INDEX_GG"
+STORE_LOCAL iop
+LOAD_LOCAL t
+CALL is_local 1
+PUSH 1
+EQ
+JZ else_gen_primary_17
+LOAD_LOCAL ix
+CALL is_local 1
+PUSH 1
+EQ
+JZ else_gen_primary_17
+PUSH_STRING "INDEX_LL"
+STORE_LOCAL iop
+JMP endif_gen_primary_18
+LABEL else_gen_primary_17
+LOAD_LOCAL t
+CALL is_local 1
+PUSH 1
+EQ
+JZ else_gen_primary_19
+PUSH_STRING "INDEX_LG"
+STORE_LOCAL iop
+JMP endif_gen_primary_20
+LABEL else_gen_primary_19
+LOAD_LOCAL ix
+CALL is_local 1
+PUSH 1
+EQ
+JZ else_gen_primary_21
+PUSH_STRING "INDEX_GL"
+STORE_LOCAL iop
+LABEL else_gen_primary_21
+LABEL endif_gen_primary_22
+LABEL endif_gen_primary_20
+LABEL endif_gen_primary_18
+PUSH 3
+ADD_GLOBAL POS
+LOAD_LOCAL iop
+PUSH_STRING " "
+ADD
+LOAD_LOCAL t
+ADD
+PUSH_STRING " "
+ADD
+LOAD_LOCAL ix
+ADD
+APPEND_GLOBAL OUTLINES
+JMP endif_gen_primary_16
+LABEL else_gen_primary_15
+LOCAL_JF_EQ nkd 14 else_gen_primary_23
+PUSH 1
+ADD_GLOBAL POS
+PUSH 0
+STORE_LOCAL argc
+LABEL while_gen_primary_25
+GLOBAL_LEN_CMP_JF_LT POS TOKS endwhile_gen_primary_26
+INDEX_GG KINDS POS
+PUSH 15
+NE
+JZ endwhile_gen_primary_26
+PUSH 1
+CALL gen_expr 1
+STORE_LOCAL _c15
+PUSH 1
+ADD_LOCAL argc
+GLOBAL_LEN_CMP_JF_LT POS TOKS else_gen_primary_27
+INDEX_GG KINDS POS
+PUSH 20
+EQ
+JZ else_gen_primary_27
+PUSH 1
+ADD_GLOBAL POS
+LABEL else_gen_primary_27
+LABEL endif_gen_primary_28
+JMP while_gen_primary_25
+LABEL endwhile_gen_primary_26
+PUSH_STRING ")"
+CALL expect 1
+STORE_LOCAL _c16
+LOAD_GLOBAL FUNCS
+LOAD_LOCAL t
+BUILTIN in_list 2
+PUSH 1
+EQ
+JZ else_gen_primary_29
+PUSH_STRING "CALL "
+LOAD_LOCAL t
+ADD
+PUSH_STRING " "
+ADD
+LOAD_LOCAL argc
+BUILTIN str 1
+ADD
+APPEND_GLOBAL OUTLINES
+JMP endif_gen_primary_30
+LABEL else_gen_primary_29
+PUSH_STRING "BUILTIN "
+LOAD_LOCAL t
+ADD
+PUSH_STRING " "
+ADD
+LOAD_LOCAL argc
+BUILTIN str 1
+ADD
+APPEND_GLOBAL OUTLINES
+LABEL endif_gen_primary_30
+JMP endif_gen_primary_24
+LABEL else_gen_primary_23
+LOAD_LOCAL t
+CALL load_var 1
+STORE_LOCAL _c19
+LABEL endif_gen_primary_24
+LABEL endif_gen_primary_16
+LABEL else_gen_primary_11
+LABEL endif_gen_primary_12
+LABEL endif_gen_primary_4
+LABEL endif_gen_primary_2
+PUSH 0
+RET
+FUNC gen_postfix
+LABEL fn_gen_postfix
+CALL gen_primary 0
+STORE_LOCAL _c20
+LABEL while_gen_postfix_1
+GLOBAL_LEN_CMP_JF_LT POS TOKS endwhile_gen_postfix_2
+INDEX_GG KINDS POS
+PUSH 16
+EQ
+JZ endwhile_gen_postfix_2
+PUSH 1
+ADD_GLOBAL POS
+PUSH 1
+CALL gen_expr 1
+STORE_LOCAL _c21
+PUSH_STRING "]"
+CALL expect 1
+STORE_LOCAL _c22
+PUSH_STRING "INDEX_GET"
+APPEND_GLOBAL OUTLINES
+JMP while_gen_postfix_1
+LABEL endwhile_gen_postfix_2
+PUSH 0
+RET
+FUNC gen_expr minp
+LABEL fn_gen_expr
+CALL gen_postfix 0
+STORE_LOCAL _c24
+PUSH 1
+STORE_LOCAL more
+LABEL while_gen_expr_1
+LOCAL_JF_EQ more 1 endwhile_gen_expr_2
+GLOBAL_LEN_CMP_JF_GE POS TOKS else_gen_expr_3
+PUSH 0
+STORE_LOCAL more
+JMP endif_gen_expr_4
+LABEL else_gen_expr_3
+INDEX_GG KINDS POS
+STORE_LOCAL kd
+INDEX_GL PREC_K kd
+STORE_LOCAL pr
+LOCAL_CMP_JF_GE pr minp else_gen_expr_5
+LOCAL_JF_GT pr 0 else_gen_expr_5
+PUSH 1
+ADD_GLOBAL POS
+LOAD_LOCAL pr
+PUSH 1
+ADD
+CALL gen_expr 1
+STORE_LOCAL _c25
+INDEX_GL OPK kd
+APPEND_GLOBAL OUTLINES
+JMP endif_gen_expr_6
+LABEL else_gen_expr_5
+PUSH 0
+STORE_LOCAL more
+LABEL endif_gen_expr_6
+LABEL endif_gen_expr_4
+JMP while_gen_expr_1
+LABEL endwhile_gen_expr_2
+PUSH 0
+RET
+FUNC gen_cmp
+LABEL fn_gen_cmp
+PUSH 1
+CALL gen_expr 1
+STORE_LOCAL _c27
+GLOBAL_LEN_CMP_JF_LT POS TOKS else_gen_cmp_1
+INDEX_GG KINDS POS
+STORE_LOCAL kd
+LOCAL_JF_GE kd 3 else_gen_cmp_3
+LOCAL_JF_LE kd 8 else_gen_cmp_3
+PUSH 1
+ADD_GLOBAL POS
+PUSH 1
+CALL gen_expr 1
+STORE_LOCAL _c28
+INDEX_GL OPK kd
+APPEND_GLOBAL OUTLINES
+LABEL else_gen_cmp_3
+LABEL endif_gen_cmp_4
+LABEL else_gen_cmp_1
+LABEL endif_gen_cmp_2
+PUSH 0
+RET
+FUNC gen_not
+LABEL fn_gen_not
+GLOBAL_LEN_CMP_JF_LT POS TOKS else_gen_not_1
+INDEX_GG TOKS POS
+PUSH_STRING "not"
+EQ
+JZ else_gen_not_1
+PUSH 1
+ADD_GLOBAL POS
+CALL gen_not 0
+STORE_LOCAL _c30
+PUSH_STRING "NOT"
+APPEND_GLOBAL OUTLINES
+JMP endif_gen_not_2
+LABEL else_gen_not_1
+CALL gen_cmp 0
+STORE_LOCAL _c32
+LABEL endif_gen_not_2
+PUSH 0
+RET
+FUNC gen_and
+LABEL fn_gen_and
+CALL gen_not 0
+STORE_LOCAL _c33
+LABEL while_gen_and_1
+GLOBAL_LEN_CMP_JF_LT POS TOKS endwhile_gen_and_2
+INDEX_GG TOKS POS
+PUSH_STRING "and"
+EQ
+JZ endwhile_gen_and_2
+PUSH 1
+ADD_GLOBAL POS
+PUSH_STRING "andz"
+CALL new_label 1
+STORE_LOCAL zero_l
+PUSH_STRING "andend"
+CALL new_label 1
+STORE_LOCAL end_l
+PUSH_STRING "JZ "
+LOAD_LOCAL zero_l
+ADD
+APPEND_GLOBAL OUTLINES
+CALL gen_not 0
+STORE_LOCAL _c35
+PUSH_STRING "JMP "
+LOAD_LOCAL end_l
+ADD
+APPEND_GLOBAL OUTLINES
+PUSH_STRING "LABEL "
+LOAD_LOCAL zero_l
+ADD
+APPEND_GLOBAL OUTLINES
+PUSH_STRING "PUSH 0"
+APPEND_GLOBAL OUTLINES
+PUSH_STRING "LABEL "
+LOAD_LOCAL end_l
+ADD
+APPEND_GLOBAL OUTLINES
+JMP while_gen_and_1
+LABEL endwhile_gen_and_2
+PUSH 0
+RET
+FUNC gen_or
+LABEL fn_gen_or
+CALL gen_and 0
+STORE_LOCAL _c40
+LABEL while_gen_or_1
+GLOBAL_LEN_CMP_JF_LT POS TOKS endwhile_gen_or_2
+INDEX_GG TOKS POS
+PUSH_STRING "or"
+EQ
+JZ endwhile_gen_or_2
+PUSH 1
+ADD_GLOBAL POS
+PUSH_STRING "orz"
+CALL new_label 1
+STORE_LOCAL one_l
+PUSH_STRING "orend"
+CALL new_label 1
+STORE_LOCAL end_l
+PUSH_STRING "JNZ "
+LOAD_LOCAL one_l
+ADD
+APPEND_GLOBAL OUTLINES
+CALL gen_and 0
+STORE_LOCAL _c42
+PUSH_STRING "JMP "
+LOAD_LOCAL end_l
+ADD
+APPEND_GLOBAL OUTLINES
+PUSH_STRING "LABEL "
+LOAD_LOCAL one_l
+ADD
+APPEND_GLOBAL OUTLINES
+PUSH_STRING "PUSH 1"
+APPEND_GLOBAL OUTLINES
+PUSH_STRING "LABEL "
+LOAD_LOCAL end_l
+ADD
+APPEND_GLOBAL OUTLINES
+JMP while_gen_or_1
+LABEL endwhile_gen_or_2
+PUSH 0
+RET
+FUNC gen_block
+LABEL fn_gen_block
+LABEL while_gen_block_1
+GLOBAL_LEN_CMP_JF_LT POS TOKS endwhile_gen_block_2
+INDEX_GG TOKS POS
+PUSH_STRING "}"
+NE
+JZ endwhile_gen_block_2
+CALL gen_stmt 0
+STORE_LOCAL _c48
+JMP while_gen_block_1
+LABEL endwhile_gen_block_2
+PUSH_STRING "}"
+CALL expect 1
+STORE_LOCAL _c49
+PUSH 0
+RET
+FUNC has_top_or
+LABEL fn_has_top_or
+LOAD_GLOBAL POS
+STORE_LOCAL k
+PUSH 1
+STORE_LOCAL go
+PUSH 0
+STORE_LOCAL found
+LABEL while_has_top_or_1
+LOCAL_JF_EQ go 1 endwhile_has_top_or_2
+LOAD_LOCAL k
+LOAD_GLOBAL TOKS
+BUILTIN len 1
+GE
+JZ else_has_top_or_3
+PUSH 0
+STORE_LOCAL go
+JMP endif_has_top_or_4
+LABEL else_has_top_or_3
+INDEX_GL TOKS k
+PUSH_STRING "{"
+EQ
+JZ else_has_top_or_5
+PUSH 0
+STORE_LOCAL go
+JMP endif_has_top_or_6
+LABEL else_has_top_or_5
+INDEX_GL TOKS k
+PUSH_STRING "or"
+EQ
+JZ else_has_top_or_7
+PUSH 0
+STORE_LOCAL d
+LOAD_GLOBAL POS
+STORE_LOCAL j
+LABEL while_has_top_or_9
+LOCAL_CMP_JF_LT j k endwhile_has_top_or_10
+INDEX_GL TOKS j
+PUSH_STRING "("
+EQ
+JZ else_has_top_or_11
+PUSH 1
+ADD_LOCAL d
+JMP endif_has_top_or_12
+LABEL else_has_top_or_11
+INDEX_GL TOKS j
+PUSH_STRING ")"
+EQ
+JZ else_has_top_or_13
+PUSH 1
+NEG
+ADD_LOCAL d
+LABEL else_has_top_or_13
+LABEL endif_has_top_or_14
+LABEL endif_has_top_or_12
+PUSH 1
+ADD_LOCAL j
+JMP while_has_top_or_9
+LABEL endwhile_has_top_or_10
+LOCAL_JF_EQ d 0 else_has_top_or_15
+PUSH 1
+STORE_LOCAL found
+PUSH 0
+STORE_LOCAL go
+JMP endif_has_top_or_16
+LABEL else_has_top_or_15
+PUSH 1
+ADD_LOCAL k
+LABEL endif_has_top_or_16
+JMP endif_has_top_or_8
+LABEL else_has_top_or_7
+PUSH 1
+ADD_LOCAL k
+LABEL endif_has_top_or_8
+LABEL endif_has_top_or_6
+LABEL endif_has_top_or_4
+JMP while_has_top_or_1
+LABEL endwhile_has_top_or_2
+LOAD_LOCAL found
+RET
+PUSH 0
+RET
+FUNC cf_or false_t
+LABEL fn_cf_or
+CALL has_top_or 0
+PUSH 0
+EQ
+JZ else_cf_or_1
+LOAD_LOCAL false_t
+CALL cf_not 1
+STORE_LOCAL _a
+LABEL while_cf_or_3
+GLOBAL_LEN_CMP_JF_LT POS TOKS endwhile_cf_or_4
+INDEX_GG TOKS POS
+PUSH_STRING "and"
+EQ
+JZ endwhile_cf_or_4
+PUSH 1
+ADD_GLOBAL POS
+LOAD_LOCAL false_t
+CALL cf_not 1
+STORE_LOCAL _b
+JMP while_cf_or_3
+LABEL endwhile_cf_or_4
+JMP endif_cf_or_2
+LABEL else_cf_or_1
+PUSH_STRING "orend"
+CALL new_label 1
+STORE_LOCAL end_l
+LOAD_LOCAL end_l
+CALL cf_chain 1
+STORE_LOCAL _a
+LABEL while_cf_or_5
+GLOBAL_LEN_CMP_JF_LT POS TOKS endwhile_cf_or_6
+INDEX_GG TOKS POS
+PUSH_STRING "or"
+EQ
+JZ endwhile_cf_or_6
+PUSH 1
+ADD_GLOBAL POS
+LOAD_LOCAL end_l
+CALL cf_chain 1
+STORE_LOCAL _b
+JMP while_cf_or_5
+LABEL endwhile_cf_or_6
+PUSH_STRING "JMP "
+LOAD_LOCAL false_t
+ADD
+APPEND_GLOBAL OUTLINES
+PUSH_STRING "LABEL "
+LOAD_LOCAL end_l
+ADD
+APPEND_GLOBAL OUTLINES
+LABEL endif_cf_or_2
+PUSH 0
+RET
+FUNC cf_chain true_l
+LABEL fn_cf_chain
+PUSH_STRING "andfalse"
+CALL new_label 1
+STORE_LOCAL skip
+LOAD_LOCAL skip
+CALL cf_not 1
+STORE_LOCAL _a
+LABEL while_cf_chain_1
+GLOBAL_LEN_CMP_JF_LT POS TOKS endwhile_cf_chain_2
+INDEX_GG TOKS POS
+PUSH_STRING "and"
+EQ
+JZ endwhile_cf_chain_2
+PUSH 1
+ADD_GLOBAL POS
+LOAD_LOCAL skip
+CALL cf_not 1
+STORE_LOCAL _b
+JMP while_cf_chain_1
+LABEL endwhile_cf_chain_2
+PUSH_STRING "JMP "
+LOAD_LOCAL true_l
+ADD
+APPEND_GLOBAL OUTLINES
+PUSH_STRING "LABEL "
+LOAD_LOCAL skip
+ADD
+APPEND_GLOBAL OUTLINES
+PUSH 0
+RET
+FUNC cf_not false_t
+LABEL fn_cf_not
+GLOBAL_LEN_CMP_JF_LT POS TOKS else_cf_not_1
+INDEX_GG TOKS POS
+PUSH_STRING "not"
+EQ
+JZ else_cf_not_1
+PUSH 1
+ADD_GLOBAL POS
+LOAD_LOCAL false_t
+CALL ct_not 1
+STORE_LOCAL _x
+JMP endif_cf_not_2
+LABEL else_cf_not_1
+LOAD_LOCAL false_t
+CALL cf_atom 1
+STORE_LOCAL _y
+LABEL endif_cf_not_2
+PUSH 0
+RET
+FUNC ct_not true_t
+LABEL fn_ct_not
+GLOBAL_LEN_CMP_JF_LT POS TOKS else_ct_not_1
+INDEX_GG TOKS POS
+PUSH_STRING "not"
+EQ
+JZ else_ct_not_1
+PUSH 1
+ADD_GLOBAL POS
+LOAD_LOCAL true_t
+CALL cf_not 1
+STORE_LOCAL _x
+JMP endif_ct_not_2
+LABEL else_ct_not_1
+LOAD_LOCAL true_t
+CALL ct_atom 1
+STORE_LOCAL _y
+LABEL endif_ct_not_2
+PUSH 0
+RET
+FUNC try_fused_cmp_jump target jt
+LABEL fn_try_fused_cmp_jump
+LOAD_GLOBAL POS
+STORE_LOCAL p0
+LOAD_LOCAL p0
+PUSH 2
+ADD
+LOAD_GLOBAL TOKS
+BUILTIN len 1
+GE
+JZ else_try_fused_cmp_jump_1
+PUSH 0
+RET
+LABEL else_try_fused_cmp_jump_1
+LABEL endif_try_fused_cmp_jump_2
+INDEX_GL KINDS p0
+STORE_LOCAL kd0
+LOAD_GLOBAL KINDS
+LOAD_LOCAL p0
+PUSH 1
+ADD
+INDEX_GET
+STORE_LOCAL kd1
+LOCAL_JF_NE kd0 0 andfalse_try_fused_cmp_jump_6
+JMP orend_try_fused_cmp_jump_5
+LABEL andfalse_try_fused_cmp_jump_6
+LOCAL_JF_LT kd1 3 andfalse_try_fused_cmp_jump_7
+JMP orend_try_fused_cmp_jump_5
+LABEL andfalse_try_fused_cmp_jump_7
+LOCAL_JF_GT kd1 8 andfalse_try_fused_cmp_jump_8
+JMP orend_try_fused_cmp_jump_5
+LABEL andfalse_try_fused_cmp_jump_8
+JMP else_try_fused_cmp_jump_3
+LABEL orend_try_fused_cmp_jump_5
+PUSH 0
+RET
+LABEL else_try_fused_cmp_jump_3
+LABEL endif_try_fused_cmp_jump_4
+INDEX_GL TOKS p0
+STORE_LOCAL lhs
+INDEX_GL SUFK kd1
+STORE_LOCAL suf
+LOAD_LOCAL lhs
+CALL is_local 1
+PUSH 0
+EQ
+JZ else_try_fused_cmp_jump_9
+LOAD_LOCAL p0
+PUSH 5
+ADD
+LOAD_GLOBAL TOKS
+BUILTIN len 1
+LT
+JZ else_try_fused_cmp_jump_11
+LOAD_GLOBAL TOKS
+LOAD_LOCAL p0
+PUSH 2
+ADD
+INDEX_GET
+PUSH_STRING "len"
+EQ
+JZ else_try_fused_cmp_jump_11
+LOAD_GLOBAL TOKS
+LOAD_LOCAL p0
+PUSH 3
+ADD
+INDEX_GET
+PUSH_STRING "("
+EQ
+JZ else_try_fused_cmp_jump_11
+LOAD_GLOBAL TOKS
+LOAD_LOCAL p0
+PUSH 5
+ADD
+INDEX_GET
+PUSH_STRING ")"
+EQ
+JZ else_try_fused_cmp_jump_11
+LOAD_GLOBAL KINDS
+LOAD_LOCAL p0
+PUSH 4
+ADD
+INDEX_GET
+PUSH 0
+EQ
+JZ else_try_fused_cmp_jump_11
+LOAD_GLOBAL TOKS
+LOAD_LOCAL p0
+PUSH 4
+ADD
+INDEX_GET
+CALL is_local 1
+PUSH 0
+EQ
+JZ else_try_fused_cmp_jump_11
+PUSH_STRING "JF"
+STORE_LOCAL fl0
+LOCAL_JF_EQ jt 1 else_try_fused_cmp_jump_13
+PUSH_STRING "JT"
+STORE_LOCAL fl0
+LABEL else_try_fused_cmp_jump_13
+LABEL endif_try_fused_cmp_jump_14
+PUSH_STRING "GLOBAL_LEN_CMP_"
+LOAD_LOCAL fl0
+ADD
+PUSH_STRING "_"
+ADD
+LOAD_LOCAL suf
+ADD
+PUSH_STRING " "
+ADD
+LOAD_LOCAL lhs
+ADD
+PUSH_STRING " "
+ADD
+LOAD_GLOBAL TOKS
+LOAD_LOCAL p0
+PUSH 4
+ADD
+INDEX_GET
+ADD
+PUSH_STRING " "
+ADD
+LOAD_LOCAL target
+ADD
+APPEND_GLOBAL OUTLINES
+LOAD_LOCAL p0
+PUSH 6
+ADD
+STORE_GLOBAL POS
+PUSH 1
+RET
+LABEL else_try_fused_cmp_jump_11
+LABEL endif_try_fused_cmp_jump_12
+PUSH 0
+RET
+LABEL else_try_fused_cmp_jump_9
+LABEL endif_try_fused_cmp_jump_10
+PUSH_STRING "JF"
+STORE_LOCAL fl
+LOCAL_JF_EQ jt 1 else_try_fused_cmp_jump_15
+PUSH_STRING "JT"
+STORE_LOCAL fl
+LABEL else_try_fused_cmp_jump_15
+LABEL endif_try_fused_cmp_jump_16
+LOAD_LOCAL p0
+PUSH 5
+ADD
+LOAD_GLOBAL TOKS
+BUILTIN len 1
+LT
+JZ else_try_fused_cmp_jump_17
+LOAD_GLOBAL TOKS
+LOAD_LOCAL p0
+PUSH 2
+ADD
+INDEX_GET
+PUSH_STRING "len"
+EQ
+JZ else_try_fused_cmp_jump_17
+LOAD_GLOBAL TOKS
+LOAD_LOCAL p0
+PUSH 3
+ADD
+INDEX_GET
+PUSH_STRING "("
+EQ
+JZ else_try_fused_cmp_jump_17
+LOAD_GLOBAL TOKS
+LOAD_LOCAL p0
+PUSH 5
+ADD
+INDEX_GET
+PUSH_STRING ")"
+EQ
+JZ else_try_fused_cmp_jump_17
+LOAD_GLOBAL KINDS
+LOAD_LOCAL p0
+PUSH 4
+ADD
+INDEX_GET
+PUSH 0
+EQ
+JZ else_try_fused_cmp_jump_17
+LOAD_GLOBAL TOKS
+LOAD_LOCAL p0
+PUSH 4
+ADD
+INDEX_GET
+CALL is_local 1
+PUSH 1
+EQ
+JZ else_try_fused_cmp_jump_17
+PUSH_STRING "LOCAL_LEN_CMP_"
+LOAD_LOCAL fl
+ADD
+PUSH_STRING "_"
+ADD
+LOAD_LOCAL suf
+ADD
+PUSH_STRING " "
+ADD
+LOAD_LOCAL lhs
+ADD
+PUSH_STRING " "
+ADD
+LOAD_GLOBAL TOKS
+LOAD_LOCAL p0
+PUSH 4
+ADD
+INDEX_GET
+ADD
+PUSH_STRING " "
+ADD
+LOAD_LOCAL target
+ADD
+APPEND_GLOBAL OUTLINES
+LOAD_LOCAL p0
+PUSH 6
+ADD
+STORE_GLOBAL POS
+PUSH 1
+RET
+LABEL else_try_fused_cmp_jump_17
+LABEL endif_try_fused_cmp_jump_18
+LOAD_GLOBAL TOKS
+LOAD_LOCAL p0
+PUSH 2
+ADD
+INDEX_GET
+STORE_LOCAL rhs
+LOAD_GLOBAL KINDS
+LOAD_LOCAL p0
+PUSH 2
+ADD
+INDEX_GET
+STORE_LOCAL kd2
+LOCAL_JF_EQ kd2 1 else_try_fused_cmp_jump_19
+PUSH_STRING "LOCAL_"
+LOAD_LOCAL fl
+ADD
+PUSH_STRING "_"
+ADD
+LOAD_LOCAL suf
+ADD
+PUSH_STRING " "
+ADD
+LOAD_LOCAL lhs
+ADD
+PUSH_STRING " "
+ADD
+LOAD_LOCAL rhs
+ADD
+PUSH_STRING " "
+ADD
+LOAD_LOCAL target
+ADD
+APPEND_GLOBAL OUTLINES
+LOAD_LOCAL p0
+PUSH 3
+ADD
+STORE_GLOBAL POS
+PUSH 1
+RET
+LABEL else_try_fused_cmp_jump_19
+LABEL endif_try_fused_cmp_jump_20
+LOCAL_JF_EQ kd2 0 else_try_fused_cmp_jump_21
+LOAD_LOCAL rhs
+CALL is_local 1
+PUSH 1
+EQ
+JZ else_try_fused_cmp_jump_21
+PUSH_STRING "LOCAL_CMP_"
+LOAD_LOCAL fl
+ADD
+PUSH_STRING "_"
+ADD
+LOAD_LOCAL suf
+ADD
+PUSH_STRING " "
+ADD
+LOAD_LOCAL lhs
+ADD
+PUSH_STRING " "
+ADD
+LOAD_LOCAL rhs
+ADD
+PUSH_STRING " "
+ADD
+LOAD_LOCAL target
+ADD
+APPEND_GLOBAL OUTLINES
+LOAD_LOCAL p0
+PUSH 3
+ADD
+STORE_GLOBAL POS
+PUSH 1
+RET
+LABEL else_try_fused_cmp_jump_21
+LABEL endif_try_fused_cmp_jump_22
+LOCAL_JF_EQ kd2 2 else_try_fused_cmp_jump_23
+LOCAL_JF_EQ kd1 3 else_try_fused_cmp_jump_23
+PUSH_STRING "LOCAL_EQ_STR_"
+LOAD_LOCAL fl
+ADD
+PUSH_STRING " "
+ADD
+LOAD_LOCAL lhs
+ADD
+PUSH_STRING " "
+ADD
+LOAD_LOCAL rhs
+ADD
+PUSH_STRING " "
+ADD
+LOAD_LOCAL target
+ADD
+APPEND_GLOBAL OUTLINES
+LOAD_LOCAL p0
+PUSH 3
+ADD
+STORE_GLOBAL POS
+PUSH 1
+RET
+LABEL else_try_fused_cmp_jump_23
+LABEL endif_try_fused_cmp_jump_24
+PUSH 0
+RET
+PUSH 0
+RET
+FUNC cf_atom false_t
+LABEL fn_cf_atom
+LOAD_LOCAL false_t
+PUSH 0
+CALL try_fused_cmp_jump 2
+STORE_LOCAL jf
+LOCAL_JF_EQ jf 0 else_cf_atom_1
+PUSH 1
+CALL gen_expr 1
+STORE_LOCAL _e
+GLOBAL_LEN_CMP_JF_LT POS TOKS else_cf_atom_3
+INDEX_GG KINDS POS
+STORE_LOCAL kd
+LOCAL_JF_GE kd 3 else_cf_atom_5
+LOCAL_JF_LE kd 8 else_cf_atom_5
+PUSH 1
+ADD_GLOBAL POS
+PUSH 1
+CALL gen_expr 1
+STORE_LOCAL _e2
+INDEX_GL OPK kd
+APPEND_GLOBAL OUTLINES
+LABEL else_cf_atom_5
+LABEL endif_cf_atom_6
+LABEL else_cf_atom_3
+LABEL endif_cf_atom_4
+PUSH_STRING "JZ "
+LOAD_LOCAL false_t
+ADD
+APPEND_GLOBAL OUTLINES
+LABEL else_cf_atom_1
+LABEL endif_cf_atom_2
+PUSH 0
+RET
+FUNC ct_atom true_t
+LABEL fn_ct_atom
+LOAD_LOCAL true_t
+PUSH 1
+CALL try_fused_cmp_jump 2
+STORE_LOCAL jf
+LOCAL_JF_EQ jf 0 else_ct_atom_1
+PUSH 1
+CALL gen_expr 1
+STORE_LOCAL _e
+GLOBAL_LEN_CMP_JF_LT POS TOKS else_ct_atom_3
+INDEX_GG KINDS POS
+STORE_LOCAL kd
+LOCAL_JF_GE kd 3 else_ct_atom_5
+LOCAL_JF_LE kd 8 else_ct_atom_5
+PUSH 1
+ADD_GLOBAL POS
+PUSH 1
+CALL gen_expr 1
+STORE_LOCAL _e2
+INDEX_GL OPK kd
+APPEND_GLOBAL OUTLINES
+LABEL else_ct_atom_5
+LABEL endif_ct_atom_6
+LABEL else_ct_atom_3
+LABEL endif_ct_atom_4
+PUSH_STRING "JNZ "
+LOAD_LOCAL true_t
+ADD
+APPEND_GLOBAL OUTLINES
+LABEL else_ct_atom_1
+LABEL endif_ct_atom_2
+PUSH 0
+RET
+FUNC gen_if
+LABEL fn_gen_if
+PUSH 1
+ADD_GLOBAL POS
+PUSH_STRING "else"
+CALL new_label 1
+STORE_LOCAL else_l
+PUSH_STRING "endif"
+CALL new_label 1
+STORE_LOCAL end_l
+LOAD_LOCAL else_l
+CALL cf_or 1
+STORE_LOCAL _cf
+PUSH_STRING "{"
+CALL expect 1
+STORE_LOCAL _c52
+CALL gen_block 0
+STORE_LOCAL _c53
+GLOBAL_LEN_CMP_JF_LT POS TOKS else_gen_if_1
+INDEX_GG TOKS POS
+PUSH_STRING "else"
+EQ
+JZ else_gen_if_1
+PUSH 1
+ADD_GLOBAL POS
+PUSH_STRING "JMP "
+LOAD_LOCAL end_l
+ADD
+APPEND_GLOBAL OUTLINES
+PUSH_STRING "LABEL "
+LOAD_LOCAL else_l
+ADD
+APPEND_GLOBAL OUTLINES
+GLOBAL_LEN_CMP_JF_LT POS TOKS else_gen_if_3
+INDEX_GG TOKS POS
+PUSH_STRING "if"
+EQ
+JZ else_gen_if_3
+CALL gen_if 0
+STORE_LOCAL _c56
+JMP endif_gen_if_4
+LABEL else_gen_if_3
+PUSH_STRING "{"
+CALL expect 1
+STORE_LOCAL _c57
+CALL gen_block 0
+STORE_LOCAL _c58
+LABEL endif_gen_if_4
+PUSH_STRING "LABEL "
+LOAD_LOCAL end_l
+ADD
+APPEND_GLOBAL OUTLINES
+JMP endif_gen_if_2
+LABEL else_gen_if_1
+PUSH_STRING "LABEL "
+LOAD_LOCAL else_l
+ADD
+APPEND_GLOBAL OUTLINES
+PUSH_STRING "LABEL "
+LOAD_LOCAL end_l
+ADD
+APPEND_GLOBAL OUTLINES
+LABEL endif_gen_if_2
+PUSH 0
+RET
+FUNC gen_while
+LABEL fn_gen_while
+PUSH 1
+ADD_GLOBAL POS
+PUSH_STRING "while"
+CALL new_label 1
+STORE_LOCAL start_l
+PUSH_STRING "endwhile"
+CALL new_label 1
+STORE_LOCAL end_l
+PUSH_STRING "LABEL "
+LOAD_LOCAL start_l
+ADD
+APPEND_GLOBAL OUTLINES
+LOAD_LOCAL end_l
+CALL cf_or 1
+STORE_LOCAL _cf
+PUSH_STRING "{"
+CALL expect 1
+STORE_LOCAL _c65
+LOAD_LOCAL end_l
+APPEND_GLOBAL LOOP_BR
+LOAD_LOCAL start_l
+APPEND_GLOBAL LOOP_CO
+CALL gen_block 0
+STORE_LOCAL _c66
+LOAD_GLOBAL LOOP_BR
+PUSH 0
+LOAD_GLOBAL LOOP_BR
+BUILTIN len 1
+PUSH 1
+SUB
+BUILTIN slice 3
+STORE_GLOBAL LOOP_BR
+LOAD_GLOBAL LOOP_CO
+PUSH 0
+LOAD_GLOBAL LOOP_CO
+BUILTIN len 1
+PUSH 1
+SUB
+BUILTIN slice 3
+STORE_GLOBAL LOOP_CO
+PUSH_STRING "JMP "
+LOAD_LOCAL start_l
+ADD
+APPEND_GLOBAL OUTLINES
+PUSH_STRING "LABEL "
+LOAD_LOCAL end_l
+ADD
+APPEND_GLOBAL OUTLINES
+PUSH 0
+RET
+FUNC skip_fn
+LABEL fn_skip_fn
+PUSH 1
+ADD_GLOBAL POS
+LABEL while_skip_fn_1
+GLOBAL_LEN_CMP_JF_LT POS TOKS endwhile_skip_fn_2
+INDEX_GG KINDS POS
+PUSH 18
+NE
+JZ endwhile_skip_fn_2
+PUSH 1
+ADD_GLOBAL POS
+JMP while_skip_fn_1
+LABEL endwhile_skip_fn_2
+GLOBAL_LEN_CMP_JF_LT POS TOKS else_skip_fn_3
+INDEX_GG BRACE_END POS
+STORE_LOCAL close
+LOCAL_JF_GE close 0 else_skip_fn_5
+LOAD_LOCAL close
+PUSH 1
+ADD
+STORE_GLOBAL POS
+JMP endif_skip_fn_6
+LABEL else_skip_fn_5
+LOAD_GLOBAL TOKS
+BUILTIN len 1
+STORE_GLOBAL POS
+LABEL endif_skip_fn_6
+LABEL else_skip_fn_3
+LABEL endif_skip_fn_4
+PUSH 0
+RET
+FUNC gen_stmt
+LABEL fn_gen_stmt
+PUSH_STRING ""
+STORE_LOCAL st
+GLOBAL_LEN_CMP_JF_LT POS TOKS else_gen_stmt_1
+INDEX_GG TOKS POS
+STORE_LOCAL st
+LABEL else_gen_stmt_1
+LABEL endif_gen_stmt_2
+LOCAL_EQ_STR_JF st "let" else_gen_stmt_3
+PUSH 1
+ADD_GLOBAL POS
+INDEX_GG TOKS POS
+STORE_LOCAL name
+LOAD_GLOBAL IN_FN
+PUSH 1
+EQ
+JZ else_gen_stmt_5
+LOAD_GLOBAL LOCALS
+LOAD_LOCAL name
+BUILTIN in_list 2
+PUSH 0
+EQ
+JZ else_gen_stmt_5
+LOAD_LOCAL name
+APPEND_GLOBAL LOCALS
+LABEL else_gen_stmt_5
+LABEL endif_gen_stmt_6
+PUSH 2
+ADD_GLOBAL POS
+PUSH 1
+CALL gen_expr 1
+STORE_LOCAL _c69
+LOAD_LOCAL name
+CALL store_var 1
+STORE_LOCAL _c70
+JMP endif_gen_stmt_4
+LABEL else_gen_stmt_3
+LOCAL_EQ_STR_JF st "set" else_gen_stmt_7
+PUSH 1
+ADD_GLOBAL POS
+INDEX_GG TOKS POS
+STORE_LOCAL name
+PUSH 2
+ADD_GLOBAL POS
+PUSH 0
+STORE_LOCAL did
+LOAD_GLOBAL POS
+PUSH 3
+ADD
+LOAD_GLOBAL TOKS
+BUILTIN len 1
+LT
+JZ else_gen_stmt_9
+INDEX_GG TOKS POS
+PUSH_STRING "append"
+EQ
+JZ else_gen_stmt_9
+LOAD_GLOBAL TOKS
+LOAD_GLOBAL POS
+PUSH 1
+ADD
+INDEX_GET
+PUSH_STRING "("
+EQ
+JZ else_gen_stmt_9
+LOAD_GLOBAL TOKS
+LOAD_GLOBAL POS
+PUSH 2
+ADD
+INDEX_GET
+LOAD_LOCAL name
+EQ
+JZ else_gen_stmt_9
+LOAD_GLOBAL TOKS
+LOAD_GLOBAL POS
+PUSH 3
+ADD
+INDEX_GET
+PUSH_STRING ","
+EQ
+JZ else_gen_stmt_9
+PUSH 4
+ADD_GLOBAL POS
+PUSH 1
+CALL gen_expr 1
+STORE_LOCAL _e
+PUSH_STRING ")"
+CALL expect 1
+STORE_LOCAL _cl
+LOAD_GLOBAL IN_FN
+PUSH 1
+EQ
+JZ else_gen_stmt_11
+LOAD_GLOBAL LOCALS
+LOAD_LOCAL name
+BUILTIN in_list 2
+PUSH 1
+EQ
+JZ else_gen_stmt_11
+PUSH_STRING "APPEND_LOCAL "
+LOAD_LOCAL name
+ADD
+APPEND_GLOBAL OUTLINES
+JMP endif_gen_stmt_12
+LABEL else_gen_stmt_11
+PUSH_STRING "APPEND_GLOBAL "
+LOAD_LOCAL name
+ADD
+APPEND_GLOBAL OUTLINES
+LABEL endif_gen_stmt_12
+PUSH 1
+STORE_LOCAL did
+LABEL else_gen_stmt_9
+LABEL endif_gen_stmt_10
+LOCAL_JF_EQ did 0 else_gen_stmt_13
+LOAD_GLOBAL POS
+PUSH 1
+ADD
+LOAD_GLOBAL TOKS
+BUILTIN len 1
+LT
+JZ else_gen_stmt_13
+INDEX_GG TOKS POS
+LOAD_LOCAL name
+EQ
+JZ else_gen_stmt_13
+LOAD_GLOBAL TOKS
+LOAD_GLOBAL POS
+PUSH 1
+ADD
+INDEX_GET
+PUSH_STRING "+"
+EQ
+JZ else_gen_stmt_13
+PUSH 2
+ADD_GLOBAL POS
+PUSH 2
+CALL gen_expr 1
+STORE_LOCAL _t
+LOAD_LOCAL name
+CALL is_local 1
+PUSH 1
+EQ
+JZ else_gen_stmt_15
+PUSH_STRING "ADD_LOCAL "
+LOAD_LOCAL name
+ADD
+APPEND_GLOBAL OUTLINES
+JMP endif_gen_stmt_16
+LABEL else_gen_stmt_15
+PUSH_STRING "ADD_GLOBAL "
+LOAD_LOCAL name
+ADD
+APPEND_GLOBAL OUTLINES
+LABEL endif_gen_stmt_16
+LABEL while_gen_stmt_17
+GLOBAL_LEN_CMP_JF_LT POS TOKS endwhile_gen_stmt_18
+INDEX_GG TOKS POS
+PUSH_STRING "+"
+EQ
+JZ endwhile_gen_stmt_18
+PUSH 1
+ADD_GLOBAL POS
+PUSH 2
+CALL gen_expr 1
+STORE_LOCAL _t2
+LOAD_LOCAL name
+CALL is_local 1
+PUSH 1
+EQ
+JZ else_gen_stmt_19
+PUSH_STRING "ADD_LOCAL "
+LOAD_LOCAL name
+ADD
+APPEND_GLOBAL OUTLINES
+JMP endif_gen_stmt_20
+LABEL else_gen_stmt_19
+PUSH_STRING "ADD_GLOBAL "
+LOAD_LOCAL name
+ADD
+APPEND_GLOBAL OUTLINES
+LABEL endif_gen_stmt_20
+JMP while_gen_stmt_17
+LABEL endwhile_gen_stmt_18
+PUSH 1
+STORE_LOCAL did
+LABEL else_gen_stmt_13
+LABEL endif_gen_stmt_14
+LOCAL_JF_EQ did 0 else_gen_stmt_21
+LOAD_GLOBAL POS
+PUSH 1
+ADD
+LOAD_GLOBAL TOKS
+BUILTIN len 1
+LT
+JZ else_gen_stmt_21
+INDEX_GG TOKS POS
+LOAD_LOCAL name
+EQ
+JZ else_gen_stmt_21
+LOAD_GLOBAL TOKS
+LOAD_GLOBAL POS
+PUSH 1
+ADD
+INDEX_GET
+PUSH_STRING "-"
+EQ
+JZ else_gen_stmt_21
+PUSH 2
+ADD_GLOBAL POS
+PUSH 2
+CALL gen_expr 1
+STORE_LOCAL _dt
+PUSH_STRING "NEG"
+APPEND_GLOBAL OUTLINES
+LOAD_LOCAL name
+CALL is_local 1
+PUSH 1
+EQ
+JZ else_gen_stmt_23
+PUSH_STRING "ADD_LOCAL "
+LOAD_LOCAL name
+ADD
+APPEND_GLOBAL OUTLINES
+JMP endif_gen_stmt_24
+LABEL else_gen_stmt_23
+PUSH_STRING "ADD_GLOBAL "
+LOAD_LOCAL name
+ADD
+APPEND_GLOBAL OUTLINES
+LABEL endif_gen_stmt_24
+LABEL while_gen_stmt_25
+GLOBAL_LEN_CMP_JF_LT POS TOKS endwhile_gen_stmt_26
+INDEX_GG TOKS POS
+PUSH_STRING "-"
+EQ
+JZ endwhile_gen_stmt_26
+PUSH 1
+ADD_GLOBAL POS
+PUSH 2
+CALL gen_expr 1
+STORE_LOCAL _dt2
+PUSH_STRING "NEG"
+APPEND_GLOBAL OUTLINES
+LOAD_LOCAL name
+CALL is_local 1
+PUSH 1
+EQ
+JZ else_gen_stmt_27
+PUSH_STRING "ADD_LOCAL "
+LOAD_LOCAL name
+ADD
+APPEND_GLOBAL OUTLINES
+JMP endif_gen_stmt_28
+LABEL else_gen_stmt_27
+PUSH_STRING "ADD_GLOBAL "
+LOAD_LOCAL name
+ADD
+APPEND_GLOBAL OUTLINES
+LABEL endif_gen_stmt_28
+JMP while_gen_stmt_25
+LABEL endwhile_gen_stmt_26
+PUSH 1
+STORE_LOCAL did
+LABEL else_gen_stmt_21
+LABEL endif_gen_stmt_22
+LOCAL_JF_EQ did 0 else_gen_stmt_29
+PUSH 1
+CALL gen_expr 1
+STORE_LOCAL _e
+LOAD_LOCAL name
+CALL store_var 1
+STORE_LOCAL _s
+LABEL else_gen_stmt_29
+LABEL endif_gen_stmt_30
+JMP endif_gen_stmt_8
+LABEL else_gen_stmt_7
+LOCAL_EQ_STR_JF st "print" else_gen_stmt_31
+PUSH 1
+ADD_GLOBAL POS
+LOAD_GLOBAL POS
+STORE_LOCAL from
+PUSH 1
+CALL gen_expr 1
+STORE_LOCAL _c71
+PUSH_STRING "PRINT_NAMED \""
+LOAD_LOCAL from
+LOAD_GLOBAL POS
+CALL join_tokens 2
+CALL q_escape 1
+ADD
+PUSH_STRING "\""
+ADD
+APPEND_GLOBAL OUTLINES
+JMP endif_gen_stmt_32
+LABEL else_gen_stmt_31
+LOCAL_EQ_STR_JF st "assert" else_gen_stmt_33
+PUSH 1
+ADD_GLOBAL POS
+CALL gen_or 0
+STORE_LOCAL _c73
+PUSH_STRING "ASSERT_TRUE"
+APPEND_GLOBAL OUTLINES
+JMP endif_gen_stmt_34
+LABEL else_gen_stmt_33
+LOCAL_EQ_STR_JF st "return" else_gen_stmt_35
+PUSH 1
+ADD_GLOBAL POS
+PUSH 1
+CALL gen_expr 1
+STORE_LOCAL _c75
+PUSH_STRING "RET"
+APPEND_GLOBAL OUTLINES
+JMP endif_gen_stmt_36
+LABEL else_gen_stmt_35
+LOCAL_EQ_STR_JF st "if" else_gen_stmt_37
+CALL gen_if 0
+STORE_LOCAL _c77
+JMP endif_gen_stmt_38
+LABEL else_gen_stmt_37
+LOCAL_EQ_STR_JF st "while" else_gen_stmt_39
+CALL gen_while 0
+STORE_LOCAL _c78
+JMP endif_gen_stmt_40
+LABEL else_gen_stmt_39
+LOCAL_EQ_STR_JF st "break" else_gen_stmt_41
+PUSH 1
+ADD_GLOBAL POS
+PUSH_STRING "JMP "
+LOAD_GLOBAL LOOP_BR
+LOAD_GLOBAL LOOP_BR
+BUILTIN len 1
+PUSH 1
+SUB
+INDEX_GET
+ADD
+APPEND_GLOBAL OUTLINES
+JMP endif_gen_stmt_42
+LABEL else_gen_stmt_41
+LOCAL_EQ_STR_JF st "continue" else_gen_stmt_43
+PUSH 1
+ADD_GLOBAL POS
+PUSH_STRING "JMP "
+LOAD_GLOBAL LOOP_CO
+LOAD_GLOBAL LOOP_CO
+BUILTIN len 1
+PUSH 1
+SUB
+INDEX_GET
+ADD
+APPEND_GLOBAL OUTLINES
+JMP endif_gen_stmt_44
+LABEL else_gen_stmt_43
+LOCAL_EQ_STR_JF st "fn" else_gen_stmt_45
+CALL skip_fn 0
+STORE_LOCAL _c79
+JMP endif_gen_stmt_46
+LABEL else_gen_stmt_45
+PUSH 1
+ADD_GLOBAL POS
+LABEL endif_gen_stmt_46
+LABEL endif_gen_stmt_44
+LABEL endif_gen_stmt_42
+LABEL endif_gen_stmt_40
+LABEL endif_gen_stmt_38
+LABEL endif_gen_stmt_36
+LABEL endif_gen_stmt_34
+LABEL endif_gen_stmt_32
+LABEL endif_gen_stmt_8
+LABEL endif_gen_stmt_4
+PUSH 0
+RET
+FUNC scan_fn
+LABEL fn_scan_fn
+PUSH 1
+ADD_GLOBAL POS
+INDEX_GG TOKS POS
+STORE_LOCAL name
+PUSH 1
+ADD_GLOBAL POS
+MAKE_ARRAY 0
+STORE_LOCAL params
+PUSH_STRING "("
+CALL expect 1
+STORE_LOCAL _c80
+LABEL while_scan_fn_1
+GLOBAL_LEN_CMP_JF_LT POS TOKS endwhile_scan_fn_2
+INDEX_GG TOKS POS
+PUSH_STRING ")"
+NE
+JZ endwhile_scan_fn_2
+INDEX_GG TOKS POS
+APPEND_LOCAL params
+PUSH 1
+ADD_GLOBAL POS
+GLOBAL_LEN_CMP_JF_LT POS TOKS else_scan_fn_3
+INDEX_GG TOKS POS
+PUSH_STRING ","
+EQ
+JZ else_scan_fn_3
+PUSH 1
+ADD_GLOBAL POS
+LABEL else_scan_fn_3
+LABEL endif_scan_fn_4
+JMP while_scan_fn_1
+LABEL endwhile_scan_fn_2
+PUSH_STRING ")"
+CALL expect 1
+STORE_LOCAL _c81
+PUSH_STRING "{"
+CALL expect 1
+STORE_LOCAL _c82
+LOAD_GLOBAL POS
+PUSH 1
+SUB
+STORE_LOCAL start
+INDEX_GL BRACE_END start
+STORE_LOCAL close
+LOCAL_JF_GE close 0 else_scan_fn_5
+LOAD_LOCAL close
+PUSH 1
+ADD
+STORE_GLOBAL POS
+JMP endif_scan_fn_6
+LABEL else_scan_fn_5
+LOAD_GLOBAL TOKS
+BUILTIN len 1
+STORE_GLOBAL POS
+LABEL endif_scan_fn_6
+LOAD_GLOBAL POS
+PUSH 1
+SUB
+STORE_LOCAL end
+LOAD_LOCAL name
+APPEND_GLOBAL FN_NAMES
+LOAD_LOCAL name
+APPEND_GLOBAL FUNCS
+LOAD_LOCAL params
+APPEND_GLOBAL FN_PARAMS
+LOAD_LOCAL start
+APPEND_GLOBAL FN_BODY_START
+LOAD_LOCAL end
+APPEND_GLOBAL FN_BODY_END
+PUSH 0
+RET
+FUNC pre_scan
+LABEL fn_pre_scan
+PUSH 0
+STORE_GLOBAL POS
+PUSH 0
+STORE_LOCAL depth
+LABEL while_pre_scan_1
+GLOBAL_LEN_CMP_JF_LT POS TOKS endwhile_pre_scan_2
+INDEX_GG TOKS POS
+STORE_LOCAL t
+INDEX_GG KINDS POS
+STORE_LOCAL kd
+LOCAL_JF_EQ kd 18 else_pre_scan_3
+PUSH 1
+ADD_LOCAL depth
+PUSH 1
+ADD_GLOBAL POS
+JMP endif_pre_scan_4
+LABEL else_pre_scan_3
+LOCAL_JF_EQ kd 19 else_pre_scan_5
+PUSH 1
+NEG
+ADD_LOCAL depth
+PUSH 1
+ADD_GLOBAL POS
+JMP endif_pre_scan_6
+LABEL else_pre_scan_5
+LOCAL_JF_EQ kd 0 else_pre_scan_7
+LOCAL_EQ_STR_JF t "fn" else_pre_scan_7
+LOCAL_JF_EQ depth 0 else_pre_scan_7
+CALL scan_fn 0
+STORE_LOCAL _c83
+JMP endif_pre_scan_8
+LABEL else_pre_scan_7
+PUSH 1
+ADD_GLOBAL POS
+LABEL endif_pre_scan_8
+LABEL endif_pre_scan_6
+LABEL endif_pre_scan_4
+JMP while_pre_scan_1
+LABEL endwhile_pre_scan_2
+PUSH 0
+RET
+FUNC gen_program
+LABEL fn_gen_program
+PUSH 0
+STORE_GLOBAL POS
+PUSH 0
+STORE_LOCAL depth
+LABEL while_gen_program_1
+GLOBAL_LEN_CMP_JF_LT POS TOKS endwhile_gen_program_2
+INDEX_GG KINDS POS
+STORE_LOCAL kd
+LOCAL_JF_EQ kd 0 else_gen_program_3
+INDEX_GG TOKS POS
+PUSH_STRING "fn"
+EQ
+JZ else_gen_program_3
+LOCAL_JF_EQ depth 0 else_gen_program_3
+CALL skip_fn 0
+STORE_LOCAL _c84
+JMP endif_gen_program_4
+LABEL else_gen_program_3
+LOCAL_JF_EQ kd 18 else_gen_program_5
+PUSH 1
+ADD_LOCAL depth
+PUSH 1
+ADD_GLOBAL POS
+JMP endif_gen_program_6
+LABEL else_gen_program_5
+LOCAL_JF_EQ kd 19 else_gen_program_7
+PUSH 1
+NEG
+ADD_LOCAL depth
+PUSH 1
+ADD_GLOBAL POS
+JMP endif_gen_program_8
+LABEL else_gen_program_7
+LOAD_GLOBAL POS
+STORE_LOCAL before
+CALL gen_stmt 0
+STORE_LOCAL _c85
+LOAD_GLOBAL POS
+LOAD_LOCAL before
+EQ
+JZ else_gen_program_9
+PUSH 1
+ADD_GLOBAL POS
+LABEL else_gen_program_9
+LABEL endif_gen_program_10
+LABEL endif_gen_program_8
+LABEL endif_gen_program_6
+LABEL endif_gen_program_4
+JMP while_gen_program_1
+LABEL endwhile_gen_program_2
+PUSH 0
+RET
+FUNC gen_one_fn_mode k ret_block
+LABEL fn_gen_one_fn_mode
+INDEX_GL FN_NAMES k
+STORE_LOCAL name
+INDEX_GL FN_PARAMS k
+STORE_LOCAL params
+INDEX_GL FN_BODY_START k
+STORE_LOCAL start
+INDEX_GL FN_BODY_END k
+STORE_LOCAL end
+LOAD_LOCAL name
+STORE_GLOBAL CUR_FN
+PUSH_STRING "FUNC "
+LOAD_LOCAL name
+ADD
+STORE_LOCAL sig
+PUSH 0
+STORE_LOCAL ip
+LABEL while_gen_one_fn_mode_1
+LOCAL_LEN_CMP_JF_LT ip params endwhile_gen_one_fn_mode_2
+PUSH_STRING " "
+INDEX_LL params ip
+ADD
+ADD_LOCAL sig
+PUSH 1
+ADD_LOCAL ip
+JMP while_gen_one_fn_mode_1
+LABEL endwhile_gen_one_fn_mode_2
+PUSH 0
+STORE_GLOBAL LABELS
+PUSH 1
+STORE_GLOBAL IN_FN
+MAKE_ARRAY 0
+STORE_GLOBAL LOCALS
+MAKE_ARRAY 0
+STORE_GLOBAL LOOP_BR
+MAKE_ARRAY 0
+STORE_GLOBAL LOOP_CO
+LOCAL_JF_EQ ret_block 1 else_gen_one_fn_mode_3
+MAKE_ARRAY 0
+STORE_GLOBAL OUTLINES
+LABEL else_gen_one_fn_mode_3
+LABEL endif_gen_one_fn_mode_4
+PUSH 0
+STORE_LOCAL p
+LABEL while_gen_one_fn_mode_5
+LOCAL_LEN_CMP_JF_LT p params endwhile_gen_one_fn_mode_6
+INDEX_LL params p
+APPEND_GLOBAL LOCALS
+PUSH 1
+ADD_LOCAL p
+JMP while_gen_one_fn_mode_5
+LABEL endwhile_gen_one_fn_mode_6
+LOAD_LOCAL sig
+APPEND_GLOBAL OUTLINES
+PUSH_STRING "LABEL fn_"
+LOAD_LOCAL name
+ADD
+APPEND_GLOBAL OUTLINES
+LOAD_LOCAL start
+PUSH 1
+ADD
+STORE_GLOBAL POS
+LABEL while_gen_one_fn_mode_7
+LOAD_GLOBAL POS
+LOAD_LOCAL end
+LT
+JZ endwhile_gen_one_fn_mode_8
+LOAD_GLOBAL POS
+STORE_LOCAL before
+CALL gen_stmt 0
+STORE_LOCAL _c88
+LOAD_GLOBAL POS
+LOAD_LOCAL before
+EQ
+JZ else_gen_one_fn_mode_9
+PUSH 1
+ADD_GLOBAL POS
+LABEL else_gen_one_fn_mode_9
+LABEL endif_gen_one_fn_mode_10
+JMP while_gen_one_fn_mode_7
+LABEL endwhile_gen_one_fn_mode_8
+PUSH_STRING "PUSH 0"
+APPEND_GLOBAL OUTLINES
+PUSH_STRING "RET"
+APPEND_GLOBAL OUTLINES
+PUSH 0
+STORE_GLOBAL IN_FN
+MAKE_ARRAY 0
+STORE_GLOBAL LOCALS
+LOCAL_JF_EQ ret_block 1 else_gen_one_fn_mode_11
+LOAD_GLOBAL OUTLINES
+PUSH_STRING "\n"
+BUILTIN join_str 2
+RET
+LABEL else_gen_one_fn_mode_11
+LABEL endif_gen_one_fn_mode_12
+PUSH_STRING ""
+RET
+PUSH 0
+RET
+FUNC gen_one_fn k
+LABEL fn_gen_one_fn
+LOAD_LOCAL k
+PUSH 1
+CALL gen_one_fn_mode 2
+RET
+PUSH 0
+RET
+FUNC gen_functions
+LABEL fn_gen_functions
+PUSH_STRING "LUCK_CACHE"
+BUILTIN env 1
+STORE_LOCAL cache_on
+LOAD_GLOBAL TOKS
+LOAD_GLOBAL FN_NAMES
+LOAD_GLOBAL FN_PARAMS
+LOAD_GLOBAL FN_BODY_START
+LOAD_GLOBAL FN_BODY_END
+BUILTIN fn_cache_blocks 5
+STORE_LOCAL blocks
+BUILTIN parallel_available 0
+STORE_LOCAL par_on
+MAKE_ARRAY 0
+STORE_LOCAL pblocks
+LOCAL_JF_EQ par_on 1 else_gen_functions_1
+MAKE_ARRAY 0
+STORE_LOCAL idxs
+PUSH 0
+STORE_LOCAL ii
+LABEL while_gen_functions_3
+LOAD_LOCAL ii
+LOAD_GLOBAL FN_NAMES
+BUILTIN len 1
+LT
+JZ endwhile_gen_functions_4
+LOAD_LOCAL ii
+APPEND_LOCAL idxs
+PUSH 1
+ADD_LOCAL ii
+JMP while_gen_functions_3
+LABEL endwhile_gen_functions_4
+PUSH_STRING "gen_one_fn"
+LOAD_LOCAL idxs
+BUILTIN parallel_call 2
+STORE_LOCAL pblocks
+LABEL else_gen_functions_1
+LABEL endif_gen_functions_2
+PUSH 0
+STORE_LOCAL k
+LABEL while_gen_functions_5
+LOAD_LOCAL k
+LOAD_GLOBAL FN_NAMES
+BUILTIN len 1
+LT
+JZ endwhile_gen_functions_6
+INDEX_GL FN_NAMES k
+STORE_LOCAL name
+INDEX_GL FN_PARAMS k
+STORE_LOCAL params
+INDEX_GL FN_BODY_START k
+STORE_LOCAL start
+INDEX_GL FN_BODY_END k
+STORE_LOCAL end
+INDEX_LL blocks k
+STORE_LOCAL cached
+LOAD_LOCAL cached
+PUSH_STRING ""
+NE
+JZ else_gen_functions_7
+LOAD_LOCAL cached
+APPEND_GLOBAL OUTLINES
+JMP endif_gen_functions_8
+LABEL else_gen_functions_7
+LOCAL_JF_EQ par_on 1 else_gen_functions_9
+INDEX_LL pblocks k
+STORE_LOCAL blk
+LOAD_LOCAL blk
+APPEND_GLOBAL OUTLINES
+LOCAL_EQ_STR_JF cache_on "1" else_gen_functions_11
+LOAD_GLOBAL TOKS
+LOAD_LOCAL name
+LOAD_LOCAL params
+LOAD_LOCAL start
+LOAD_LOCAL end
+LOAD_LOCAL blk
+BUILTIN fn_cache_save 6
+STORE_LOCAL _sf
+LABEL else_gen_functions_11
+LABEL endif_gen_functions_12
+JMP endif_gen_functions_10
+LABEL else_gen_functions_9
+LOCAL_EQ_STR_JF cache_on "1" else_gen_functions_13
+LOAD_GLOBAL OUTLINES
+STORE_LOCAL saved
+LOAD_LOCAL k
+PUSH 1
+CALL gen_one_fn_mode 2
+STORE_LOCAL blk
+LOAD_LOCAL saved
+STORE_GLOBAL OUTLINES
+LOAD_LOCAL blk
+APPEND_GLOBAL OUTLINES
+LOAD_GLOBAL TOKS
+LOAD_LOCAL name
+LOAD_LOCAL params
+LOAD_LOCAL start
+LOAD_LOCAL end
+LOAD_LOCAL blk
+BUILTIN fn_cache_save 6
+STORE_LOCAL _sf
+JMP endif_gen_functions_14
+LABEL else_gen_functions_13
+LOAD_LOCAL k
+PUSH 0
+CALL gen_one_fn_mode 2
+STORE_LOCAL _d
+LABEL endif_gen_functions_14
+LABEL endif_gen_functions_10
+LABEL endif_gen_functions_8
+PUSH 1
+ADD_LOCAL k
+JMP while_gen_functions_5
+LABEL endwhile_gen_functions_6
+PUSH_STRING ""
+STORE_GLOBAL CUR_FN
+PUSH 0
+RET
+FUNC compile src
+LABEL fn_compile
+LOAD_LOCAL src
+BUILTIN cache_get 1
+STORE_LOCAL cached
+LOAD_LOCAL cached
+PUSH_STRING ""
+NE
+JZ else_compile_1
+LOAD_LOCAL cached
+RET
+LABEL else_compile_1
+LABEL endif_compile_2
+LOAD_LOCAL src
+BUILTIN token_key_scan 1
+STORE_LOCAL tkey
+LOAD_LOCAL tkey
+PUSH_STRING ""
+NE
+JZ else_compile_3
+LOAD_LOCAL tkey
+BUILTIN cache_get 1
+STORE_LOCAL tcached
+LOAD_LOCAL tcached
+PUSH_STRING ""
+NE
+JZ else_compile_5
+LOAD_LOCAL tcached
+RET
+LABEL else_compile_5
+LABEL endif_compile_6
+LABEL else_compile_3
+LABEL endif_compile_4
+LOAD_LOCAL src
+CALL tokenize 1
+STORE_GLOBAL TOKS
+PUSH 0
+STORE_GLOBAL POS
+PUSH 0
+STORE_GLOBAL LABELS
+MAKE_ARRAY 0
+STORE_GLOBAL OUTLINES
+MAKE_ARRAY 0
+STORE_GLOBAL LOOP_BR
+MAKE_ARRAY 0
+STORE_GLOBAL LOOP_CO
+MAKE_ARRAY 0
+STORE_GLOBAL FUNCS
+MAKE_ARRAY 0
+STORE_GLOBAL FN_NAMES
+MAKE_ARRAY 0
+STORE_GLOBAL FN_PARAMS
+MAKE_ARRAY 0
+STORE_GLOBAL FN_BODY_START
+MAKE_ARRAY 0
+STORE_GLOBAL FN_BODY_END
+PUSH 0
+STORE_GLOBAL IN_FN
+PUSH_STRING ""
+STORE_GLOBAL CUR_FN
+MAKE_ARRAY 0
+STORE_GLOBAL LOCALS
+CALL pre_scan 0
+STORE_LOCAL _c91
+CALL gen_program 0
+STORE_LOCAL _c92
+PUSH_STRING "HALT"
+APPEND_GLOBAL OUTLINES
+CALL gen_functions 0
+STORE_LOCAL _c94
+LOAD_GLOBAL OUTLINES
+CALL join_lines 1
+STORE_LOCAL res
+LOAD_LOCAL src
+LOAD_LOCAL res
+BUILTIN cache_put 2
+STORE_LOCAL _cp
+LOAD_LOCAL tkey
+PUSH_STRING ""
+NE
+JZ else_compile_7
+LOAD_LOCAL tkey
+LOAD_LOCAL res
+BUILTIN cache_put 2
+STORE_LOCAL _cp2
+LABEL else_compile_7
+LABEL endif_compile_8
+LOAD_LOCAL res
+RET
+PUSH 0
+RET

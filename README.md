@@ -36,6 +36,38 @@ If `cargo` is missing, the installer bootstraps a minimal Rust toolchain via
 rustup automatically. Requirements: POSIX sh, curl (or wget), tar, and Rust
 (std-only crate, no third-party dependencies).
 
+## Self-hosted compiler (`.lk`, no Rust/rustc/target at compile time)
+
+All Luck source files use the `.lk` extension. The compiler written in Luck
+(`examples/selfhost/luckc.lk`) is checked in as a bootstrap assembly artifact
+`bootstrap/luckc_boot.lasm`; its fixpoint is byte-identical:
+
+```
+luck selfhost examples/selfhost/t_add.lk -o t_add.lasm   # embedded Luck compiler, no rustc
+luck selfhost examples/selfhost/luckc.lk -o /tmp/luckc_s1.lasm
+cmp /tmp/luckc_s1.lasm bootstrap/luckc_boot.lasm    # self-host fixpoint
+./scripts/luckc examples/selfhost/t_add.lk -o /tmp/t_add.lasm
+luck run-asm /tmp/t_add.lasm --no-summary
+```
+
+`luck selfhost` runs the embedded compiler asm on the Luck VM; it calls no
+`rustc`/`cargo` and needs no `target/` directory or Rust toolchain.
+
+Why Rust and `target/` appear in some paths:
+
+- The `luck` CLI and VM themselves are a Rust program (`Cargo.toml`, `src/*.rs`).
+  `cargo build --release` compiles that host binary into `target/release/luck`.
+  This is a one-time build/install step (the curl installer does it for you);
+  `target/` is only Cargo's build cache and is not needed to compile `.lk`.
+- `luck compile prog.lk --target rust -o prog.rs` is the optional AOT native
+  backend: it emits Rust source, then you run `rustc -O prog.rs -o prog`. Rust
+  appears there because Rust is being used as the native code generator; it is
+  not required by `luck run`, `luck compile --target asm`, `luck run-asm`,
+  `luck build`, or `luck selfhost`.
+- The self-hosted compiler compiles the Luck-to-Luck-ASM fragment (functions,
+  recursion, strings, arrays, control flow, builtins) used by `luckc.lk`;
+  programs outside that fragment should use `luck compile --target asm`.
+
 ## Build from source
 
 ```
@@ -59,17 +91,17 @@ Run / compile:
 
 ```
 luck --version
-luck run examples/hello.luck
-luck test tests.luck
+luck run examples/hello.lk
+luck test tests.lk
 luck run-asm lucky/opt_s1.lasm
-luck compile prog.luck --target rust -o prog.rs && rustc -O prog.rs -o prog
-luck build prog.luck --target rust --dir lucky
+luck compile prog.lk --target rust -o prog.rs && rustc -O prog.rs -o prog
+luck build prog.lk --target rust --dir lucky
 ```
 
 Native self-host compiler:
 
 ```
-LUCK_TYPED=1 luck compile examples/selfhost/luckc.luck --target rust -o /tmp/luckc.rs
+LUCK_TYPED=1 luck compile examples/selfhost/luckc.lk --target rust -o /tmp/luckc.rs
 rustc -O /tmp/luckc.rs -o /tmp/luckc
 ```
 
@@ -105,7 +137,7 @@ rustc -O /tmp/luckc.rs -o /tmp/luckc
   error), and `energy_compose_cost(a, b, shared)` charges shared boundary bits
   once (`da + db - shared`).
   Boundary: internal `Number` stays an exact rational for speed; the geometric
-  layer is an exact algebraic readout (`examples/energy_projection.luck`), with
+  layer is an exact algebraic readout (`examples/energy_projection.lk`), with
   `dim <= 120` and no square-root / Euclidean metric computations.
 - **Knowledge hull** (`src/hull.rs`, from P-NP `PhaseFluxHull` /
   `PhaseBiasHull` / `PhaseHullSynthesis` / `PhaseBiasMartingale` /
@@ -127,7 +159,7 @@ rustc -O /tmp/luckc.rs -o /tmp/luckc
   are preserved. Strings and arrays are reference-counted
   (O(1) clone); string indexing is O(1) after a lazy char-offset table; the
   compiler lowers `x = x + ...` chains to in-place `ADD_GLOBAL`/`ADD_LOCAL`.
-  Self-compiling `luckc.luck` takes ~0.08 s on the stack VM (148,576 VM
+  Self-compiling `luckc.lk` takes ~0.08 s on the stack VM (148,576 VM
 instructions; fits the default 1,000,000-step budget)
 compiler. Both compilers use branch-style boolean codegen, superinstructions
 (`LOCAL_CMP_*`, `LOCAL_LEN_CMP_*`, `INDEX_LL/GG/LG/GL`, `EQ_STR`, ...),
@@ -138,10 +170,10 @@ a state-phase holographic tail-merge pass (`src/holo.rs`: key = viewType +
 scope + static stack depth, cost = factorized mass, merge only balanced pure
 windows ending in a terminator). Diagnostics: `LUCK_PROFILE=1`,
 `LUCK_SAMPLE=1`, `LUCK_HOLO=1`.
-Native backend (AOT): `lk compile prog.luck --target rust -o prog.rs` emits Rust
-source for the integer/string/array/control-flow subset (covers `luckc.luck`),
+Native backend (AOT): `lk compile prog.lk --target rust -o prog.rs` emits Rust
+source for the integer/string/array/control-flow subset (covers `luckc.lk`),
 then `rustc -O prog.rs -o prog` builds a native binary. The native `luckc`
-compiles `luckc.luck` in ~7-9 ms wall time with byte-identical output to the
+compiles `luckc.lk` in ~7-9 ms wall time with byte-identical output to the
 `lk`-driven self-compile.
 - **Engineering**: pure safe Rust, no `unsafe` (`#![forbid(unsafe_code)]`), no
   third-party crates; build artifacts are textual assembly.
@@ -151,7 +183,7 @@ compiles `luckc.luck` in ~7-9 ms wall time with byte-identical output to the
 
 ## Build package (`lucky/`) and self-hosting
 
-`luck build <file.luck> [--dir lucky] [--target asm|rust]` writes a
+`luck build <file.lk> [--dir lucky] [--target asm|rust]` writes a
 content-addressed build package into `lucky/` (the Luck analogue of Rust's
 `target/`): artifacts are `<stem>-<hash16>.lasm` for Luck-ASM or
 `<stem>-<hash16>.rs` for native Rust, plus `manifest.tsv`. The cache key is the
@@ -162,14 +194,14 @@ but still validates the manifest artifact digest and, for Luck-ASM, re-runs
 `luck clean [--dir lucky]` removes the package. The `lucky/` integer-cache
 hardening files (`hull_v3_*.lasm`) remain separate from this build package.
 
-`examples/selfhost/luckc.luck` is a compiler written in Luck (functions, recursion,
+`examples/selfhost/luckc.lk` is a compiler written in Luck (functions, recursion,
 strings, arrays, `and`/`or`/`not`, builtins, file I/O) that compiles a fragment
 of Luck to Luck-ASM. Self-hosting fixpoint, run on the server:
 
 ```
-LUCK_SRC=examples/selfhost/luckc.luck LUCK_OUT=lucky/luckc_s1.lasm LUCK_MAX_STEPS=200000000 \
-  lk run examples/selfhost/luckc.luck
-LUCK_SRC=examples/selfhost/luckc.luck LUCK_OUT=lucky/luckc_s2.lasm LUCK_MAX_STEPS=500000000 \
+LUCK_SRC=examples/selfhost/luckc.lk LUCK_OUT=lucky/luckc_s1.lasm LUCK_MAX_STEPS=200000000 \
+  lk run examples/selfhost/luckc.lk
+LUCK_SRC=examples/selfhost/luckc.lk LUCK_OUT=lucky/luckc_s2.lasm LUCK_MAX_STEPS=500000000 \
   lk run-asm lucky/luckc_s1.lasm
 cmp lucky/luckc_s1.lasm lucky/luckc_s2.lasm   # byte-identical fixpoint
 ```
@@ -178,7 +210,7 @@ The fragment excludes structs, tensors, modules, `for`/`break`/`continue`,
 `repeat`, phase/field/gravity statements and P-NP/sector builtins; declarations
 inside functions are function-scoped; `luckc` is a single-pass code generator
 without the Rust pipeline's analyzer/optimizer, and self-compilation takes ~5 s
-on the stack VM (hence the raised `LUCK_MAX_STEPS`). `examples/luck_in_luck.luck`
+on the stack VM (hence the raised `LUCK_MAX_STEPS`). `examples/luck_in_luck.lk`
 is the smaller level-0 bootstrap (embedded source string).
 
 ## Boundaries

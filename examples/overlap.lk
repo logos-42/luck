@@ -1,4 +1,4 @@
-# overlap.luck — 部分重叠控制：顺序具有语义（GCA6c）
+# overlap.lk — 部分重叠控制：顺序具有语义（GCA6c）
 field flow = [1, 0, 0]
 region A = {0, 1}
 region B = {1, 2}

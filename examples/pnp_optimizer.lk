@@ -1,9 +1,9 @@
-# pnp_optimizer.luck — P-NP 精确代数驱动的编译期常量折叠
+# pnp_optimizer.lk — P-NP 精确代数驱动的编译期常量折叠
 #
 # optimize 阶段会把「纯函数 + 常量参数」的 P-NP 查询直接求值：
 # 有限格点分支势 factorized_branch_potential、ZMod 周期相位 zmod / cycle_phase、
 # 绕行量 winding。折叠后条件成为常量，Luck-ASM 窥孔优化器随之删除死分支。
-# 运行 `luck compile examples/pnp_optimizer.luck --target asm` 可以看到死分支条件
+# 运行 `luck compile examples/pnp_optimizer.lk --target asm` 可以看到死分支条件
 # 已被折成 `PUSH 0` / `PUSH 1`，`--stats` 报告 builtins 为 0。
 
 # 约束 [0, 0, 1]（NOR）：x0 = ¬(x0 ∨ x1) 唯一解 x0=0, x1=1。

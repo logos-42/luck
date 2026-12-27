@@ -1,4 +1,4 @@
-# luck_in_luck.luck — 用 Luck 自己写一个 Luck 编译器（bootstrap level 0）
+# luck_in_luck.lk — 用 Luck 自己写一个 Luck 编译器（bootstrap level 0）
 #
 # 这个程序本身是 Luck 程序，它在 Luck VM 里运行；输入是嵌在字符串 SRC 里的
 # mini-Luck（Luck/0 子集）源码，输出是 Luck-ASM 文本（打印在标记之间）。

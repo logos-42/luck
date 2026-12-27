@@ -1,4 +1,4 @@
-import "mathlib.luck"
+import "mathlib.lk"
 
 // 模块路径、可见性与公开重导出。
 assert math.square(4) == 16

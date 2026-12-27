@@ -12,9 +12,9 @@ print('socket_mode=%o'%mode)
 s=socket.socket(socket.AF_UNIX); s.connect(sock); f=s.makefile('rwb')
 def req(line):
     f.write((line+'\n').encode()); f.flush(); return f.readline().decode().strip()
-print('outside_out:', req('examples/selfhost/luckc.luck\t/tmp/evil.lasm'))
+print('outside_out:', req('examples/selfhost/luckc.lk\t/tmp/evil.lasm'))
 print('outside_src:', req('/etc/passwd\tlucky/evil.lasm'))
-print('inside:', req('examples/selfhost/luckc.luck\tlucky/out_test.lasm'))
+print('inside:', req('examples/selfhost/luckc.lk\tlucky/out_test.lasm'))
 f.close(); s.close(); p.terminate(); p.wait(timeout=5)
 key='lucky/.cache_key'
 print('key_exists', os.path.exists(key), 'key_mode=%o'%(stat.S_IMODE(os.stat(key).st_mode) if os.path.exists(key) else 0))

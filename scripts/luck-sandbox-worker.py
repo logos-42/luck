@@ -160,7 +160,7 @@ def main():
         "PATH": "/usr/bin:/bin",
         "HOME": sandbox,
         "TMPDIR": sandbox,
-        "LUCK_SRC": os.environ.get("LUCK_SRC", sandbox + "/in.luck"),
+        "LUCK_SRC": os.environ.get("LUCK_SRC", sandbox + "/in.lk"),
         "LUCK_OUT": os.environ.get("LUCK_OUT", sandbox + "/out.lasm"),
         "LUCK_CACHE": "0",
         "LUCK_TYPED": os.environ.get("LUCK_TYPED", "1"),
