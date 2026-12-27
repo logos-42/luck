@@ -178,8 +178,14 @@ error; use `luck compile --target asm` for those.
   diagnostics may be prefixed `warning: ` / `error: `).
 - Cache hits never bypass validation: cached asm is validated by length +
   keyed MAC (`;LUCK3 <len> <siphash128>`; key `lucky/.cache_key`, mode 0600;
-  `lucky/hull_v3_*.lasm`, mode 0600). Corrupt/stale entries are treated as
-  cache misses and recompiled.
+  `lucky/hull_v3_*.lasm` for the generate/native path and
+  `lucky/cli_v1_*.lasm` for host `luck compile`, mode 0600). Corrupt/stale
+  entries are treated as cache misses and recompiled.
+- `luck compile` uses a persistent normalized token-stream cache keyed by
+  compiler version + ISA + cache format + target + token order/phase
+  (comments/whitespace ignored). Disable with `--no-cache` or
+  `LUCK_NO_CACHE=1`; `--stats` always runs the full pipeline to report
+  accurate timings.
 - `--json` commands emit valid JSON on stdout; diagnostics stay on stderr.
 
 ## 7. Versioning
@@ -276,7 +282,11 @@ flatten update` 会明确报 `luckc fragment unsupported construct` 并提示改
 - 退出码 `0`：成功（含缓存命中）；`2`：用法/解析/分析/运行时/限制/IO/汇编校验错误，
   stderr 以 `error: ` 开头。
 - 缓存命中不跳过校验：`;LUCK3 <len> <siphash128>`，密钥 `lucky/.cache_key`
-  （0600），`lucky/hull_v3_*.lasm`（0600）；损坏或过期自动当作 miss 重编译。
+  （0600），`lucky/hull_v3_*.lasm`（生成/native 路径）与 `lucky/cli_v1_*.lasm`
+  （宿主 `luck compile` 路径）均为 0600；损坏或过期自动当作 miss 重编译。
+- `luck compile` 使用持久化归一化 token 流缓存（键含编译器版本/ISA/缓存格式/
+  target/token 顺序相位；注释与空白不影响命中）。`--no-cache` 或
+  `LUCK_NO_CACHE=1` 关闭；`--stats` 始终跑完整管线以保证统计准确。
 - `--json` 时 stdout 只输出合法 JSON，诊断信息留在 stderr。
 
 ### 7. 版本

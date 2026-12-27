@@ -14,6 +14,7 @@ pub mod analyzer;
 pub mod asm;
 pub mod ast;
 pub mod cache;
+pub mod clicache;
 pub mod constfold;
 pub mod effects;
 pub mod energy;

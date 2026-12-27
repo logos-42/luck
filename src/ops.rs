@@ -897,6 +897,16 @@ fn cache_write(path: &str, body: &str) -> bool {
     if std::fs::rename(&tmp, path).is_err() { let _ = std::fs::remove_file(&tmp); return false; }
     true
 }
+pub fn cli_cache_read(key: &str) -> String {
+    let path = format!("lucky/cli_v1_{}.lasm", fnv_hex(key));
+    cache_read(&path)
+}
+
+pub fn cli_cache_write(key: &str, body: &str) -> bool {
+    let path = format!("lucky/cli_v1_{}.lasm", fnv_hex(key));
+    cache_write(&path, body)
+}
+
 fn cache_read(path: &str) -> String {
     std::fs::read_to_string(path).map(|r| cache_unpack(&r)).unwrap_or_default()
 }

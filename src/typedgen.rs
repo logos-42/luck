@@ -1964,6 +1964,7 @@ fn l_token_key_scan(s: &LS) -> LS {
     let n = b.len();
     let mut h: u64 = 0xcbf29ce484222325;
     let mut h2: u64 = 0x84222325cbf29ce4;
+    let mut ntoks: u64 = 0;
     let mut i = 0usize;
     let is_word = |c: u8| (c.is_ascii_alphanumeric() || c == b'_');
     while i < n {
@@ -1982,6 +1983,7 @@ fn l_token_key_scan(s: &LS) -> LS {
             }
             if !closed { return ls_new(); }
             tk_hash_tok(&mut h, &mut h2, &b[start..i], 2);
+            ntoks += 1;
             continue;
         }
         if c >= 0x80 { return ls_new(); }
@@ -1989,12 +1991,14 @@ fn l_token_key_scan(s: &LS) -> LS {
             let start = i;
             while i < n && is_word(b[i]) { i += 1; }
             tk_hash_tok(&mut h, &mut h2, &b[start..i], 0);
+            ntoks += 1;
             continue;
         }
         if c.is_ascii_digit() {
             let start = i;
             while i < n && b[i].is_ascii_digit() { i += 1; }
             tk_hash_tok(&mut h, &mut h2, &b[start..i], 1);
+            ntoks += 1;
             continue;
         }
         let two = if i + 1 < n { Some((c, b[i + 1])) } else { None };
@@ -2004,7 +2008,7 @@ fn l_token_key_scan(s: &LS) -> LS {
                 (b'<', b'=') => Some(6), (b'>', b'=') => Some(8),
                 _ => None,
             };
-            if let Some(k) = k2 { tk_hash_tok(&mut h, &mut h2, &b[i..i + 2], k); i += 2; continue; }
+            if let Some(k) = k2 { tk_hash_tok(&mut h, &mut h2, &b[i..i + 2], k); ntoks += 1; i += 2; continue; }
         }
         let k = match c {
             b'<' => 5, b'>' => 7, b'+' => 9, b'-' => 10, b'*' => 11, b'/' => 12, b'%' => 13,
@@ -2012,9 +2016,10 @@ fn l_token_key_scan(s: &LS) -> LS {
             b',' => 20, b'.' => 21, b'=' => 22, _ => 23,
         };
         tk_hash_tok(&mut h, &mut h2, &b[i..i + 1], k);
+        ntoks += 1;
         i += 1;
     }
-    tk_upd(&mut h, &mut h2, &(i as u64).to_le_bytes());
+    tk_upd(&mut h, &mut h2, &ntoks.to_le_bytes());
     l_str_of(&format!("tok|{h:016x}{h2:016x}"))
 }
 #[inline(always)]

@@ -64,3 +64,18 @@ load ~20):
 instructions and ~7.5x faster run on this microbenchmark. Reproduce with the
 programs in this section's git history (`/tmp/hb_fold.lk` vs `/tmp/hb_dyn.lk`).
 
+## Host CLI compile cache (1047-line `.lk`)
+
+Measured on server (Linux x86_64, shared host load ~180):
+
+| path | wall min | wall median |
+|---|---|---|
+| `luck --version` (process/startup floor) | 1.23 ms | 1.35 ms |
+| `luck compile --no-cache` (cold full pipeline) | 7.09 ms | 9.25 ms |
+| `luck compile` cached hit | 1.51 ms | 1.81 ms |
+
+The cached compile returns the asm after a normalized token-key scan + MAC
+validation, so the compile work itself is ~0.3-0.4 ms (difference over the
+startup floor); wall time below 1 ms is limited by OS process startup on this
+loaded host (even `/bin/true` is ~0.8-1.1 ms). Use the resident serve/daemon
+path when measuring in-process request latency.

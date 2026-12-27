@@ -53,6 +53,22 @@
 - Tests: `tests/hull_closure.rs` (closure builtins + constant folding),
   `tests/robustness.rs` (phase-sensitive cache key), `examples/hull_closure.lk`.
 
+### Host CLI compile cache (post-v0.1.4 master)
+
+- `luck compile` now has a persistent normalized token-stream cache
+  (`lucky/cli_v1_*.lasm`, same `;LUCK3` keyed-MAC format/atomic writes as the
+  native cache): comments/whitespace edits hit the same entry, token
+  order/phase is part of the key, `--no-cache`/`LUCK_NO_CACHE=1` bypasses,
+  `--stats` always runs full pipeline.
+- Fixed token count mixing in `token_key_scan`/`normalized_token_key` (was
+  mixing source byte length, which broke comment-only cache hits when comment
+  length changed).
+- Measured on server (load ~180): 1047-line `.lk` cold `luck compile --no-cache`
+  9.25 ms median vs warm cache hit 1.81 ms median wall (1.51 ms min; process
+  startup floor `luck --version` 1.35 ms median; cache-hit compile work itself
+  ~0.3-0.4 ms). `tests/cli_cache.rs` covers hit, comment edit, code edit,
+  corruption recovery, permissions, `--no-cache`, `--stats`.
+
 ## v0.1.3 and earlier
 - Effect-aware optimizer, native caching, gradual typing (`typing.rs`),
   linked ASM execution, holographic optimizer pass, knowledge hull / energy /

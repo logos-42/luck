@@ -17,7 +17,7 @@ fn usage() -> String {
         "",
         "Commands:",
         "  run <file.lk|.lasm|.asm> [--json] [--no-summary] [-v]   (source or assembly auto-detect)",
-        "  compile <file.lk> [--target asm|plan|rust] [-o <file>] [--json] [--stats]  (default: asm)",
+        "  compile <file.lk> [--target asm|plan|rust] [-o <file>] [--json] [--stats] [--no-cache]  (default: asm)",
         "  selfhost <file.lk> [-o <file.asm>]   (embedded Luck compiler; no rustc/cargo)",
         "  verify <file.asm> [--json]",
         "  opt <file.asm> [-o <file>]",
@@ -176,11 +176,13 @@ fn cmd_compile(args: &[String]) -> Result<i32, LangError> {
     let mut json = false;
     let mut stats = false;
     let mut output_path: Option<String> = None;
+    let mut no_cache = false;
     let mut i = 1usize;
     while i < args.len() {
         match args[i].as_str() {
             "--json" => json = true,
             "--stats" => stats = true,
+            "--no-cache" => no_cache = true,
             "--target" | "-t" => {
                 i += 1;
                 target = args.get(i).cloned().ok_or_else(|| LangError::new("compile: --target needs a value"))?;
@@ -215,20 +217,43 @@ fn cmd_compile(args: &[String]) -> Result<i32, LangError> {
         );
         return Ok(0);
     }
-    let program = parse_file(file)?;
-    let analysis = analyze(&program);
-    if !analysis.errors.is_empty() {
-        for err in &analysis.errors {
-            eprintln!("error: {err}");
+    let cache_on = !no_cache && std::env::var("LUCK_NO_CACHE").unwrap_or_default() != "1";
+    let mut cache_key: Option<String> = None;
+    let mut output: Option<String> = None;
+    if cache_on {
+        let src_text = fs::read_to_string(file).map_err(|e| LangError::new(format!("{file}: {e}")))?;
+        let key = luck::clicache::compile_cache_key(&target, &src_text);
+        let hit = luck::ops::cli_cache_read(&key);
+        if !hit.is_empty() {
+            output = Some(hit);
         }
-        return Ok(2);
+        cache_key = Some(key);
     }
-    let optimized = optimizer::optimize_program(&program);
-    let output = match target.as_str() {
-        "plan" | "luck" | "gca" => render_program(&optimized),
-        "asm" | "assembly" => render_asm(&compile_program(&optimized, &analysis)?),
-        "rust" => emit_rust_target(&optimized)?,
-        other => return Err(LangError::new(format!("unknown compile target {other:?}"))),
+    let output = match output {
+        Some(o) => o,
+        None => {
+            let program = parse_file(file)?;
+            let analysis = analyze(&program);
+            if !analysis.errors.is_empty() {
+                for err in &analysis.errors {
+                    eprintln!("error: {err}");
+                }
+                return Ok(2);
+            }
+            let optimized = optimizer::optimize_program(&program);
+            let out = match target.as_str() {
+                "plan" | "luck" | "gca" => render_program(&optimized),
+                "asm" | "assembly" => render_asm(&compile_program(&optimized, &analysis)?),
+                "rust" => emit_rust_target(&optimized)?,
+                other => return Err(LangError::new(format!("unknown compile target {other:?}"))),
+            };
+            if cache_on {
+                if let Some(key) = &cache_key {
+                    let _ = luck::ops::cli_cache_write(key, &out);
+                }
+            }
+            out
+        }
     };
     if let Some(path) = output_path {
         fs::write(&path, &output).map_err(|e| LangError::new(format!("{path}: {e}")))?;

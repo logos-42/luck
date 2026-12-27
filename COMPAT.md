@@ -12,7 +12,7 @@ old ones are removed only at a major/minor deprecation boundary (planned v0.2).
 | `luck run <file.lasm\|.asm>` | run assembly on the VM (auto-detected by extension) |
 | `luck test <file.lk>` | run test blocks (`assert` checks) |
 | `luck check <file.lk>` | static analysis |
-| `luck compile <file.lk> [-o out]` | compile to Luck-ASM (default target `asm`) |
+| `luck compile <file.lk> [-o out] [--no-cache]` | compile to Luck-ASM (default target `asm`); persistent normalized token cache under `lucky/cli_v1_*` (disable with `--no-cache` / `LUCK_NO_CACHE=1`; `--stats` bypasses cache) |
 | `luck compile <file.lk> --target plan` | pretty-printed optimized program |
 | `luck compile <file.lk> --target rust -o out.rs` | optional native Rust emitter (needs rustc) |
 | `luck selfhost <file.lk> [-o out.asm]` | embedded Luck-written compiler on VM (no rustc/cargo) |
