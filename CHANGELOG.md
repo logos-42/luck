@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.2.0-rc.1 (release candidate)
 
 ### Hardware/software track (experimental)
 
@@ -100,7 +100,7 @@
   LSP/DAP/package manager, auth/i18n/offline sync, native mobile/desktop
   packaging, CI/Lighthouse/Playwright/SBOM.
 
-## v0.1.4 (current)
+## v0.1.4
 
 ### Added
 - One-line curl installer (`scripts/install.sh`) with prebuilt release asset
