@@ -19,7 +19,9 @@ const MAX_FOLD_BITS: usize = 16_384;
 
 /// 只折叠已知纯函数的固定元数内建：P-NP 数学层与四力规范扇区层。
 fn foldable_builtin(name: &str) -> bool {
-    crate::pnp_math::is_builtin(name) || crate::sectors::is_builtin(name)
+    crate::pnp_math::is_builtin(name)
+        || crate::sectors::is_builtin(name)
+        || crate::hull::foldable_scalar(name)
 }
 
 /// 对整段程序做常量折叠（保持原有控制流与作用域结构）。

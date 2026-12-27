@@ -1,0 +1,23 @@
+# 最新 P-NP 凸包闭合（PhaseSquareTriangulation / PhaseBellDuality /
+# HullFacetCompleteness / ScaleQuotientSphere / FeatureTarget）的可运行例子。
+let sw = hull_square_weights(3/4, 5/8)
+assert sw.w0 + sw.w1 + sw.w2 == 1
+assert sw.forced_weight == 1/8
+assert sw.sign == 1
+
+let dj = hull_disjoint_join(3, 2, 5, 7)
+assert dj.energy == 60
+assert dj.flux == 12
+
+let f = hull_feature(4, 4)
+assert f.tie_free == 1
+assert hull_feature(5, 0).direction_required == 1
+
+let w = hull_facet_witness(2, 1)
+assert w.target_weight < 0
+assert w.other_weight >= 0
+
+assert hull_doob_ok(1/2, 1/4, 3/4) == 1
+assert hull_scale_quotient(7, 0, 7, 1).same_point == 0
+assert hull_sphere_ok(1, [1/2, 1/2], [[1, 0, 0], [-1, 0, 0]]) == 1
+print "hull-closure-ok"

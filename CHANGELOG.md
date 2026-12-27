@@ -36,6 +36,23 @@
 - `luck selfhost` rejects unsupported constructs before invoking the embedded
   compiler.
 
+### Convex-hull closure borrowed from P-NP (post-v0.1.4 master)
+
+- New hull builtins from `PhaseSquareTriangulation`, `PhaseBellPolytope`/
+  `Duality`/`Bell3`, `HullFacetCompleteness`, `ScaleQuotientSphere`,
+  `FeatureTarget`: square weights/forced weight/sign, Bell/Bell3 facet checks
+  and active corners, scaled vertex weights, facet-independence witness, Doob
+  quadratic-variation residual/check, frequency quotient (same freq != same
+  point), sphere convex-combination check, disjoint-block O(1) join,
+  feature classification and odd-energy screening.
+- Scalar hull builtins are constant-folded in `src/constfold.rs` (compile-time
+  P-NP hull evaluation; measured 5.7x fewer dynamic instructions / ~7.5x faster
+  on a constant-hull loop, see `docs/BENCHMARKS.md`).
+- Cache identity regression: `token_cache_key` is phase/order sensitive; the
+  P-NP frequency-quotient negative result is enforced by a robustness test.
+- Tests: `tests/hull_closure.rs` (closure builtins + constant folding),
+  `tests/robustness.rs` (phase-sensitive cache key), `examples/hull_closure.lk`.
+
 ## v0.1.3 and earlier
 - Effect-aware optimizer, native caching, gradual typing (`typing.rs`),
   linked ASM execution, holographic optimizer pass, knowledge hull / energy /

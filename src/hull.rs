@@ -28,6 +28,15 @@ pub fn arity(name: &str) -> Option<usize> {
         | "hull_bias_gap" | "hull_bell" | "hull_cube_triangulate" => Some(3),
         "hull_pair_val" => Some(4),
         "hull_bell3" => Some(7),
+        // 最新 P-NP 凸包闭合（PhaseSquareTriangulation / PhaseBellDuality /
+        // HullFacetCompleteness / ScaleQuotientSphere / FeatureTarget）
+        "hull_square_weights" | "hull_square_forced" | "hull_square_sign" | "hull_square_ok"
+        | "hull_feature" | "hull_feature_code" | "hull_odd_energy" | "hull_facet_witness" => Some(2),
+        "hull_bell_facet_ok" | "hull_bell_active" | "hull_scaled_vertex_weight"
+        | "hull_doob_residual" | "hull_doob_ok" | "hull_sphere_combo" | "hull_sphere_ok" => Some(3),
+        "hull_bell3_facet_ok" | "hull_bell3_active" | "hull_bell3_table" => Some(7),
+        "hull_scale_quotient" | "hull_disjoint_join" | "hull_disjoint_energy"
+        | "hull_disjoint_flux" => Some(4),
         _ => None,
     }
 }
@@ -153,6 +162,151 @@ fn band_ok(b: i128) -> Result<i128, String> {
     } else {
         Err(format!("band must be 0, 1 or 2, got {b}"))
     }
+}
+
+
+/// 最新 P-NP 凸包闭合的标量内建（可编译期常量折叠）。
+pub fn foldable_scalar(name: &str) -> bool {
+    matches!(
+        name,
+        "hull_flux"
+            | "hull_bias"
+            | "hull_higher"
+            | "hull_forced"
+            | "hull_band"
+            | "hull_phase"
+            | "hull_children_sum"
+            | "hull_gap"
+            | "hull_spectrum_equal"
+            | "hull_zero_order_walsh"
+            | "hull_walsh_coeff"
+            | "hull_cond_moment"
+            | "hull_average"
+            | "hull_pair_val"
+            | "hull_square_forced"
+            | "hull_square_sign"
+            | "hull_square_ok"
+            | "hull_bell_facet_ok"
+            | "hull_bell_active"
+            | "hull_scaled_vertex_weight"
+            | "hull_doob_residual"
+            | "hull_doob_ok"
+            | "hull_sphere_ok"
+            | "hull_feature_code"
+            | "hull_odd_energy"
+            | "hull_bell3_facet_ok"
+            | "hull_bell3_active"
+            | "hull_disjoint_energy"
+            | "hull_disjoint_flux"
+    )
+}
+
+fn bell2_weights(alpha: &Fraction, gamma: &Fraction, c: &Fraction) -> (Vec<Fraction>, Vec<Fraction>) {
+    let one = Fraction::one();
+    let four = Fraction::from_i128(4);
+    let v1 = one.clone() + alpha.clone() + gamma.clone() + c.clone();
+    let v2 = one.clone() + alpha.clone() - gamma.clone() - c.clone();
+    let v3 = one.clone() - alpha.clone() + gamma.clone() - c.clone();
+    let v4 = one.clone() - alpha.clone() - gamma.clone() + c.clone();
+    let qs = vec![
+        v1.checked_div(&four).unwrap_or_else(|_| Fraction::zero()),
+        v2.checked_div(&four).unwrap_or_else(|_| Fraction::zero()),
+        v3.checked_div(&four).unwrap_or_else(|_| Fraction::zero()),
+        v4.checked_div(&four).unwrap_or_else(|_| Fraction::zero()),
+    ];
+    (vec![v1, v2, v3, v4], qs)
+}
+
+fn bell3_weights(
+    j1: &Fraction,
+    j2: &Fraction,
+    j3: &Fraction,
+    c12: &Fraction,
+    c13: &Fraction,
+    c23: &Fraction,
+    t: &Fraction,
+) -> Vec<Fraction> {
+    let one = Fraction::one();
+    let eight = Fraction::from_i128(8);
+    let mut out = Vec::with_capacity(8);
+    // 顺序 w000,w001,w010,w011,w100,w101,w110,w111（0=false→s=-1, 1=true→s=+1）
+    for idx in 0..8usize {
+        let b = (idx >> 2) & 1;
+        let c = (idx >> 1) & 1;
+        let d = idx & 1;
+        let s1 = if b == 1 { 1i128 } else { -1i128 };
+        let s2 = if c == 1 { 1i128 } else { -1i128 };
+        let s3 = if d == 1 { 1i128 } else { -1i128 };
+        let f1 = Fraction::from_i128(s1);
+        let f2 = Fraction::from_i128(s2);
+        let f3 = Fraction::from_i128(s3);
+        let v = one.clone()
+            + f1.clone() * j1.clone()
+            + f2.clone() * j2.clone()
+            + f3.clone() * j3.clone()
+            + f1.clone() * f2.clone() * c12.clone()
+            + f1.clone() * f3.clone() * c13.clone()
+            + f2.clone() * f3.clone() * c23.clone()
+            + f1 * f2 * f3 * t.clone();
+        out.push(v.checked_div(&eight).unwrap_or_else(|_| Fraction::zero()));
+    }
+    out
+}
+
+fn points3_array(v: &Value, what: &str) -> Result<Vec<[Fraction; 3]>, String> {
+    let xs = match v {
+        Value::Array(a) => a,
+        other => {
+            return Err(format!(
+                "{what} requires an array of 3D points, got {}",
+                other.type_name()
+            ))
+        }
+    };
+    let mut pts = Vec::with_capacity(xs.len());
+    for p in xs.iter() {
+        let coords = nums_array(p, what)?;
+        if coords.len() != 3 {
+            return Err(format!("{what} requires 3 coordinates per point, got {}", coords.len()));
+        }
+        pts.push([coords[0].clone(), coords[1].clone(), coords[2].clone()]);
+    }
+    Ok(pts)
+}
+
+fn sphere_combo_eval(r2v: &Value, weights_v: &Value, points_v: &Value) -> Result<(i128, Fraction, i128, i128), String> {
+    let r2 = signed_num(r2v, "hull_sphere_ok r2")?;
+    if r2.is_negative() {
+        return Err("hull_sphere_ok r2 must be nonnegative".to_string());
+    }
+    let ws = nums_array(weights_v, "hull_sphere_ok weights")?;
+    let pts = points3_array(points_v, "hull_sphere_ok points")?;
+    if ws.len() != pts.len() || ws.is_empty() {
+        return Err("hull_sphere_ok weights/points length mismatch".to_string());
+    }
+    let mut wsum = Fraction::zero();
+    let mut nonneg = true;
+    for w in &ws {
+        if w.is_negative() { nonneg = false; }
+        wsum = wsum + w.clone();
+    }
+    let weights_ok = nonneg && wsum == Fraction::one();
+    let mut on_sphere = true;
+    for p in &pts {
+        let n2 = p[0].clone() * p[0].clone() + p[1].clone() * p[1].clone() + p[2].clone() * p[2].clone();
+        if n2 != r2 { on_sphere = false; }
+    }
+    let mut cx = Fraction::zero();
+    let mut cy = Fraction::zero();
+    let mut cz = Fraction::zero();
+    for (w, p) in ws.iter().zip(pts.iter()) {
+        cx = cx + w.clone() * p[0].clone();
+        cy = cy + w.clone() * p[1].clone();
+        cz = cz + w.clone() * p[2].clone();
+    }
+    let norm2 = cx.clone() * cx + cy.clone() * cy + cz.clone() * cz;
+    let ok = weights_ok && on_sphere && norm2 <= r2.clone();
+    Ok((if ok { 1 } else { 0 }, norm2, if weights_ok { 1 } else { 0 }, if on_sphere { 1 } else { 0 }))
 }
 
 pub fn call(name: &str, args: Vec<Value>) -> Result<Value, String> {
@@ -808,6 +962,336 @@ pub fn call(name: &str, args: Vec<Value>) -> Result<Value, String> {
             m.insert("nonneg_count".to_string(), num(nonneg_count));
             m.insert("ok".to_string(), num(ok));
             Ok(Value::Struct("hull_bell3".to_string(), m))
+        }
+        "hull_square_weights" => {
+            // PhaseSquareTriangulation：正方形沿 x=y 的对角线剖分，强制角权重 = |x-y|。
+            expect_args(&args, 2, name)?;
+            let x = signed_num(&args[0], "hull_square_weights x")?;
+            let y = signed_num(&args[1], "hull_square_weights y")?;
+            let one = Fraction::one();
+            let diff = x.clone() - y.clone();
+            let forced = diff.abs();
+            let sign = if diff.is_negative() { -1 } else if diff.is_zero() { 0 } else { 1 };
+            let (tri, w0, w1, w2) = if x >= y {
+                (1, one.clone() - x.clone(), x.clone() - y.clone(), y.clone())
+            } else {
+                (2, one.clone() - y.clone(), y.clone() - x.clone(), x.clone())
+            };
+            let sum = w0.clone() + w1.clone() + w2.clone();
+            let in_unit = !x.is_negative() && x <= one && !y.is_negative() && y <= one;
+            let nonneg = !w0.is_negative() && !w1.is_negative() && !w2.is_negative() && sum == one;
+            let ok = if in_unit && nonneg { 1 } else { 0 };
+            let mut m = BTreeMap::new();
+            m.insert("x".to_string(), Value::Number(x));
+            m.insert("y".to_string(), Value::Number(y));
+            m.insert("triangle".to_string(), num(tri));
+            m.insert("w0".to_string(), Value::Number(w0));
+            m.insert("w1".to_string(), Value::Number(w1));
+            m.insert("w2".to_string(), Value::Number(w2));
+            m.insert("forced_weight".to_string(), Value::Number(forced));
+            m.insert("sign".to_string(), num(sign));
+            m.insert("sum".to_string(), Value::Number(sum));
+            m.insert("ok".to_string(), num(ok));
+            Ok(Value::Struct("hull_square_weights".to_string(), m))
+        }
+        "hull_square_forced" => {
+            expect_args(&args, 2, name)?;
+            let x = signed_num(&args[0], "hull_square_forced x")?;
+            let y = signed_num(&args[1], "hull_square_forced y")?;
+            Ok(Value::Number((x - y).abs()))
+        }
+        "hull_square_sign" => {
+            expect_args(&args, 2, name)?;
+            let x = signed_num(&args[0], "hull_square_sign x")?;
+            let y = signed_num(&args[1], "hull_square_sign y")?;
+            let d = x - y;
+            Ok(num(if d.is_negative() { -1 } else if d.is_zero() { 0 } else { 1 }))
+        }
+        "hull_square_ok" => {
+            expect_args(&args, 2, name)?;
+            let x = signed_num(&args[0], "hull_square_ok x")?;
+            let y = signed_num(&args[1], "hull_square_ok y")?;
+            let one = Fraction::one();
+            let ok = !x.is_negative() && x <= one && !y.is_negative() && y <= one;
+            Ok(num(if ok { 1 } else { 0 }))
+        }
+        "hull_bell_facet_ok" => {
+            // HullFacetCompleteness k=2：四个角点权重全部非负（四面体刻面）。
+            expect_args(&args, 3, name)?;
+            let alpha = signed_num(&args[0], "hull_bell_facet_ok alpha")?;
+            let gamma = signed_num(&args[1], "hull_bell_facet_ok gamma")?;
+            let c = signed_num(&args[2], "hull_bell_facet_ok C")?;
+            let (vs, _) = bell2_weights(&alpha, &gamma, &c);
+            let ok = vs.iter().all(|v| !v.is_negative());
+            Ok(num(if ok { 1 } else { 0 }))
+        }
+        "hull_bell_active" => {
+            // Carathéodory 支撑大小：非零角点权个数（1..4）。
+            expect_args(&args, 3, name)?;
+            let alpha = signed_num(&args[0], "hull_bell_active alpha")?;
+            let gamma = signed_num(&args[1], "hull_bell_active gamma")?;
+            let c = signed_num(&args[2], "hull_bell_active C")?;
+            let (_, qs) = bell2_weights(&alpha, &gamma, &c);
+            let active = qs.iter().filter(|q| !q.is_zero()).count() as i128;
+            Ok(num(active))
+        }
+        "hull_bell3_facet_ok" => {
+            // HullFacetCompleteness k=3：8 个确定性角点权重全部非负。
+            expect_args(&args, 7, name)?;
+            let vals: Result<Vec<Fraction>, String> = (0..7)
+                .map(|i| signed_num(&args[i], "hull_bell3_facet_ok coord"))
+                .collect();
+            let v = vals?;
+            let ws = bell3_weights(&v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6]);
+            let ok = ws.iter().all(|w| !w.is_negative());
+            Ok(num(if ok { 1 } else { 0 }))
+        }
+        "hull_bell3_active" => {
+            expect_args(&args, 7, name)?;
+            let vals: Result<Vec<Fraction>, String> = (0..7)
+                .map(|i| signed_num(&args[i], "hull_bell3_active coord"))
+                .collect();
+            let v = vals?;
+            let ws = bell3_weights(&v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6]);
+            let active = ws.iter().filter(|w| !w.is_zero()).count() as i128;
+            Ok(num(active))
+        }
+        "hull_bell3_table" => {
+            expect_args(&args, 7, name)?;
+            let vals: Result<Vec<Fraction>, String> = (0..7)
+                .map(|i| signed_num(&args[i], "hull_bell3_table coord"))
+                .collect();
+            let v = vals?;
+            let ws = bell3_weights(&v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6]);
+            let names = ["w000", "w001", "w010", "w011", "w100", "w101", "w110", "w111"];
+            let mut sum = Fraction::zero();
+            let mut active = 0i128;
+            let mut m = BTreeMap::new();
+            for (i, w) in ws.iter().enumerate() {
+                if !w.is_zero() { active += 1; }
+                sum = sum + w.clone();
+                m.insert(names[i].to_string(), Value::Number(w.clone()));
+            }
+            let ok = if ws.iter().all(|w| !w.is_negative()) && sum == Fraction::one() { 1 } else { 0 };
+            m.insert("sum".to_string(), Value::Number(sum));
+            m.insert("active".to_string(), num(active));
+            m.insert("ok".to_string(), num(ok));
+            Ok(Value::Struct("hull_bell3_table".to_string(), m))
+        }
+        "hull_scaled_vertex_weight" => {
+            // HullFacetCompleteness：沿顶点方向缩放 c 的闭式权重
+            // target=(1+(2^k-1)c)/2^k，其它=(1-c)/2^k。
+            expect_args(&args, 3, name)?;
+            let k = nonneg_int(&args[0], "hull_scaled_vertex_weight k")?;
+            if !(1..=40).contains(&k) {
+                return Err(format!("hull_scaled_vertex_weight k={k} must be in 1..=40"));
+            }
+            let coef = signed_num(&args[1], "hull_scaled_vertex_weight coef")?;
+            let target = nonneg_int(&args[2], "hull_scaled_vertex_weight target")?;
+            if target > 1 {
+                return Err(format!("hull_scaled_vertex_weight target must be 0 or 1, got {target}"));
+            }
+            let denom = 1i128 << k;
+            let den = Fraction::from_i128(denom);
+            let w = if target == 1 {
+                let numr = Fraction::one() + Fraction::from_i128(denom - 1) * coef;
+                numr.checked_div(&den)?
+            } else {
+                let numr = Fraction::one() - coef;
+                numr.checked_div(&den)?
+            };
+            Ok(Value::Number(w))
+        }
+        "hull_facet_witness" => {
+            // 刻面独立性见证：c=-(2^k+1)/(2^k-1)，目标面权重<0，其余面>=0。
+            expect_args(&args, 2, name)?;
+            let k = nonneg_int(&args[0], "hull_facet_witness k")?;
+            if !(1..=40).contains(&k) {
+                return Err(format!("hull_facet_witness k={k} must be in 1..=40"));
+            }
+            let target = nonneg_int(&args[1], "hull_facet_witness target")?;
+            if target > 1 {
+                return Err(format!("hull_facet_witness target must be 0 or 1, got {target}"));
+            }
+            let denom = 1i128 << k;
+            let coef = Fraction::new(-(denom + 1), denom - 1)?;
+            let den = Fraction::from_i128(denom);
+            let target_w = (Fraction::one() + Fraction::from_i128(denom - 1) * coef.clone()) / den.clone();
+            let other_w = (Fraction::one() - coef.clone()) / den;
+            let ok = if target == 1 {
+                target_w.is_negative() && !other_w.is_negative()
+            } else {
+                other_w.is_negative() && !target_w.is_negative()
+            };
+            let mut m = BTreeMap::new();
+            m.insert("coef".to_string(), Value::Number(coef));
+            m.insert("target_weight".to_string(), Value::Number(target_w));
+            m.insert("other_weight".to_string(), Value::Number(other_w));
+            m.insert("ok".to_string(), num(if ok { 1 } else { 0 }));
+            Ok(Value::Struct("hull_facet_witness".to_string(), m))
+        }
+        "hull_doob_residual" => {
+            // PhaseBellDuality: p(1-p) - [½(pT(1-pT)+pF(1-pF)) + p²(qT-qF)²]。
+            expect_args(&args, 3, name)?;
+            let p = signed_num(&args[0], "hull_doob_residual p")?;
+            if p.is_zero() {
+                return Err("hull_doob_residual requires p > 0".to_string());
+            }
+            let pt = signed_num(&args[1], "hull_doob_residual pT")?;
+            let pf = signed_num(&args[2], "hull_doob_residual pF")?;
+            let one = Fraction::one();
+            let two = Fraction::from_i128(2);
+            let twop = p.clone() * two.clone();
+            let qt = pt.checked_div(&twop)?;
+            let qf = pf.checked_div(&twop)?;
+            let lhs = p.clone() * (one.clone() - p.clone());
+            let t1 = pt.clone() * (one.clone() - pt.clone());
+            let t2 = pf.clone() * (one.clone() - pf.clone());
+            let dq = qt.clone() - qf.clone();
+            let rhs = (t1 + t2).checked_div(&two)? + p.clone() * p.clone() * dq.clone() * dq;
+            Ok(Value::Number(lhs - rhs))
+        }
+        "hull_doob_ok" => {
+            expect_args(&args, 3, name)?;
+            let p = signed_num(&args[0], "hull_doob_ok p")?;
+            if p.is_zero() { return Err("hull_doob_ok requires p > 0".to_string()); }
+            let pt = signed_num(&args[1], "hull_doob_ok pT")?;
+            let pf = signed_num(&args[2], "hull_doob_ok pF")?;
+            let one = Fraction::one();
+            let two = Fraction::from_i128(2);
+            let twop = p.clone() * two.clone();
+            let qt = pt.checked_div(&twop)?;
+            let qf = pf.checked_div(&twop)?;
+            let lhs = p.clone() * (one.clone() - p.clone());
+            let dq = qt.clone() - qf.clone();
+            let rhs = (pt.clone() * (one.clone() - pt.clone()) + pf.clone() * (one.clone() - pf.clone()))
+                .checked_div(&two)?
+                + p.clone() * p.clone() * dq.clone() * dq;
+            Ok(num(if lhs == rhs { 1 } else { 0 }))
+        }
+        "hull_scale_quotient" => {
+            // ScaleQuotientSphere：零尺度距离 ⇔ 同频；商里同频不同相位相等，
+            // 但原空间仍不同（同频 ≠ 同点）——缓存/身份必须保留 phase 位。
+            expect_args(&args, 4, name)?;
+            let fa = nonneg_int(&args[0], "hull_scale_quotient freqA")?;
+            let pa = nonneg_int(&args[1], "hull_scale_quotient phaseA")?;
+            let fb = nonneg_int(&args[2], "hull_scale_quotient freqB")?;
+            let pb = nonneg_int(&args[3], "hull_scale_quotient phaseB")?;
+            let same_freq = if fa == fb { 1 } else { 0 };
+            let same_point = if fa == fb && pa == pb { 1 } else { 0 };
+            let mut m = BTreeMap::new();
+            m.insert("same_freq".to_string(), num(same_freq));
+            m.insert("zero_dist".to_string(), num(same_freq));
+            m.insert("quotient_equal".to_string(), num(same_freq));
+            m.insert("same_point".to_string(), num(same_point));
+            m.insert("quotient_identifies_not_equal".to_string(), num(if same_freq == 1 && same_point == 0 { 1 } else { 0 }));
+            Ok(Value::Struct("hull_scale_quotient".to_string(), m))
+        }
+        "hull_sphere_combo" => {
+            // ScaleQuotientSphere：球面点凸组合仍在半径球内（内积展开精确校验）。
+            expect_args(&args, 3, name)?;
+            let r2 = signed_num(&args[0], "hull_sphere_combo r2")?;
+            let (ok, norm2, weights_ok, on_sphere) = sphere_combo_eval(&args[0], &args[1], &args[2])?;
+            let mut m = BTreeMap::new();
+            m.insert("norm2".to_string(), Value::Number(norm2));
+            m.insert("r2".to_string(), Value::Number(r2));
+            m.insert("weights_ok".to_string(), num(weights_ok));
+            m.insert("points_on_sphere".to_string(), num(on_sphere));
+            m.insert("ok".to_string(), num(ok));
+            Ok(Value::Struct("hull_sphere_combo".to_string(), m))
+        }
+        "hull_sphere_ok" => {
+            expect_args(&args, 3, name)?;
+            let (ok, _, _, _) = sphere_combo_eval(&args[0], &args[1], &args[2])?;
+            Ok(num(ok))
+        }
+        "hull_disjoint_join" => {
+            // PhaseFactorization/FeatureTarget 局部化：变量不相交块的能量表相乘；
+            // 从 2^(nA+nB) 枚举压缩为 O(1) 精确乘积。
+            expect_args(&args, 4, name)?;
+            let eta = nonneg_int(&args[0], "hull_disjoint_join etA")?;
+            let efa = nonneg_int(&args[1], "hull_disjoint_join efA")?;
+            let etb = nonneg_int(&args[2], "hull_disjoint_join etB")?;
+            let efb = nonneg_int(&args[3], "hull_disjoint_join efB")?;
+            let ea = eta.checked_add(efa).ok_or_else(|| "hull_disjoint_join: EA overflow".to_string())?;
+            let eb = etb.checked_add(efb).ok_or_else(|| "hull_disjoint_join: EB overflow".to_string())?;
+            let energy = ea.checked_mul(eb).ok_or_else(|| "hull_disjoint_join: energy overflow".to_string())?;
+            let et = eta.checked_mul(eb).ok_or_else(|| "hull_disjoint_join: et overflow".to_string())?;
+            let ef = efa.checked_mul(eb).ok_or_else(|| "hull_disjoint_join: ef overflow".to_string())?;
+            let flux = et.checked_sub(ef).ok_or_else(|| "hull_disjoint_join: flux overflow".to_string())?;
+            let mut m = BTreeMap::new();
+            m.insert("et".to_string(), num(et));
+            m.insert("ef".to_string(), num(ef));
+            m.insert("energy".to_string(), num(energy));
+            m.insert("flux".to_string(), num(flux));
+            m.insert("ok".to_string(), num(if et + ef == energy { 1 } else { 0 }));
+            Ok(Value::Struct("hull_disjoint_join".to_string(), m))
+        }
+        "hull_disjoint_energy" => {
+            expect_args(&args, 4, name)?;
+            let eta = nonneg_int(&args[0], "hull_disjoint_energy etA")?;
+            let efa = nonneg_int(&args[1], "hull_disjoint_energy efA")?;
+            let etb = nonneg_int(&args[2], "hull_disjoint_energy etB")?;
+            let efb = nonneg_int(&args[3], "hull_disjoint_energy efB")?;
+            let ea = eta.checked_add(efa).ok_or_else(|| "hull_disjoint_energy: EA overflow".to_string())?;
+            let eb = etb.checked_add(efb).ok_or_else(|| "hull_disjoint_energy: EB overflow".to_string())?;
+            Ok(num(ea.checked_mul(eb).ok_or_else(|| "hull_disjoint_energy: overflow".to_string())?))
+        }
+        "hull_disjoint_flux" => {
+            expect_args(&args, 4, name)?;
+            let eta = nonneg_int(&args[0], "hull_disjoint_flux etA")?;
+            let efa = nonneg_int(&args[1], "hull_disjoint_flux efA")?;
+            let etb = nonneg_int(&args[2], "hull_disjoint_flux etB")?;
+            let efb = nonneg_int(&args[3], "hull_disjoint_flux efB")?;
+            let eb = etb.checked_add(efb).ok_or_else(|| "hull_disjoint_flux: EB overflow".to_string())?;
+            let et = eta.checked_mul(eb).ok_or_else(|| "hull_disjoint_flux: overflow".to_string())?;
+            let ef = efa.checked_mul(eb).ok_or_else(|| "hull_disjoint_flux: overflow".to_string())?;
+            Ok(num(et - ef))
+        }
+        "hull_feature" => {
+            // FeatureTarget：特征可判分类（免费平手/死/满/强制/偏置）+ 奇能量强制方向位。
+            expect_args(&args, 2, name)?;
+            let et = nonneg_int(&args[0], "hull_feature e_true")?;
+            let ef = nonneg_int(&args[1], "hull_feature e_false")?;
+            let energy = et.checked_add(ef).ok_or_else(|| "hull_feature: energy overflow".to_string())?;
+            let flux = et.checked_sub(ef).ok_or_else(|| "hull_feature: flux overflow".to_string())?;
+            let class = if energy == 0 {
+                0
+            } else if flux == 0 {
+                1
+            } else if ef == 0 && et > 0 {
+                2
+            } else if et == 0 && ef > 0 {
+                3
+            } else {
+                4
+            };
+            let forced = if et > 0 && ef == 0 { 1 } else if ef > 0 && et == 0 { -1 } else { 0 };
+            let mut m = BTreeMap::new();
+            m.insert("class".to_string(), num(class));
+            m.insert("dead".to_string(), num(if class == 0 { 1 } else { 0 }));
+            m.insert("tie_free".to_string(), num(if class == 1 { 1 } else { 0 }));
+            m.insert("forced".to_string(), num(forced));
+            m.insert("biased".to_string(), num(if class == 4 { 1 } else { 0 }));
+            m.insert("odd_energy".to_string(), num(energy % 2));
+            m.insert("direction_required".to_string(), num(if energy > 0 && flux != 0 { 1 } else { 0 }));
+            Ok(Value::Struct("hull_feature".to_string(), m))
+        }
+        "hull_feature_code" => {
+            expect_args(&args, 2, name)?;
+            let et = nonneg_int(&args[0], "hull_feature_code e_true")?;
+            let ef = nonneg_int(&args[1], "hull_feature_code e_false")?;
+            let energy = et.checked_add(ef).ok_or_else(|| "hull_feature_code: energy overflow".to_string())?;
+            let flux = et.checked_sub(ef).ok_or_else(|| "hull_feature_code: flux overflow".to_string())?;
+            let class = if energy == 0 { 0 } else if flux == 0 { 1 } else if ef == 0 && et > 0 { 2 } else if et == 0 && ef > 0 { 3 } else { 4 };
+            Ok(num(class))
+        }
+        "hull_odd_energy" => {
+            expect_args(&args, 2, name)?;
+            let et = nonneg_int(&args[0], "hull_odd_energy e_true")?;
+            let ef = nonneg_int(&args[1], "hull_odd_energy e_false")?;
+            let energy = et.checked_add(ef).ok_or_else(|| "hull_odd_energy: energy overflow".to_string())?;
+            Ok(num(energy % 2))
         }
         _ => Err(format!("unknown hull builtin {name:?}")),
     }

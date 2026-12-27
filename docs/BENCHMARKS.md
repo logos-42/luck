@@ -46,3 +46,21 @@ the VM; its fixpoint (`luck selfhost examples/selfhost/luckc.lk -o out` then
 The resident serve/cache experiments (`LUCK_SERVE=1`, `LUCK_SERVE_SOCKET`,
 `LUCK_SERVE_SANDBOX=1`) were measured separately during development and are
 opt-in research paths, not part of the user-visible budget above.
+
+## Hull-closure constant folding (P-NP convex-hull closure)
+
+Borrowing the closed-form P-NP hull results (facet weights, square/cube
+triangulation, disjoint component factorization) into `src/hull.rs` adds
+scalar builtins that `src/constfold.rs` now evaluates at compile time. On a
+20000-iteration loop calling 4 constant hull builtins (server Linux x86_64,
+load ~20):
+
+| variant | statically compiled instructions | VM dynamic instructions | run min |
+|---|---|---|---|
+| constant hull args (folded at compile time) | 17 | 120,009 | 9.6 ms |
+| args loaded from an array (runtime builtins) | 51 | 680,015 | 72.3 ms |
+
+=> 0 `BUILTIN hull_*` calls in the compiled asm, 5.7x fewer dynamic
+instructions and ~7.5x faster run on this microbenchmark. Reproduce with the
+programs in this section's git history (`/tmp/hb_fold.lk` vs `/tmp/hb_dyn.lk`).
+

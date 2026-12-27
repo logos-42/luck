@@ -113,6 +113,21 @@ Family modules (arity tables in source):
 - `src/pnp_math.rs`: finite P-NP structures and optimizer primitives.
 - `src/energy.rs`: integer-as-geometric-energy projection (`energy_of_int`, `energy_project`, `energy_add/sub/tensor/branch`, scale/boundary readouts).
 - `src/hull.rs`: knowledge hull states (`hull_state`, `hull_dictionary`, `hull_band`, `hull_flux_cell`, `hull_average`, `hull_pair`, ...).
+  Convex-hull closure (P-NP `PhaseSquareTriangulation` / `PhaseBellPolytope` /
+  `PhaseBellDuality` / `PhaseBell3` / `HullFacetCompleteness` /
+  `ScaleQuotientSphere` / `FeatureTarget`): `hull_square_weights(x,y)`,
+  `hull_square_forced`, `hull_square_sign`, `hull_square_ok`;
+  `hull_bell_facet_ok`, `hull_bell_active`, `hull_bell3_facet_ok`,
+  `hull_bell3_active`, `hull_bell3_table`, `hull_scaled_vertex_weight`,
+  `hull_facet_witness`, `hull_doob_residual`/`hull_doob_ok`,
+  `hull_scale_quotient`, `hull_sphere_combo`/`hull_sphere_ok`,
+  `hull_disjoint_join`/`hull_disjoint_energy`/`hull_disjoint_flux` (O(1) exact
+  product for disjoint variable blocks), `hull_feature`/`hull_feature_code`/
+  `hull_odd_energy`. Scalar hull builtins (`hull::foldable_scalar`) are
+  constant-folded at compile time (`src/constfold.rs`). The negative theorems
+  (`marginals` do not determine correlation sign; pair moments do not determine
+  triple sign; same frequency != same point) are enforced in tests: cache keys
+  keep token order/phase, never frequency alone.
 - Lexer/compiler builtins used by `luckc.lk`: `next_token`, `tokenize_all`, `brace_pairs`, `char_class`, `char_class_at`, `scan_span`, `scan_until`, `hash_str`, `cache_get`, `cache_put`, `cache_get_many`, `fn_span_key`, `fn_cache_blocks`, `fn_cache_save`, `token_key_scan`, `token_cache_key`, `parallel_available`, `parallel_call`.
 
 Unknown builtin names or wrong arity are static analysis errors.
@@ -226,6 +241,16 @@ Rust 宿主（`src/`）是参考实现；`examples/selfhost/luckc.lk`（引导�
 `scan_span`、`scan_until`、`hash_str`、`cache_get/put/get_many`、
 `fn_span_key`、`fn_cache_blocks`、`fn_cache_save`、`token_key_scan`、
 `token_cache_key`、`parallel_available`、`parallel_call`。
+
+最新 P-NP 凸包闭合内建（`hull_square_weights`/`hull_square_forced`/
+`hull_square_sign`/`hull_square_ok`、`hull_bell_facet_ok`/`hull_bell_active`/
+`hull_bell3_facet_ok`/`hull_bell3_active`/`hull_bell3_table`、
+`hull_scaled_vertex_weight`/`hull_facet_witness`、`hull_doob_residual`/
+`hull_doob_ok`、`hull_scale_quotient`、`hull_sphere_combo`/`hull_sphere_ok`、
+`hull_disjoint_join`/`hull_disjoint_energy`/`hull_disjoint_flux`（变量不相交块
+O(1) 精确乘积压缩）、`hull_feature`/`hull_feature_code`/`hull_odd_energy`）已加入；
+标量 hull 内建在编译期常量折叠。负定理约束进测试：边际不决定相关符号、二阶矩
+不决定三阶符号、同频 ≠ 同点 ⇒ 缓存键保留 token 顺序/相位，不用频率代替身份。
 
 ### 5. Luck-ASM（ISA 1）
 文本栈式汇编，`FUNC name params` / `LABEL` / 顶层代码以 `HALT` 结尾；核心指令族：

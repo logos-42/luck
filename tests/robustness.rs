@@ -72,3 +72,20 @@ fn cache_mac_key_modes_and_corrupt_recovery() {
     assert_eq!(a, b, "corrupted cache did not recover to identical output");
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cache_key_keeps_phase_not_only_frequency() {
+    // P-NP ScaleQuotientSphere: zero scale distance / same frequency is NOT same point.
+    // Cache identity must include the phase/order bit, not only token frequency.
+    let src = r#"
+let a = token_cache_key(["let", "a", "=", "1", "let", "b", "=", "2"], [0, 0, 0, 1, 0, 0, 0, 1])
+let b = token_cache_key(["let", "b", "=", "2", "let", "a", "=", "1"], [0, 0, 0, 1, 0, 0, 0, 1])
+let c = token_cache_key(["let", "a", "=", "1", "let", "b", "=", "2"], [0, 0, 0, 1, 0, 0, 0, 1])
+assert a != b
+assert a == c
+"#;
+    let program = luck::parse_source(src).unwrap();
+    let analysis = luck::analyzer::analyze(&program);
+    assert!(analysis.errors.is_empty(), "{:?}", analysis.errors);
+    luck::run_program(&program, &analysis).expect("token cache keys must be phase sensitive");
+}

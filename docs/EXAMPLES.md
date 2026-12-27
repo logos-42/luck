@@ -14,6 +14,7 @@ Run any `.lk` file with `luck run <file> --no-summary`; assemble with
 ## Math / research layers
 - `examples/energy_projection.lk` — integer-as-geometric-energy projection.
 - `examples/knowledge_hull.lk` — knowledge hull states/readings/bands.
+- `examples/hull_closure.lk` — convex-hull closure: square triangulation, Bell facets, Doob QV, disjoint join, sphere convex check.
 - `examples/phase_vibration.lk` — phase vibration and bottom-layer constructions.
 - `examples/phase_bottom.lk` — phase canonicalization/winding/quantization.
 - `examples/phase_fields.lk` — phase + field statements.
