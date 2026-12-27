@@ -1,0 +1,828 @@
+//! Luck App：面向 Web/PWA 的应用层编译器（实验性）。
+//!
+//! 它复用 Luck 的表达式/函数语法，增加 `app`、`state`、`screen` 与 UI 节点，
+//! 生成一个不依赖 npm 的单文件 HTML（内联运行时 JS）。目标是最小可运行闭环：
+//! 能写 Todo/笔记类应用、构建成网页，并保留后续 React/Flutter 后端的空间。
+
+use std::fs;
+use std::path::Path;
+
+use crate::ast::*;
+use crate::fraction::Fraction;
+use crate::parser;
+
+#[derive(Clone, Debug)]
+pub struct App {
+    pub name: String,
+    pub states: Vec<(String, Expr)>,
+    pub functions: Vec<Function>,
+    pub screens: Vec<Screen>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Screen {
+    pub name: String,
+    pub nodes: Vec<UiNode>,
+}
+
+#[derive(Clone, Debug)]
+pub struct UiNode {
+    pub kind: String,
+    pub args: Vec<UiArg>,
+    pub children: Vec<UiNode>,
+}
+
+#[derive(Clone, Debug)]
+pub enum UiArg {
+    Str(String),
+    Num(f64),
+    Ident(String),
+}
+
+struct Parser<'a> {
+    s: &'a str,
+    bytes: &'a [u8],
+    i: usize,
+}
+
+impl<'a> Parser<'a> {
+    fn new(s: &'a str) -> Self {
+        Self { s, bytes: s.as_bytes(), i: 0 }
+    }
+
+    fn err(&self, msg: impl Into<String>) -> String {
+        format!("app parser at byte {}: {}", self.i, msg.into())
+    }
+
+    fn skip_ws(&mut self) {
+        loop {
+            while self.i < self.bytes.len() && self.bytes[self.i].is_ascii_whitespace() {
+                self.i += 1;
+            }
+            if self.i + 1 < self.bytes.len()
+                && (self.s[self.i..].starts_with("//") || self.s[self.i..].starts_with("#"))
+            {
+                while self.i < self.bytes.len() && self.bytes[self.i] != b'\n' {
+                    self.i += 1;
+                }
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.s[self.i..].chars().next()
+    }
+
+    fn bump(&mut self) -> Option<char> {
+        let c = self.peek()?;
+        self.i += c.len_utf8();
+        Some(c)
+    }
+
+    fn expect(&mut self, c: char) -> Result<(), String> {
+        self.skip_ws();
+        if self.peek() == Some(c) {
+            self.bump();
+            Ok(())
+        } else {
+            Err(self.err(format!("expected {c:?}")))
+        }
+    }
+
+    fn ident(&mut self) -> Result<String, String> {
+        self.skip_ws();
+        let start = self.i;
+        while let Some(c) = self.peek() {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                self.bump();
+            } else {
+                break;
+            }
+        }
+        if self.i == start {
+            Err(self.err("expected identifier"))
+        } else {
+            Ok(self.s[start..self.i].to_string())
+        }
+    }
+
+    fn string(&mut self) -> Result<String, String> {
+        self.expect('"')?;
+        let mut out = String::new();
+        while let Some(c) = self.bump() {
+            match c {
+                '"' => return Ok(out),
+                '\\' => {
+                    let e = self.bump().ok_or_else(|| self.err("unterminated escape"))?;
+                    out.push(match e {
+                        'n' => '\n',
+                        't' => '\t',
+                        'r' => '\r',
+                        '"' => '"',
+                        '\\' => '\\',
+                        other => other,
+                    });
+                }
+                other => out.push(other),
+            }
+        }
+        Err(self.err("unterminated string"))
+    }
+
+    fn number(&mut self) -> Result<f64, String> {
+        self.skip_ws();
+        let start = self.i;
+        while let Some(c) = self.peek() {
+            if c.is_ascii_digit() || c == '.' || c == '-' || c == '+' || c == 'e' || c == 'E' {
+                self.bump();
+            } else {
+                break;
+            }
+        }
+        self.s[start..self.i]
+            .parse::<f64>()
+            .map_err(|_| self.err("invalid number"))
+    }
+
+    fn balanced_brace_text(&mut self) -> Result<String, String> {
+        self.skip_ws();
+        let start = self.i;
+        if self.peek() != Some('{') {
+            return Err(self.err("expected `{`"));
+        }
+        let mut depth = 0usize;
+        let mut in_str = false;
+        let mut escape = false;
+        while let Some(c) = self.bump() {
+            if in_str {
+                if escape {
+                    escape = false;
+                } else if c == '\\' {
+                    escape = true;
+                } else if c == '"' {
+                    in_str = false;
+                }
+                continue;
+            }
+            match c {
+                '"' => in_str = true,
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Ok(self.s[start..self.i].to_string());
+                    }
+                }
+                '#' => {
+                    while let Some(c) = self.peek() {
+                        if c == '\n' {
+                            break;
+                        }
+                        self.bump();
+                    }
+                }
+                '/' if self.s[self.i..].starts_with("//") => {
+                    while let Some(c) = self.peek() {
+                        if c == '\n' {
+                            break;
+                        }
+                        self.bump();
+                    }
+                }
+                _ => {}
+            }
+        }
+        Err(self.err("unterminated `{` block"))
+    }
+
+    fn parse_ui_args(&mut self) -> Result<Vec<UiArg>, String> {
+        let mut args = Vec::new();
+        self.skip_ws();
+        if self.peek() == Some(')') {
+            self.bump();
+            return Ok(args);
+        }
+        loop {
+            self.skip_ws();
+            let arg = match self.peek() {
+                Some('"') => UiArg::Str(self.string()?),
+                Some(c) if c.is_ascii_digit() || c == '-' => UiArg::Num(self.number()?),
+                Some(c) if c.is_ascii_alphabetic() || c == '_' => UiArg::Ident(self.ident()?),
+                _ => return Err(self.err("expected UI argument")),
+            };
+            args.push(arg);
+            self.skip_ws();
+            match self.peek() {
+                Some(',') => {
+                    self.bump();
+                }
+                Some(')') => {
+                    self.bump();
+                    break;
+                }
+                _ => return Err(self.err("expected `,` or `)` in UI arguments")),
+            }
+        }
+        Ok(args)
+    }
+
+    fn parse_ui_nodes(&mut self, stop_at_brace: bool) -> Result<Vec<UiNode>, String> {
+        let mut nodes = Vec::new();
+        loop {
+            self.skip_ws();
+            match self.peek() {
+                None => break,
+                Some('}') if stop_at_brace => {
+                    self.bump();
+                    break;
+                }
+                Some('}') => return Err(self.err("unexpected `}` in UI block")),
+                _ => {}
+            }
+            let kind = self.ident()?;
+            self.skip_ws();
+            let args = if self.peek() == Some('(') {
+                self.bump();
+                self.parse_ui_args()?
+            } else {
+                Vec::new()
+            };
+            self.skip_ws();
+            let children = if self.peek() == Some('{') {
+                self.bump();
+                self.parse_ui_nodes(true)?
+            } else {
+                Vec::new()
+            };
+            nodes.push(UiNode { kind, args, children });
+        }
+        Ok(nodes)
+    }
+
+    fn parse_screen(&mut self) -> Result<Screen, String> {
+        let name = self.string()?;
+        self.expect('{')?;
+        let nodes = self.parse_ui_nodes(true)?;
+        Ok(Screen { name, nodes })
+    }
+
+    fn parse_state(&mut self) -> Result<(String, Expr), String> {
+        let name = self.ident()?;
+        self.expect('=')?;
+        self.skip_ws();
+        let start = self.i;
+        let mut in_str = false;
+        let mut escape = false;
+        while let Some(c) = self.peek() {
+            if in_str {
+                self.bump();
+                if escape {
+                    escape = false;
+                } else if c == '\\' {
+                    escape = true;
+                } else if c == '"' {
+                    in_str = false;
+                }
+                continue;
+            }
+            if c == '"' {
+                in_str = true;
+                self.bump();
+            } else if c == '\n' || c == '#' || (c == '/' && self.s[self.i..].starts_with("//")) || c == '}' {
+                break;
+            } else {
+                self.bump();
+            }
+        }
+        let expr_text = self.s[start..self.i].trim().trim_end_matches(';').trim();
+        if expr_text.is_empty() {
+            return Err(self.err("empty state expression"));
+        }
+        let src = format!("let {name} = {expr_text}\n");
+        let prog = parser::parse_source(&src).map_err(|e| e.to_string())?;
+        match prog.into_iter().next() {
+            Some(Stmt::Let { name: got, expr, .. }) if got == name => Ok((name, expr)),
+            _ => Err(self.err("state expression did not parse as a let binding")),
+        }
+    }
+
+    fn parse_fn(&mut self) -> Result<Function, String> {
+        self.skip_ws();
+        let start = self.i;
+        // Consume the header up to the opening brace, then use the balanced block.
+        while let Some(c) = self.peek() {
+            if c == '{' {
+                break;
+            }
+            self.bump();
+        }
+        let _block = self.balanced_brace_text()?;
+        let text = format!("fn {}", self.s[start..self.i].trim());
+        let prog = parser::parse_source(&text).map_err(|e| e.to_string())?;
+        match prog.into_iter().next() {
+            Some(Stmt::FnDef(f)) => Ok(f),
+            _ => Err(self.err("function did not parse as fn")),
+        }
+    }
+
+    fn parse_top(&mut self) -> Result<App, String> {
+        self.skip_ws();
+        let kw = self.ident()?;
+        if kw != "app" {
+            return Err(self.err("expected `app`"));
+        }
+        let name = self.string()?;
+        self.expect('{')?;
+        let mut states = Vec::new();
+        let mut functions = Vec::new();
+        let mut screens = Vec::new();
+        loop {
+            self.skip_ws();
+            match self.peek() {
+                None => return Err(self.err("unterminated app block")),
+                Some('}') => {
+                    self.bump();
+                    break;
+                }
+                _ => {}
+            }
+            let kw = self.ident()?;
+            match kw.as_str() {
+                "state" => states.push(self.parse_state()?),
+                "fn" => functions.push(self.parse_fn()?),
+                "screen" => screens.push(self.parse_screen()?),
+                other => return Err(self.err(format!("unknown app item {other:?}"))),
+            }
+        }
+        if screens.is_empty() {
+            return Err(self.err("app needs at least one screen"));
+        }
+        Ok(App { name, states, functions, screens })
+    }
+}
+
+pub fn parse_app(source: &str) -> Result<App, String> {
+    let mut p = Parser::new(source);
+    p.parse_top()
+}
+
+pub fn parse_app_file(path: &str) -> Result<App, String> {
+    let src = fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    parse_app(&src)
+}
+
+fn js_string(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn js_number(n: &Fraction) -> String {
+    if n.is_complex() || !n.is_real() {
+        return "0".to_string();
+    }
+    let v = n.to_f64();
+    if v.fract() == 0.0 && v.abs() < 1e15 {
+        format!("{}", v as i64)
+    } else {
+        format!("{v}")
+    }
+}
+
+fn ui_arg_string(arg: &UiArg) -> Result<String, String> {
+    match arg {
+        UiArg::Str(s) | UiArg::Ident(s) => Ok(s.clone()),
+        UiArg::Num(n) => Ok(format!("{n}")),
+    }
+}
+
+fn ui_node_js(node: &UiNode) -> Result<String, String> {
+    let args = &node.args;
+    match node.kind.as_str() {
+        "text" => {
+            let v = args.first().ok_or("text needs an argument")?;
+            let expr = match v {
+                UiArg::Str(s) => js_string(s),
+                UiArg::Num(n) => format!("{n}"),
+                UiArg::Ident(i) => format!("String(typeof {i} !== 'undefined' ? {i} : '')"),
+            };
+            Ok(format!("__ui.text({expr})"))
+        }
+        "input" => {
+            let id = ui_arg_string(args.first().ok_or("input needs an id")?)?;
+            let ph = args.get(1).map(ui_arg_string).transpose()?.unwrap_or_default();
+            Ok(format!("__ui.input({}, {})", js_string(&id), js_string(&ph)))
+        }
+        "button" => {
+            let label = ui_arg_string(args.first().ok_or("button needs a label")?)?;
+            let handler = ui_arg_string(args.get(1).ok_or("button needs a handler")?)?;
+            Ok(format!("__ui.button({}, {})", js_string(&label), js_string(&handler)))
+        }
+        "list" => {
+            let name = ui_arg_string(args.first().ok_or("list needs a state name")?)?;
+            Ok(format!("__ui.list({})", js_string(&name)))
+        }
+        "image" => {
+            let url = ui_arg_string(args.first().ok_or("image needs a url")?)?;
+            Ok(format!("__ui.image({})", js_string(&url)))
+        }
+        "column" | "row" => {
+            let children: Result<Vec<String>, String> = node.children.iter().map(ui_node_js).collect();
+            Ok(format!("__ui.{}([{}])", node.kind, children?.join(", ")))
+        }
+        other => Err(format!("unknown UI node {other:?}")),
+    }
+}
+
+fn emit_expr(expr: &Expr) -> Result<String, String> {
+    Ok(match expr {
+        Expr::Number(n, _) => js_number(n),
+        Expr::String(s, _) => js_string(s),
+        Expr::Array(items, _) => {
+            let xs: Result<Vec<String>, String> = items.iter().map(emit_expr).collect();
+            format!("[{}]", xs?.join(", "))
+        }
+        Expr::Struct { fields, .. } => {
+            let xs: Result<Vec<String>, String> = fields
+                .iter()
+                .map(|(k, v)| Ok(format!("{}: {}", js_string(k), emit_expr(v)?)))
+                .collect();
+            format!("{{{}}}", xs?.join(", "))
+        }
+        Expr::Var(name, _) => name.clone(),
+        Expr::Index { target, index, .. } => {
+            format!("({})[{}]", emit_expr(target)?, emit_expr(index)?)
+        }
+        Expr::FieldAccess { target, field, .. } => {
+            format!("({}).{}", emit_expr(target)?, field)
+        }
+        Expr::Neg(inner, _) => format!("(-{})", emit_expr(inner)?),
+        Expr::Binary { op, left, right, .. } => {
+            let op = match op {
+                BinOp::Add => "+",
+                BinOp::Sub => "-",
+                BinOp::Mul => "*",
+                BinOp::Div => "/",
+                BinOp::Mod => "%",
+                BinOp::Pow => "**",
+            };
+            format!("({} {} {})", emit_expr(left)?, op, emit_expr(right)?)
+        }
+        Expr::Call { name, args, .. } => {
+            let xs: Result<Vec<String>, String> = args.iter().map(emit_expr).collect();
+            let xs = xs?.join(", ");
+            let mapped = match name.as_str() {
+                "ui_value" => "__ui.value",
+                "ui_clear" => "__ui.clear",
+                "navigate" => "__ui.navigate",
+                "storage_get" => "__rt.storage_get",
+                "storage_set" => "__rt.storage_set",
+                "json_parse" => "__rt.json_parse",
+                "json_stringify" => "__rt.json_stringify",
+                "http_get" => "__rt.http_get",
+                "http_post" => "__rt.http_post",
+                "append" => "__rt.append",
+                "len" => "__rt.len",
+                "str" | "to_string" => "__rt.str",
+                "concat" => "__rt.concat",
+                "split_str" => "__rt.split_str",
+                "join_str" => "__rt.join_str",
+                "range" => "__rt.range",
+                "abs" => "Math.abs",
+                "floor" => "Math.floor",
+                "ceil" => "Math.ceil",
+                "round" => "Math.round",
+                "sqrt" => "Math.sqrt",
+                "min" => "Math.min",
+                "max" => "Math.max",
+                "print" => "__rt.print",
+                _ => name,
+            };
+            format!("{mapped}({xs})")
+        }
+        // App subset does not expose the field/phase layers.
+        Expr::Kappa(_) | Expr::Field(..) | Expr::Mu(..) | Expr::MassFactor(..)
+        | Expr::Rci(..) | Expr::Cost(_) | Expr::Steps(_) | Expr::Energy { .. }
+        | Expr::Progress { .. } => return Err("app: field/phase expressions are not supported".to_string()),
+    })
+}
+
+fn emit_bool(expr: &BoolExpr) -> Result<String, String> {
+    Ok(match expr {
+        BoolExpr::Compare { left, op, right, .. } => {
+            let op = match op {
+                CmpOp::Eq => "===",
+                CmpOp::Ne => "!==",
+                CmpOp::Lt => "<",
+                CmpOp::Le => "<=",
+                CmpOp::Gt => ">",
+                CmpOp::Ge => ">=",
+            };
+            format!("({} {} {})", emit_expr(left)?, op, emit_expr(right)?)
+        }
+        BoolExpr::Truthy { expr, .. } => format!("Boolean({})", emit_expr(expr)?),
+        BoolExpr::Not(inner, _) => format!("(!{})", emit_bool(inner)?),
+        BoolExpr::And(a, b, _) => format!("({} && {})", emit_bool(a)?, emit_bool(b)?),
+        BoolExpr::Or(a, b, _) => format!("({} || {})", emit_bool(a)?, emit_bool(b)?),
+    })
+}
+
+fn indent(n: usize) -> String {
+    "  ".repeat(n)
+}
+
+fn emit_stmts(stmts: &[Stmt], depth: usize, out: &mut String) -> Result<(), String> {
+    for st in stmts {
+        emit_stmt(st, depth, out)?;
+    }
+    Ok(())
+}
+
+fn emit_stmt(st: &Stmt, depth: usize, out: &mut String) -> Result<(), String> {
+    let pad = indent(depth);
+    match st {
+        Stmt::Let { name, expr, .. } => {
+            out.push_str(&format!("{pad}let {name} = {};\n", emit_expr(expr)?));
+        }
+        Stmt::Set { name, expr, .. } => {
+            out.push_str(&format!("{pad}{name} = {};\n", emit_expr(expr)?));
+        }
+        Stmt::SetField { name, expr, .. } => {
+            out.push_str(&format!("{pad}{name} = {};\n", emit_expr(expr)?));
+        }
+        Stmt::Print { expr, .. } => {
+            out.push_str(&format!("{pad}__rt.print({});\n", emit_expr(expr)?));
+        }
+        Stmt::Assert { cond, .. } => {
+            out.push_str(&format!(
+                "{pad}if (!({})) throw new Error('assert failed');\n",
+                emit_bool(cond)?
+            ));
+        }
+        Stmt::AssertField { .. } => {
+            return Err("app: assert field is not supported".to_string());
+        }
+        Stmt::If { cond, then_body, else_body, .. } => {
+            out.push_str(&format!("{pad}if ({}) {{\n", emit_bool(cond)?));
+            emit_stmts(then_body, depth + 1, out)?;
+            if !else_body.is_empty() {
+                out.push_str(&format!("{pad}}} else {{\n"));
+                emit_stmts(else_body, depth + 1, out)?;
+            }
+            out.push_str(&format!("{pad}}}\n"));
+        }
+        Stmt::While { cond, body, .. } => {
+            out.push_str(&format!("{pad}while ({}) {{\n", emit_bool(cond)?));
+            emit_stmts(body, depth + 1, out)?;
+            out.push_str(&format!("{pad}}}\n"));
+        }
+        Stmt::Repeat { count, body, .. } => {
+            out.push_str(&format!("{pad}for (let __r = 0; __r < {count}; __r++) {{\n"));
+            emit_stmts(body, depth + 1, out)?;
+            out.push_str(&format!("{pad}}}\n"));
+        }
+        Stmt::For { var, start, end, inclusive, body, .. } => {
+            let cmp = if *inclusive { "<=" } else { "<" };
+            out.push_str(&format!(
+                "{pad}for (let {var} = {}; {var} {cmp} {}; {var}++) {{\n",
+                emit_expr(start)?,
+                emit_expr(end)?
+            ));
+            emit_stmts(body, depth + 1, out)?;
+            out.push_str(&format!("{pad}}}\n"));
+        }
+        Stmt::ForEach { var, iterable, body, .. } => {
+            out.push_str(&format!(
+                "{pad}for (const {var} of {}) {{\n",
+                emit_expr(iterable)?
+            ));
+            emit_stmts(body, depth + 1, out)?;
+            out.push_str(&format!("{pad}}}\n"));
+        }
+        Stmt::Break { .. } => out.push_str(&format!("{pad}break;\n")),
+        Stmt::Continue { .. } => out.push_str(&format!("{pad}continue;\n")),
+        Stmt::Return { expr, .. } => {
+            out.push_str(&format!("{pad}return {};\n", emit_expr(expr)?));
+        }
+        Stmt::FnDef(f) => {
+            out.push_str(&format!(
+                "{pad}function {}({}) {{\n",
+                f.name,
+                f.params.join(", ")
+            ));
+            emit_stmts(&f.body, depth + 1, out)?;
+            out.push_str(&format!("{pad}}}\n"));
+        }
+        Stmt::Module { .. } | Stmt::Import { .. } | Stmt::Use { .. } | Stmt::Export { .. } => {
+            return Err("app: modules/imports are not supported in the MVP app parser".to_string());
+        }
+        other => {
+            return Err(format!("app: unsupported statement {other:?}"));
+        }
+    }
+    Ok(())
+}
+
+fn runtime_js() -> &'static str {
+    r#"
+const __inputs = {};
+let __route = null;
+const __ui = {
+  value(id) { return (__inputs[id] === undefined) ? "" : __inputs[id]; },
+  clear(id) { delete __inputs[id]; const el = document.getElementById(id); if (el) el.value = ""; },
+  navigate(route) { __route = String(route); __render(); },
+  text(s) { return { tag: "p", children: [String(s)] }; },
+  input(id, ph) {
+    return { tag: "input", attrs: { id, placeholder: ph, value: __inputs[id] || "" },
+      oninput: (e) => { __inputs[id] = e.target.value; } };
+  },
+  button(label, handler) {
+    return { tag: "button", children: [String(label)],
+      onclick: () => {
+        if (handler.startsWith("navigate:")) { __route = handler.slice(9); __render(); return; }
+        const f = window[handler];
+        if (typeof f !== "function") { console.error("missing handler", handler); return; }
+        const r = f();
+        if (r && typeof r.then === "function") r.then(() => __render()); else __render();
+      } };
+  },
+  list(name) {
+    const arr = window[name] || [];
+    return { tag: "ul", children: arr.map((x) => ({ tag: "li", children: [String(x)] })) };
+  },
+  image(src) { return { tag: "img", attrs: { src, alt: "" } }; },
+  column(children) { return { tag: "div", attrs: { class: "column" }, children }; },
+  row(children) { return { tag: "div", attrs: { class: "row" }, children }; },
+};
+const __rt = {
+  print(x) { console.log(x); return 0; },
+  append(a, b) { return Array.isArray(a) ? a.concat([b]) : [a, b]; },
+  len(x) { return (x == null) ? 0 : x.length; },
+  str(x) { return String(x); },
+  concat(a, b) { return Array.isArray(a) ? a.concat(b) : String(a) + String(b); },
+  split_str(s, sep) { return String(s).split(String(sep)); },
+  join_str(a, sep) { return (a || []).map(String).join(String(sep)); },
+  range(a, b) { const out = []; for (let i = a; i < b; i++) out.push(i); return out; },
+  storage_get(k) { try { const v = localStorage.getItem(String(k)); return v === null ? "" : v; } catch (e) { return ""; } },
+  storage_set(k, v) { try { localStorage.setItem(String(k), String(v)); } catch (e) {} return 1; },
+  json_parse(s) { return JSON.parse(String(s)); },
+  json_stringify(v) { return JSON.stringify(v); },
+  http_get(url) { const x = new XMLHttpRequest(); x.open("GET", String(url), false); x.send(); if (x.status < 200 || x.status >= 300) throw new Error("http " + x.status); return x.responseText; },
+  http_post(url, body) { const x = new XMLHttpRequest(); x.open("POST", String(url), false); x.setRequestHeader("Content-Type", "application/json"); x.send(String(body)); if (x.status < 200 || x.status >= 300) throw new Error("http " + x.status); return x.responseText; },
+};
+function __mount(node) {
+  const el = document.createElement(node.tag || "div");
+  if (node.attrs) for (const k in node.attrs) el.setAttribute(k, node.attrs[k]);
+  if (node.onclick) el.onclick = node.onclick;
+  if (node.oninput) el.oninput = node.oninput;
+  if (node.children) for (const c of node.children) {
+    if (typeof c === "string") el.appendChild(document.createTextNode(c));
+    else el.appendChild(__mount(c));
+  }
+  return el;
+}
+function __render() {
+  const root = document.getElementById("app");
+  if (!root) return;
+  root.replaceChildren();
+  const names = Object.keys(__screens);
+  const key = __route && __screens[__route] ? __route : names[0];
+  const nodes = __screens[key]();
+  for (const n of nodes) root.appendChild(__mount(n));
+}
+window.__luckNavigate = __ui.navigate;
+"#
+}
+
+fn emit_app_js(app: &App) -> Result<String, String> {
+    let mut out = String::new();
+    out.push_str("// generated by luck app build — do not edit by hand\n");
+    for (name, expr) in &app.states {
+        out.push_str(&format!("var {name} = {};\n", emit_expr(expr)?));
+    }
+    out.push('\n');
+    for f in &app.functions {
+        emit_stmt(&Stmt::FnDef(f.clone()), 0, &mut out)?;
+    }
+    out.push_str("\nconst __screens = {\n");
+    for screen in &app.screens {
+        let nodes: Result<Vec<String>, String> = screen.nodes.iter().map(ui_node_js).collect();
+        out.push_str(&format!(
+            "  {}: () => [{}],\n",
+            js_string(&screen.name),
+            nodes?.join(", ")
+        ));
+    }
+    out.push_str("};\n");
+    out.push_str(runtime_js());
+    out.push_str(&format!("__route = {};\n__render();\n", js_string(&app.screens[0].name)));
+    Ok(out)
+}
+
+fn html_template(app: &App, js: &str) -> String {
+    format!(
+        r#"<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{}</title>
+<style>
+  :root {{ font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }}
+  body {{ margin: 0; background: #f6f7f9; color: #1b1f24; }}
+  #app {{ max-width: 760px; margin: 0 auto; padding: 24px; }}
+  .column {{ display: flex; flex-direction: column; gap: 12px; }}
+  .row {{ display: flex; flex-direction: row; gap: 8px; align-items: center; }}
+  input {{ padding: 8px 10px; font-size: 16px; border: 1px solid #c9ced6; border-radius: 6px; }}
+  button {{ padding: 8px 14px; font-size: 15px; border: 0; border-radius: 6px; background: #2563eb; color: white; cursor: pointer; }}
+  button:hover {{ background: #1d4ed8; }}
+  ul {{ padding-left: 20px; }}
+  li {{ margin: 4px 0; }}
+  h1 {{ font-size: 24px; }}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+{js}
+</script>
+</body>
+</html>
+"#,
+        html_escape(&app.name)
+    )
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+pub fn build_app_html(source: &str) -> Result<String, String> {
+    let app = parse_app(source)?;
+    let js = emit_app_js(&app)?;
+    Ok(html_template(&app, &js))
+}
+
+pub fn build_app_file(path: &str, out_dir: &str) -> Result<String, String> {
+    let app = parse_app_file(path)?;
+    let js = emit_app_js(&app)?;
+    let html = html_template(&app, &js);
+    let dir = Path::new(out_dir);
+    fs::create_dir_all(dir).map_err(|e| format!("app: cannot create {}: {e}", dir.display()))?;
+    let out = dir.join("index.html");
+    fs::write(&out, html).map_err(|e| format!("app: cannot write {}: {e}", out.display()))?;
+    Ok(out.display().to_string())
+}
+
+pub fn app_template(name: &str) -> String {
+    format!(
+        r#"app "{name}" {{
+  state items = ["Learn Luck", "Build an app"]
+
+  fn add() {{
+    let v = ui_value("new")
+    if v != "" {{
+      set items = append(items, v)
+      let cleared = ui_clear("new")
+    }}
+  }}
+
+  fn clear() {{
+    set items = []
+  }}
+
+  screen "home" {{
+    column {{
+      text("{name}")
+      input("new", "What to do?")
+      row {{
+        button("Add", "add")
+        button("Clear", "clear")
+      }}
+      list("items")
+      button("About", "navigate:about")
+    }}
+  }}
+
+  screen "about" {{
+    column {{
+      text("Built with Luck App")
+      button("Back", "navigate:home")
+    }}
+  }}
+}}
+"#
+    )
+}

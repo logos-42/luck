@@ -11,6 +11,7 @@ pub const ASM_ISA_VERSION: &str = "1";
 pub const CACHE_FORMAT_VERSION: &str = "3";
 
 pub mod analyzer;
+pub mod app;
 pub mod asm;
 pub mod ast;
 pub mod cache;

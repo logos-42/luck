@@ -53,6 +53,7 @@ Status: v0.1.4. Normative language details live in `SPEC.md`; CLI aliases in
 | hardware simulator (`hw_*` ABI) | yes | yes | no | yes |
 | persistent goal (`goal_*` ABI) | yes | yes | no | yes |
 | serve cache (`LUCK_SERVE=1`, socket, sandbox) | n/a | native luckc generated binary only (experimental, opt-in) | | |
+| Luck App (`luck app` Web/PWA) | separate frontend (`src/app.rs`); not a VM/ASM backend | | | |
 
 ## Experimental / optional subsystems (not core language)
 
@@ -66,6 +67,10 @@ Status: v0.1.4. Normative language details live in `SPEC.md`; CLI aliases in
 - `src/capabilities.rs`: `luck.caps` capability/budget manifest; checked by
   `luck check --effects --strict` and enforced by `hw_*`/`goal_*` builtins.
   See `docs/CAPABILITIES.md` and `profiles/`.
+- `src/app.rs`: experimental Luck App Web/PWA frontend (`luck app new|build|dev`),
+  app DSL (`app`/`state`/`fn`/`screen`/UI nodes), inline HTML/JS runtime. This
+  is separate from the formal/control VM path; see `docs/APP_LANGUAGE.md` and
+  `APP_ROADMAP.md`.
 - `LUCK_SERVE=1` / `LUCK_SERVE_SOCKET` / `LUCK_SERVE_SANDBOX=1` cache-heavy
   resident compile path (documented in README; requires generated native
   `luckc` binary, Linux Landlock + python3 for sandbox). Keep off by default.

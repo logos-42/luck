@@ -35,6 +35,24 @@ reports and checks them. The control stdlib is `stdlib/control.lk`, with
 `examples/control_loop.lk` and the `profiles/gravity-field-sim.caps` profile.
 See `docs/CAPABILITIES.md`, `docs/HIL_PROTOCOL.md`, and `docs/PRODUCTION.md`.
 
+## App language (Luck App, experimental)
+
+`luck app` is a separate Web/PWA frontend: one `.lk` app file compiles to a
+self-contained `index.html` with an inline runtime, no npm required.
+
+```sh
+luck app new todo
+luck app build todo/app.lk --out todo/dist
+luck app dev todo/app.lk --out todo/dist --port 8080
+```
+
+The DSL adds `app`, `state`, `fn`, `screen`, and UI nodes (`column`, `row`,
+`text`, `input`, `button`, `list`, `image`); the runtime includes state,
+screens/navigation, storage, JSON, and synchronous HTTP helpers. Example:
+`examples/app/todo.lk`. See `docs/APP_LANGUAGE.md` and `APP_ROADMAP.md`. This is
+a Web/PWA MVP; native Android/iOS packaging and the full app ecosystem are
+future phases.
+
 ## Install
 
 One-line curl installer (downloads the repo tarball, builds with cargo in release
@@ -98,7 +116,7 @@ Why Rust and `target/` appear in some paths:
 git clone https://github.com/logos-42/luck.git
 cd luck
 ./scripts/build.sh                 # cargo build --release
-LUCK_BUILD_TESTS=1 ./scripts/build.sh   # also cargo test (98 tests)
+LUCK_BUILD_TESTS=1 ./scripts/build.sh   # also cargo test (101 tests)
 LUCK_BUILD_INSTALL=1 ./scripts/build.sh # install to LUCK_INSTALL_DIR
 ```
 

@@ -30,6 +30,23 @@ Luck 用于数学建模、形式验证与语言实验，**不是**通用工程�
 `profiles/gravity-field-sim.caps`。见 `docs/CAPABILITIES.md`、
 `docs/HIL_PROTOCOL.md` 与 `docs/PRODUCTION.md`。
 
+## 应用语言（Luck App，实验性）
+
+`luck app` 是一个独立的 Web/PWA 前端：一个 `.lk` app 文件编译成自包含的
+`index.html`，内联运行时，不需要 npm。
+
+```sh
+luck app new todo
+luck app build todo/app.lk --out todo/dist
+luck app dev todo/app.lk --out todo/dist --port 8080
+```
+
+DSL 增加 `app`、`state`、`fn`、`screen` 以及 UI 节点（`column`、`row`、
+`text`、`input`、`button`、`list`、`image`）；运行时包含状态、屏幕/导航、
+storage、JSON 和同步 HTTP helper。示例：`examples/app/todo.lk`。见
+`docs/APP_LANGUAGE.md` 与 `APP_ROADMAP.md`。当前是 Web/PWA MVP；原生 Android/iOS
+打包与完整应用生态属于后续阶段。
+
 ## 安装
 
 一行 curl 安装（下载仓库 tarball、用 cargo release 编译、安装 `luck` 与 `lk`
@@ -88,7 +105,7 @@ luck run /tmp/t_add.lasm --no-summary
 git clone https://github.com/logos-42/luck.git
 cd luck
 ./scripts/build.sh                 # cargo build --release
-LUCK_BUILD_TESTS=1 ./scripts/build.sh   # 同时 cargo test（98 tests）
+LUCK_BUILD_TESTS=1 ./scripts/build.sh   # 同时 cargo test（101 tests）
 LUCK_BUILD_INSTALL=1 ./scripts/build.sh # 安装到 LUCK_INSTALL_DIR
 ```
 

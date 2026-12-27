@@ -47,6 +47,22 @@
 - HIL physical serial/UART/I2C/SPI bridge is still a protocol/spec; no physical
   device backend yet.
 
+### Luck App Web/PWA MVP (experimental)
+
+- Add `src/app.rs`: app parser (`app`, `state`, `fn`, `screen`, UI nodes) and
+  single-file HTML/JS emitter; no npm dependency.
+- Add CLI: `luck app new <name>`, `luck app build <file.lk> [--out dist]`,
+  `luck app dev <file.lk> [--out dist] [--port N]` (serves and rebuilds on
+  request).
+- Runtime: state, screens/navigation, input values, list rendering, storage,
+  JSON, synchronous HTTP, and array/string helpers.
+- Add `examples/app/todo.lk`, `tests/app.rs`, `tests/cli_app.rs`,
+  `docs/APP_LANGUAGE.md`, and `APP_ROADMAP.md`.
+- Verified with Node JS syntax check and Chromium headless render + add-item
+  interaction.
+- Boundaries: Web/PWA only; no native Android/iOS packaging, package manager,
+  LSP/debugger, closures/classes/async in app code yet.
+
 ## v0.1.4 (current)
 
 ### Added

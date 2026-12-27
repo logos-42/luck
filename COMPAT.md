@@ -48,6 +48,11 @@ CLI behavior contracts:
   `LUCK_TYPED=0`, `LUCK_PARALLEL=1`, `LUCK_PROFILE`, `LUCK_SAMPLE`, `LUCK_MAX_*`)
   are experimental/opt-in and may change; they are not part of the stable CLI.
 
+## Experimental app commands
+
+`luck app new|build|dev` are an experimental Web/PWA frontend; not part of the
+stable VM/ASM CLI contract. See `docs/APP_LANGUAGE.md` and `APP_ROADMAP.md`.
+
 ## Versioning policy
 
 - `Cargo.toml` version is the language/CLI version.

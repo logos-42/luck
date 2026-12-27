@@ -262,6 +262,23 @@ Status: control-layer state, not a physical claim. Details are in
 - Native `--target rust` does not support `goal_*`; VM, Luck-ASM, and
   `luck selfhost` do.
 
+## 10. Luck App (experimental Web/PWA frontend)
+
+Status: separate experimental frontend, not part of the formal/control VM.
+Details: `docs/APP_LANGUAGE.md`, `APP_ROADMAP.md`.
+
+- CLI: `luck app new <name>`, `luck app build <file.lk> [--out dist]`,
+  `luck app dev <file.lk> [--out dist] [--port N]`.
+- App file: `app "name" { state ...; fn ...; screen "..." { UI nodes } }`.
+- UI nodes: `column`, `row`, `text`, `input`, `button`, `list`, `image`;
+  `screen` names are routes; `button` handler is a function name or
+  `"navigate:route"`.
+- Runtime: `ui_value`, `ui_clear`, `navigate`, storage, JSON, synchronous
+  HTTP GET/POST, array/string/math helpers.
+- Output: a self-contained `index.html` with inline JS; no npm required.
+- Boundaries: Web/PWA MVP only; no native Android/iOS packaging, package
+  manager, LSP/debugger, closures/classes/async in app code yet.
+
 ## 简体中文
 
 状态：**Luck v0.1.4 规范**。运行时版本：`luck 0.1.4 (asm-isa 1, cache 3)`。
@@ -398,3 +415,17 @@ flatten update` 会明确报 `luckc fragment unsupported construct` 并提示改
 - 能力：若存在 `luck.caps`，`goal_open`/`goal_exists` 需要 `goal <name>` 声明；
   `goal_steps` 预算被执行。
 - 原生 `--target rust` 暂不支持 `goal_*`；VM、Luck-ASM 与 `luck selfhost` 支持。
+
+### 10. Luck App（实验性 Web/PWA 前端）
+- 状态：独立实验前端，不属于形式/控制 VM；细节见 `docs/APP_LANGUAGE.md`、
+  `APP_ROADMAP.md`。
+- CLI：`luck app new <name>`、`luck app build <file.lk> [--out dist]`、
+  `luck app dev <file.lk> [--out dist] [--port N]`。
+- app 文件：`app "name" { state ...; fn ...; screen "..." { UI nodes } }`。
+- UI 节点：`column`、`row`、`text`、`input`、`button`、`list`、`image`；
+  `screen` 名是路由；`button` 处理函数是函数名或 `"navigate:route"`。
+- 运行时：`ui_value`、`ui_clear`、`navigate`、storage、JSON、同步 HTTP GET/POST、
+  数组/字符串/数学 helper。
+- 输出：自包含 `index.html`（内联 JS），不需要 npm。
+- 边界：当前仅 Web/PWA MVP；尚无原生 Android/iOS 打包、包管理器、LSP/调试器、
+  app 代码中的闭包/类/async。

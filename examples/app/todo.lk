@@ -1,0 +1,35 @@
+app "Luck Todo" {
+  state items = ["Learn Luck", "Build an app"]
+
+  fn add() {
+    let v = ui_value("new")
+    if v != "" {
+      set items = append(items, v)
+      let cleared = ui_clear("new")
+    }
+  }
+
+  fn clear() {
+    set items = []
+  }
+
+  screen "home" {
+    column {
+      text("Luck Todo")
+      input("new", "What to do?")
+      row {
+        button("Add", "add")
+        button("Clear", "clear")
+      }
+      list("items")
+      button("About", "navigate:about")
+    }
+  }
+
+  screen "about" {
+    column {
+      text("Built with Luck App")
+      button("Back", "navigate:home")
+    }
+  }
+}

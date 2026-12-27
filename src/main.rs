@@ -2,7 +2,8 @@
 
 use std::env;
 use std::fs;
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
+use std::net::TcpListener;
 use std::process;
 
 use luck::analyzer::analyze;
@@ -10,6 +11,92 @@ use luck::ast::{fmt_field, render_program};
 use luck::asm::{compile_program, optimize_asm, parse_asm, render_asm, run_asm, run_asm_with_config, verify_asm, VmConfig};
 use luck::fraction::Fraction;
 use luck::*;
+
+fn cmd_app(args: &[String]) -> Result<i32, LangError> {
+    let sub = args
+        .first()
+        .ok_or_else(|| LangError::new("app: expected `new`, `build`, or `dev`"))?;
+    match sub.as_str() {
+        "new" => {
+            let name = args
+                .get(1)
+                .ok_or_else(|| LangError::new("app new: missing directory name"))?;
+            let dir = std::path::Path::new(name);
+            fs::create_dir_all(dir)
+                .map_err(|e| LangError::new(format!("app new: cannot create {}: {e}", dir.display())))?;
+            let file = dir.join("app.lk");
+            if file.exists() {
+                return Err(LangError::new(format!(
+                    "app new: {} already exists",
+                    file.display()
+                )));
+            }
+            fs::write(&file, luck::app::app_template(name))
+                .map_err(|e| LangError::new(format!("app new: cannot write {}: {e}", file.display())))?;
+            println!("created {}", file.display());
+            println!("next: {} app build {} --out {}/dist", "luck", file.display(), dir.display());
+            Ok(0)
+        }
+        "build" | "dev" | "serve" => {
+            let file = args
+                .get(1)
+                .ok_or_else(|| LangError::new("app: missing .lk file"))?;
+            let mut out = "dist".to_string();
+            let mut port: u16 = 8080;
+            let mut i = 2usize;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--out" => {
+                        i += 1;
+                        out = args
+                            .get(i)
+                            .ok_or_else(|| LangError::new("app: --out needs a directory"))?
+                            .clone();
+                    }
+                    "--port" => {
+                        i += 1;
+                        port = args
+                            .get(i)
+                            .ok_or_else(|| LangError::new("app: --port needs a number"))?
+                            .parse()
+                            .map_err(|_| LangError::new("app: invalid --port"))?;
+                    }
+                    other => return Err(LangError::new(format!("app: unknown option {other:?}"))),
+                }
+                i += 1;
+            }
+            let built = luck::app::build_app_file(file, &out).map_err(LangError::new)?;
+            println!("built {built}");
+            if sub == "build" {
+                return Ok(0);
+            }
+            serve_app(file, &out, port)
+        }
+        other => Err(LangError::new(format!(
+            "app: unknown subcommand {other:?}; expected new, build, or dev"
+        ))),
+    }
+}
+
+fn serve_app(file: &str, out: &str, port: u16) -> Result<i32, LangError> {
+    let listener = TcpListener::bind(("127.0.0.1", port))
+        .map_err(|e| LangError::new(format!("app dev: cannot bind 127.0.0.1:{port}: {e}")))?;
+    println!("serving http://127.0.0.1:{port}/ (rebuilds on request; Ctrl-C to stop)");
+    for stream in listener.incoming() {
+        let Ok(mut stream) = stream else { continue; };
+        let mut buf = [0u8; 2048];
+        let _ = stream.read(&mut buf);
+        let _ = luck::app::build_app_file(file, out);
+        let body = fs::read(std::path::Path::new(out).join("index.html")).unwrap_or_default();
+        let header = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = stream.write_all(header.as_bytes());
+        let _ = stream.write_all(&body);
+    }
+    Ok(0)
+}
 
 fn usage() -> String {
     [
@@ -27,6 +114,7 @@ fn usage() -> String {
         "  clean [--dir lucky]",
         "  fmt <file.lk> [--write|--check]",
         "  bench <file.lk> [--iterations N] [--json]",
+        "  app new <name> | app build <file.lk> [--out dir] | app dev <file.lk> [--out dir] [--port N]",
         "  repl",
         "  version",
         "",
@@ -867,6 +955,7 @@ fn main() {
         "clean" | "distclean" => cmd_clean(rest),
         "fmt" => cmd_fmt(rest),
         "bench" | "benchmark" => cmd_bench(rest),
+        "app" => cmd_app(rest),
         "repl" => cmd_repl(),
         other => Err(LangError::new(format!("unknown command {other:?}\n{}", usage()))),
     };

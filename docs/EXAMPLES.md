@@ -30,6 +30,9 @@ Run any `.lk` file with `luck run <file> --no-summary`; assemble with
 - `examples/goal_sim.lk` — persistent goal + hardware simulator: target/tolerance/status/steps across runs.
 - `examples/control_loop.lk` — closed-loop example with `stdlib/control.lk`, persistent goal, and simulator.
 
+## Luck App examples (experimental Web/PWA)
+- `examples/app/todo.lk` — `luck app build` demo: state, handlers, list, two screens/navigation.
+
 ## Assembly examples
 - `examples/assembly_demo.asm`, `examples/forces_demo.asm` — run with `luck run <file.asm>`.
 
