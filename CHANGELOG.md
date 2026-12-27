@@ -63,6 +63,27 @@
 - Boundaries: Web/PWA only; no native Android/iOS packaging, package manager,
   LSP/debugger, closures/classes/async in app code yet.
 
+### Luck App production hardening (P0)
+
+- `luck app build` now emits a multi-file app shell: `index.html`, `app.js`,
+  `styles.css`, `manifest.webmanifest`, `sw.js`, `icon-192.png`, `icon-512.png`.
+- Strict CSP (`script-src 'self'`, no inline JS/CSS, no `innerHTML`, no `eval`);
+  external assets only.
+- Runtime: async `fetch` with timeout for `http_get`/`http_post`; async generated
+  handlers; visible error region (`role=alert`, `aria-live`) and Promise error
+  handling.
+- PWA: manifest, service worker network-first cache, offline shell, install
+  metadata, 192/512 icons.
+- Accessibility: `main` landmark, labeled inputs, `button type=button`,
+  `:focus-visible`, semantic list, error live region.
+- Dev server: serves app-shell files with MIME types and security headers
+  (`CSP`, `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options`,
+  `Permissions-Policy`).
+- Add `PRODUCTION_ROADMAP.md` with stricter-than-baseline standards and
+  P0–P3 gates.
+- Verified: Node `--check`, Chromium headless render + add-item interaction,
+  dev server header/content-type checks and manifest JSON validation.
+
 ## v0.1.4 (current)
 
 ### Added

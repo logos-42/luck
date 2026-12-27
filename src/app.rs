@@ -4,12 +4,22 @@
 //! 生成一个不依赖 npm 的单文件 HTML（内联运行时 JS）。目标是最小可运行闭环：
 //! 能写 Todo/笔记类应用、构建成网页，并保留后续 React/Flutter 后端的空间。
 
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
 use crate::ast::*;
 use crate::fraction::Fraction;
 use crate::parser;
+
+thread_local! {
+    static APP_FNS: RefCell<BTreeSet<String>> = RefCell::new(BTreeSet::new());
+}
+
+fn is_app_fn(name: &str) -> bool {
+    APP_FNS.with(|fns| fns.borrow().contains(name))
+}
 
 #[derive(Clone, Debug)]
 pub struct App {
@@ -510,7 +520,11 @@ fn emit_expr(expr: &Expr) -> Result<String, String> {
                 "print" => "__rt.print",
                 _ => name,
             };
-            format!("{mapped}({xs})")
+            let mut call = format!("{mapped}({xs})");
+            if is_app_fn(name) || matches!(name.as_str(), "http_get" | "http_post") {
+                call = format!("await {call}");
+            }
+            call
         }
         // App subset does not expose the field/phase layers.
         Expr::Kappa(_) | Expr::Field(..) | Expr::Mu(..) | Expr::MassFactor(..)
@@ -618,7 +632,7 @@ fn emit_stmt(st: &Stmt, depth: usize, out: &mut String) -> Result<(), String> {
         }
         Stmt::FnDef(f) => {
             out.push_str(&format!(
-                "{pad}function {}({}) {{\n",
+                "{pad}async function {}({}) {{\n",
                 f.name,
                 f.params.join(", ")
             ));
@@ -639,28 +653,39 @@ fn runtime_js() -> &'static str {
     r#"
 const __inputs = {};
 let __route = null;
+function __showError(err) {
+  const el = document.getElementById("error");
+  if (el) {
+    el.hidden = false;
+    el.textContent = "应用错误：" + (err && err.message ? err.message : String(err));
+  }
+  console.error(err);
+}
 const __ui = {
   value(id) { return (__inputs[id] === undefined) ? "" : __inputs[id]; },
   clear(id) { delete __inputs[id]; const el = document.getElementById(id); if (el) el.value = ""; },
   navigate(route) { __route = String(route); __render(); },
   text(s) { return { tag: "p", children: [String(s)] }; },
   input(id, ph) {
-    return { tag: "input", attrs: { id, placeholder: ph, value: __inputs[id] || "" },
+    return { tag: "input", attrs: { id, placeholder: ph, "aria-label": ph || id, autocomplete: "off", value: __inputs[id] || "" },
       oninput: (e) => { __inputs[id] = e.target.value; } };
   },
   button(label, handler) {
-    return { tag: "button", children: [String(label)],
+    return { tag: "button", attrs: { type: "button" }, children: [String(label)],
       onclick: () => {
-        if (handler.startsWith("navigate:")) { __route = handler.slice(9); __render(); return; }
-        const f = window[handler];
-        if (typeof f !== "function") { console.error("missing handler", handler); return; }
-        const r = f();
-        if (r && typeof r.then === "function") r.then(() => __render()); else __render();
+        try {
+          if (handler.startsWith("navigate:")) { __route = handler.slice(9); __render(); return; }
+          const f = window[handler];
+          if (typeof f !== "function") { __showError(new Error("missing handler: " + handler)); return; }
+          const r = f();
+          if (r && typeof r.then === "function") r.then(() => __render()).catch(__showError);
+          else __render();
+        } catch (e) { __showError(e); }
       } };
   },
   list(name) {
     const arr = window[name] || [];
-    return { tag: "ul", children: arr.map((x) => ({ tag: "li", children: [String(x)] })) };
+    return { tag: "ul", attrs: { role: "list" }, children: arr.map((x) => ({ tag: "li", children: [String(x)] })) };
   },
   image(src) { return { tag: "img", attrs: { src, alt: "" } }; },
   column(children) { return { tag: "div", attrs: { class: "column" }, children }; },
@@ -679,8 +704,24 @@ const __rt = {
   storage_set(k, v) { try { localStorage.setItem(String(k), String(v)); } catch (e) {} return 1; },
   json_parse(s) { return JSON.parse(String(s)); },
   json_stringify(v) { return JSON.stringify(v); },
-  http_get(url) { const x = new XMLHttpRequest(); x.open("GET", String(url), false); x.send(); if (x.status < 200 || x.status >= 300) throw new Error("http " + x.status); return x.responseText; },
-  http_post(url, body) { const x = new XMLHttpRequest(); x.open("POST", String(url), false); x.setRequestHeader("Content-Type", "application/json"); x.send(String(body)); if (x.status < 200 || x.status >= 300) throw new Error("http " + x.status); return x.responseText; },
+  async http_get(url, timeout = 10000) {
+    const c = new AbortController();
+    const t = setTimeout(() => c.abort(), timeout);
+    try {
+      const r = await fetch(String(url), { signal: c.signal });
+      if (!r.ok) throw new Error("http " + r.status);
+      return await r.text();
+    } finally { clearTimeout(t); }
+  },
+  async http_post(url, body, timeout = 10000) {
+    const c = new AbortController();
+    const t = setTimeout(() => c.abort(), timeout);
+    try {
+      const r = await fetch(String(url), { method: "POST", headers: { "Content-Type": "application/json" }, body: String(body), signal: c.signal });
+      if (!r.ok) throw new Error("http " + r.status);
+      return await r.text();
+    } finally { clearTimeout(t); }
+  },
 };
 function __mount(node) {
   const el = document.createElement(node.tag || "div");
@@ -703,10 +744,19 @@ function __render() {
   for (const n of nodes) root.appendChild(__mount(n));
 }
 window.__luckNavigate = __ui.navigate;
+window.addEventListener("error", (e) => __showError(e.error || e.message));
+window.addEventListener("unhandledrejection", (e) => __showError(e.reason));
+if (location.protocol === "http:" || location.protocol === "https:") {
+  window.addEventListener("load", () => {
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").catch(console.error);
+  });
+}
 "#
 }
 
 fn emit_app_js(app: &App) -> Result<String, String> {
+    let fns: BTreeSet<String> = app.functions.iter().map(|f| f.name.clone()).collect();
+    APP_FNS.with(|slot| *slot.borrow_mut() = fns);
     let mut out = String::new();
     out.push_str("// generated by luck app build — do not edit by hand\n");
     for (name, expr) in &app.states {
@@ -731,36 +781,65 @@ fn emit_app_js(app: &App) -> Result<String, String> {
     Ok(out)
 }
 
-fn html_template(app: &App, js: &str) -> String {
+const APP_CSS: &str = r#":root { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+* { box-sizing: border-box; }
+body { margin: 0; background: #f6f7f9; color: #1b1f24; }
+#app { max-width: 760px; margin: 0 auto; padding: 24px; }
+.column { display: flex; flex-direction: column; gap: 12px; }
+.row { display: flex; flex-direction: row; gap: 8px; align-items: center; flex-wrap: wrap; }
+input { padding: 8px 10px; font-size: 16px; border: 1px solid #c9ced6; border-radius: 6px; width: 100%; }
+button { padding: 8px 14px; font-size: 15px; border: 0; border-radius: 6px; background: #2563eb; color: white; cursor: pointer; }
+button:hover { background: #1d4ed8; }
+button:focus-visible, input:focus-visible { outline: 3px solid #93c5fd; outline-offset: 2px; }
+ul { padding-left: 20px; }
+li { margin: 4px 0; }
+h1 { font-size: 24px; }
+#error { margin: 0 auto; max-width: 760px; padding: 12px 24px; color: #7f1d1d; background: #fee2e2; }
+"#;
+
+const SW_JS: &str = r#"const CACHE = "luck-app-v1";
+const ASSETS = ["./", "./index.html", "./app.js", "./styles.css", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png"];
+self.addEventListener("install", (event) => {
+  event.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting()));
+});
+self.addEventListener("activate", (event) => {
+  event.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
+});
+self.addEventListener("fetch", (event) => {
+  if (event.request.method !== "GET") return;
+  event.respondWith(
+    fetch(event.request).then((res) => {
+      const copy = res.clone();
+      caches.open(CACHE).then((c) => c.put(event.request, copy)).catch(() => {});
+      return res;
+    }).catch(() => caches.match(event.request).then((r) => r || caches.match("./index.html")))
+  );
+});
+"#;
+
+const ICON_192: &[u8] = include_bytes!("../app_assets/icon-192.png");
+const ICON_512: &[u8] = include_bytes!("../app_assets/icon-512.png");
+
+fn html_template(app: &App) -> String {
     format!(
-        r#"<!doctype html>
+        r##"<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https:; connect-src 'self' https: http:; object-src 'none'; base-uri 'self'; form-action 'self'">
+<meta name="theme-color" content="#2563eb">
 <title>{}</title>
-<style>
-  :root {{ font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }}
-  body {{ margin: 0; background: #f6f7f9; color: #1b1f24; }}
-  #app {{ max-width: 760px; margin: 0 auto; padding: 24px; }}
-  .column {{ display: flex; flex-direction: column; gap: 12px; }}
-  .row {{ display: flex; flex-direction: row; gap: 8px; align-items: center; }}
-  input {{ padding: 8px 10px; font-size: 16px; border: 1px solid #c9ced6; border-radius: 6px; }}
-  button {{ padding: 8px 14px; font-size: 15px; border: 0; border-radius: 6px; background: #2563eb; color: white; cursor: pointer; }}
-  button:hover {{ background: #1d4ed8; }}
-  ul {{ padding-left: 20px; }}
-  li {{ margin: 4px 0; }}
-  h1 {{ font-size: 24px; }}
-</style>
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="stylesheet" href="./styles.css">
 </head>
 <body>
-<div id="app"></div>
-<script>
-{js}
-</script>
+<div id="error" role="alert" aria-live="assertive" hidden></div>
+<main id="app"></main>
+<script src="./app.js" defer></script>
 </body>
 </html>
-"#,
+"##,
         html_escape(&app.name)
     )
 }
@@ -769,21 +848,38 @@ fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
+fn manifest_json(app: &App) -> String {
+    format!(
+        "{{\n  \"name\": {},\n  \"short_name\": {},\n  \"start_url\": \"./index.html\",\n  \"display\": \"standalone\",\n  \"background_color\": \"#f6f7f9\",\n  \"theme_color\": \"#2563eb\",\n  \"icons\": [\n    {{\"src\": \"./icon-192.png\", \"sizes\": \"192x192\", \"type\": \"image/png\"}},\n    {{\"src\": \"./icon-512.png\", \"sizes\": \"512x512\", \"type\": \"image/png\"}}\n  ]\n}}\n",
+        js_string(&app.name),
+        js_string(&app.name)
+    )
+}
+
+fn write_out(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
+    let path = dir.join(name);
+    fs::write(&path, bytes).map_err(|e| format!("app: cannot write {}: {e}", path.display()))
+}
+
 pub fn build_app_html(source: &str) -> Result<String, String> {
     let app = parse_app(source)?;
-    let js = emit_app_js(&app)?;
-    Ok(html_template(&app, &js))
+    let _ = emit_app_js(&app)?;
+    Ok(html_template(&app))
 }
 
 pub fn build_app_file(path: &str, out_dir: &str) -> Result<String, String> {
     let app = parse_app_file(path)?;
     let js = emit_app_js(&app)?;
-    let html = html_template(&app, &js);
     let dir = Path::new(out_dir);
     fs::create_dir_all(dir).map_err(|e| format!("app: cannot create {}: {e}", dir.display()))?;
-    let out = dir.join("index.html");
-    fs::write(&out, html).map_err(|e| format!("app: cannot write {}: {e}", out.display()))?;
-    Ok(out.display().to_string())
+    write_out(dir, "index.html", html_template(&app).as_bytes())?;
+    write_out(dir, "app.js", js.as_bytes())?;
+    write_out(dir, "styles.css", APP_CSS.as_bytes())?;
+    write_out(dir, "manifest.webmanifest", manifest_json(&app).as_bytes())?;
+    write_out(dir, "sw.js", SW_JS.as_bytes())?;
+    write_out(dir, "icon-192.png", ICON_192)?;
+    write_out(dir, "icon-512.png", ICON_512)?;
+    Ok(dir.join("index.html").display().to_string())
 }
 
 pub fn app_template(name: &str) -> String {

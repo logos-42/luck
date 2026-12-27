@@ -37,8 +37,9 @@ See `docs/CAPABILITIES.md`, `docs/HIL_PROTOCOL.md`, and `docs/PRODUCTION.md`.
 
 ## App language (Luck App, experimental)
 
-`luck app` is a separate Web/PWA frontend: one `.lk` app file compiles to a
-self-contained `index.html` with an inline runtime, no npm required.
+`luck app` is a separate Web/PWA frontend: one `.lk` app file compiles to an app
+shell (`index.html`, `app.js`, `styles.css`, `manifest.webmanifest`, `sw.js`,
+icons) with a strict CSP and no npm required.
 
 ```sh
 luck app new todo
@@ -48,9 +49,10 @@ luck app dev todo/app.lk --out todo/dist --port 8080
 
 The DSL adds `app`, `state`, `fn`, `screen`, and UI nodes (`column`, `row`,
 `text`, `input`, `button`, `list`, `image`); the runtime includes state,
-screens/navigation, storage, JSON, and synchronous HTTP helpers. Example:
-`examples/app/todo.lk`. See `docs/APP_LANGUAGE.md` and `APP_ROADMAP.md`. This is
-a Web/PWA MVP; native Android/iOS packaging and the full app ecosystem are
+screens/navigation, storage, JSON, async HTTP helpers, PWA service worker and
+offline shell. Example: `examples/app/todo.lk`. See `docs/APP_LANGUAGE.md`,
+`APP_ROADMAP.md`, and `PRODUCTION_ROADMAP.md`. This is a hardened Web/PWA
+runtime; native Android/iOS packaging and the full app ecosystem are still
 future phases.
 
 ## Install

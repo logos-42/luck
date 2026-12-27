@@ -82,14 +82,39 @@ fn serve_app(file: &str, out: &str, port: u16) -> Result<i32, LangError> {
     let listener = TcpListener::bind(("127.0.0.1", port))
         .map_err(|e| LangError::new(format!("app dev: cannot bind 127.0.0.1:{port}: {e}")))?;
     println!("serving http://127.0.0.1:{port}/ (rebuilds on request; Ctrl-C to stop)");
+    const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https:; connect-src 'self' https: http:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
     for stream in listener.incoming() {
         let Ok(mut stream) = stream else { continue; };
-        let mut buf = [0u8; 2048];
-        let _ = stream.read(&mut buf);
-        let _ = luck::app::build_app_file(file, out);
-        let body = fs::read(std::path::Path::new(out).join("index.html")).unwrap_or_default();
+        let mut buf = [0u8; 4096];
+        let n = stream.read(&mut buf).unwrap_or(0);
+        let req = String::from_utf8_lossy(&buf[..n]);
+        let req_path = req
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .unwrap_or("/");
+        let rel = if req_path == "/" { "index.html".to_string() } else { req_path.trim_start_matches('/').to_string() };
+        let rebuilt = luck::app::build_app_file(file, out);
+        let (status, body, ctype) = if rebuilt.is_err() || rel.contains("..") {
+            ("500 Internal Server Error", Vec::new(), "text/plain")
+        } else {
+            let path = std::path::Path::new(out).join(&rel);
+            let body = fs::read(&path).unwrap_or_default();
+            let ctype = match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
+                "html" => "text/html; charset=utf-8",
+                "js" => "text/javascript; charset=utf-8",
+                "css" => "text/css; charset=utf-8",
+                "webmanifest" => "application/manifest+json",
+                "png" => "image/png",
+                other => {
+                    let _ = other;
+                    "application/octet-stream"
+                }
+            };
+            if body.is_empty() { ("404 Not Found", b"not found".to_vec(), "text/plain") } else { ("200 OK", body, ctype) }
+        };
         let header = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: strict-origin-when-cross-origin\r\nX-Frame-Options: DENY\r\nPermissions-Policy: geolocation=(), microphone=(), camera=()\r\nContent-Security-Policy: {CSP}\r\nConnection: close\r\n\r\n",
             body.len()
         );
         let _ = stream.write_all(header.as_bytes());

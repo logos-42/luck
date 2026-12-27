@@ -32,8 +32,9 @@ Luck 用于数学建模、形式验证与语言实验，**不是**通用工程�
 
 ## 应用语言（Luck App，实验性）
 
-`luck app` 是一个独立的 Web/PWA 前端：一个 `.lk` app 文件编译成自包含的
-`index.html`，内联运行时，不需要 npm。
+`luck app` 是一个独立的 Web/PWA 前端：一个 `.lk` app 文件编译成 app shell
+（`index.html`、`app.js`、`styles.css`、`manifest.webmanifest`、`sw.js` 和图标），
+带严格 CSP，不需要 npm。
 
 ```sh
 luck app new todo
@@ -43,9 +44,10 @@ luck app dev todo/app.lk --out todo/dist --port 8080
 
 DSL 增加 `app`、`state`、`fn`、`screen` 以及 UI 节点（`column`、`row`、
 `text`、`input`、`button`、`list`、`image`）；运行时包含状态、屏幕/导航、
-storage、JSON 和同步 HTTP helper。示例：`examples/app/todo.lk`。见
-`docs/APP_LANGUAGE.md` 与 `APP_ROADMAP.md`。当前是 Web/PWA MVP；原生 Android/iOS
-打包与完整应用生态属于后续阶段。
+storage、JSON、异步 HTTP helper、PWA service worker 和离线 shell。示例：
+`examples/app/todo.lk`。见 `docs/APP_LANGUAGE.md`、`APP_ROADMAP.md` 与
+`PRODUCTION_ROADMAP.md`。当前是加固后的 Web/PWA 运行时；原生 Android/iOS 打包与
+完整应用生态仍属于后续阶段。
 
 ## 安装
 

@@ -26,7 +26,13 @@ fn cli_app_new_and_build() {
         .unwrap();
     assert!(out.status.success(), "{:?}", out);
     let html = fs::read_to_string(dir.join("demo/dist/index.html")).unwrap();
-    assert!(html.contains("<div id=\"app\"></div>"));
-    assert!(html.contains("Luck App") || html.contains("demo"));
-    assert!(html.contains("const __screens"));
+    assert!(html.contains("<script src=\"./app.js\" defer></script>"));
+    assert!(html.contains("Content-Security-Policy"));
+    assert!(dir.join("demo/dist/app.js").exists());
+    assert!(dir.join("demo/dist/sw.js").exists());
+    assert!(dir.join("demo/dist/manifest.webmanifest").exists());
+    assert!(dir.join("demo/dist/icon-192.png").exists());
+    let js = fs::read_to_string(dir.join("demo/dist/app.js")).unwrap();
+    assert!(js.contains("const __screens"));
+    assert!(js.contains("async function add"));
 }

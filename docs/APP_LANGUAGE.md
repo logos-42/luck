@@ -1,8 +1,9 @@
 # Luck App language (experimental, Web/PWA MVP)
 
-`luck app` compiles a single `.lk` app file into a self-contained `index.html`
-with an inline runtime. It uses the core Luck expression/function syntax plus
-`app`, `state`, `screen`, and UI nodes. No npm or framework is required.
+`luck app` compiles a single `.lk` app file into a self-contained app shell
+(`index.html`, `app.js`, `styles.css`, `manifest.webmanifest`, `sw.js`, icons)
+with a strict CSP and no npm or framework dependency. It uses the core Luck
+expression/function syntax plus `app`, `state`, `screen`, and UI nodes.
 
 ## CLI
 
@@ -79,7 +80,7 @@ app "Luck Todo" {
 | `navigate(route)` | Switch screen (also handler string `"navigate:route"`). |
 | `storage_get(key)` / `storage_set(key, value)` | `localStorage`. |
 | `json_parse(text)` / `json_stringify(value)` | JSON in/out. |
-| `http_get(url)` / `http_post(url, body)` | Synchronous XHR; fails on non-2xx. |
+| `http_get(url)` / `http_post(url, body)` | Async `fetch` with timeout; fails on non-2xx. |
 | `append(a, item)` / `len(x)` / `str(x)` / `concat(a,b)` | Data helpers. |
 | `split_str(s, sep)` / `join_str(a, sep)` / `range(a,b)` | String/array helpers. |
 | `abs/min/max/floor/ceil/round/sqrt` | Math helpers. |
@@ -87,13 +88,18 @@ app "Luck Todo" {
 
 ## Build output
 
-`luck app build` emits a single HTML file with:
+`luck app build` emits an app shell directory:
 
-- title and minimal CSS
-- state declarations as top-level JS `var`
-- functions compiled to JS
-- `const __screens = { "route": () => [ ... ] }`
-- a small DOM runtime (`__ui`, `__rt`, `__mount`, `__render`)
+- `index.html` — strict CSP, manifest link, external `app.js` / `styles.css`, error region
+- `app.js` — state declarations, async functions, screens table, DOM runtime
+- `styles.css` — layout/focus/accessibility styles
+- `manifest.webmanifest` — installable PWA metadata and 192/512 icons
+- `sw.js` — network-first app-shell service worker with offline fallback
+- `icon-192.png`, `icon-512.png`
+
+Generated functions are `async` and user/HTTP calls are awaited; button handlers
+support Promise results. The runtime registers the service worker over HTTP(S)
+and surfaces errors in the `#error` live region.
 
 ## Current boundaries
 
@@ -103,6 +109,8 @@ app "Luck Todo" {
   Android/iOS packaging.
 - The Web/PWA backend is self-contained HTML; React/TypeScript/Flutter backends
   are future phases (see `APP_ROADMAP.md`).
-- HTTP is synchronous XHR in the MVP; it is not suitable for production latency.
 - The app runtime is separate from the formal/control `luck run` VM; `luck app`
   is a separate frontend and does not claim the formal model layers.
+- Production hardening is tracked in `PRODUCTION_ROADMAP.md`; native Android/iOS
+  packaging, LSP/debugger, package manager, and hot-reload watcher are still
+  future work.
