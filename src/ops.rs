@@ -929,6 +929,9 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
     if crate::hw::is_builtin(name) {
         return crate::hw::call(name, args);
     }
+    if crate::goal::is_builtin(name) {
+        return crate::goal::call(name, args);
+    }
     if crate::phase::is_builtin(name) {
         return crate::phase::call(name, args);
     }

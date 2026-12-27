@@ -89,6 +89,9 @@ the importing file); `module name { ... }` groups declarations.
 - Experimental hardware simulator ABI (VM/ASM only; not physical hardware):
   `hw_open(profile)`, `hw_write(handle, channel, value)`, `hw_read(handle, channel)`,
   `hw_step(handle, dt)`, `hw_close(handle)`; see section 8.
+- Experimental persistent goal ABI (VM/ASM/selfhost; control-layer state):
+  `goal_open(name, target, tolerance)`, `goal_set`, `goal_get`, `goal_step`,
+  `goal_reset`, `goal_save`, `goal_exists`, `goal_close`; see section 9.
 - Physical/mathematical layers (phase, sectors, P-NP, energy, knowledge hull)
   are **exact algebraic readout layers**; they are not hardware controllers or
   claims of physical experiments.
@@ -226,6 +229,29 @@ long-term plan is in `ROADMAP.md`; details are in `docs/HARDWARE_ABI.md`.
 - Native `--target rust` does not support `hw_*` yet; the VM, Luck-ASM, and
   `luck selfhost` paths run the simulator example.
 
+## 9. Experimental persistent goal ABI (v0.1.x)
+
+Status: control-layer state, not a physical claim. Details are in
+`docs/GOAL_ABI.md`; the example is `examples/goal_sim.lk`.
+
+- Builtins: `goal_open(name, target, tolerance)`,
+  `goal_set(handle, target, tolerance)`, `goal_get(handle, field)`,
+  `goal_step(handle, value)`, `goal_reset(handle)`, `goal_save(handle)`,
+  `goal_exists(name)`, `goal_close(handle)`.
+- Fields: `name`, `target`, `tolerance`, `status` (`0` pending, `1` achieved),
+  `steps`. `status` is recomputed on `goal_step`; `target`/`tolerance` are real,
+  and `tolerance >= 0`.
+- Persistence: one tab-separated `v1` line in `lucky/goals/<name>.goal`
+  (`0700` directory, `0600` file on Unix), written via temporary file + `fsync`
+  + rename. Names are ASCII `[A-Za-z0-9_-]`, 1..64 characters. There is no
+  cross-process lock; one writer is assumed.
+- Errors: malformed state, name mismatch, bad status, negative tolerance, path
+  traversal, unknown handle, or unknown field are runtime errors.
+- Effects: `goal_*` calls report `PERSIST` plus I/O and possible failure; the
+  optimizer cannot delete them as pure.
+- Native `--target rust` does not support `goal_*`; VM, Luck-ASM, and
+  `luck selfhost` do.
+
 ## 简体中文
 
 状态：**Luck v0.1.4 规范**。运行时版本：`luck 0.1.4 (asm-isa 1, cache 3)`。
@@ -335,3 +361,20 @@ flatten update` 会明确报 `luckc fragment unsupported construct` 并提示改
   优化器不能把它当纯表达式删除。
 - 模拟器是精确有理数的确定性合同测试，不是物理模型，也不是物理效应的证据。
 - 原生 `--target rust` 暂不支持 `hw_*`；VM、Luck-ASM 与 `luck selfhost` 路径可运行模拟器示例。
+
+### 9. 实验性持久 goal ABI（v0.1.x）
+- 状态：控制层状态，不是物理结论。细节见 `docs/GOAL_ABI.md`，示例见
+  `examples/goal_sim.lk`。
+- 内建：`goal_open(name, target, tolerance)`、`goal_set(handle, target, tolerance)`、
+  `goal_get(handle, field)`、`goal_step(handle, value)`、`goal_reset(handle)`、
+  `goal_save(handle)`、`goal_exists(name)`、`goal_close(handle)`。
+- 字段：`name`、`target`、`tolerance`、`status`（`0` pending，`1` achieved）、
+  `steps`。`status` 在 `goal_step` 时按当前值重新计算；target/tolerance 必须是实数，
+  `tolerance >= 0`。
+- 持久化：`lucky/goals/<name>.goal`（Unix 下目录 `0700`、文件 `0600`），内容为一行
+  tab 分隔的 `v1`；写入使用临时文件 + `fsync` + rename。名称仅限 ASCII
+  `[A-Za-z0-9_-]`，长度 1..64；暂不提供跨进程锁，假定单写者。
+- 错误：损坏状态、名称不匹配、非法 status、负 tolerance、路径穿越、未知句柄或未知字段
+  都是运行时错误。
+- 效果：`goal_*` 报告 `PERSIST` 外加 I/O 与可能失败；优化器不能把它当纯表达式删除。
+- 原生 `--target rust` 暂不支持 `goal_*`；VM、Luck-ASM 与 `luck selfhost` 支持。

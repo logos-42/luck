@@ -19,6 +19,7 @@ pub mod constfold;
 pub mod effects;
 pub mod energy;
 pub mod fraction;
+pub mod goal;
 pub mod holo;
 pub mod hull;
 pub mod hw;

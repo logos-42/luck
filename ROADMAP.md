@@ -65,6 +65,21 @@ Implemented in this tree:
 Acceptance: all tests pass; `hw_sim.lk` runs on the VM and through ASM; native
 backend limitation is documented.
 
+### Phase 0.5 (implemented): persistent goal state
+
+- `goal_open(name, target, tolerance)`, `goal_set`, `goal_get`, `goal_step`,
+  `goal_reset`, `goal_save`, `goal_exists`, `goal_close`.
+- Goal state is a control-layer record: target, tolerance, status (`0` pending,
+  `1` achieved), and steps.
+- Persistence: `lucky/goals/<name>.goal`, atomic temp-file + `fsync` + rename,
+  `0700` directory / `0600` file on Unix, ASCII-only names.
+- `PERSIST` effect bit; goal calls cannot be optimized away as pure.
+- Fail-closed: malformed state, name mismatch, bad status, negative tolerance,
+  path traversal, unknown handle/field are runtime errors.
+- Tests: `tests/goal.rs`, unit test in `src/goal.rs`; example
+  `examples/goal_sim.lk` combines a persistent goal with the hardware simulator.
+- Boundaries: no file lock, no failed state yet, no physical device backend.
+
 ### Phase 1: capability-aware control language
 
 - Add explicit capability/effect annotations at function and entry level

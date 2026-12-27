@@ -51,6 +51,7 @@ Status: v0.1.4. Normative language details live in `SPEC.md`; CLI aliases in
 | structs / tensors / modules / for / repeat | yes | yes | partial | no (explicit error) |
 | phase / sectors / P-NP / hull builtins | yes | yes | fallback to rustgen/unsupported | no (explicit error) |
 | hardware simulator (`hw_*` ABI) | yes | yes | no | yes |
+| persistent goal (`goal_*` ABI) | yes | yes | no | yes |
 | serve cache (`LUCK_SERVE=1`, socket, sandbox) | n/a | native luckc generated binary only (experimental, opt-in) | | |
 
 ## Experimental / optional subsystems (not core language)
@@ -58,6 +59,10 @@ Status: v0.1.4. Normative language details live in `SPEC.md`; CLI aliases in
 - `src/hw.rs`: deterministic `gravity-field-sim` ABI (`hw_open`/`hw_write`/
   `hw_read`/`hw_step`/`hw_close`) with a `HARDWARE` effect bit. Simulator only;
   no physical device backend. See `ROADMAP.md` and `docs/HARDWARE_ABI.md`.
+- `src/goal.rs`: persistent control-layer goal state (`goal_open`/`goal_set`/
+  `goal_get`/`goal_step`/`goal_reset`/`goal_save`/`goal_exists`/`goal_close`)
+  with `PERSIST`; atomic file `lucky/goals/<name>.goal`. See
+  `docs/GOAL_ABI.md`.
 - `LUCK_SERVE=1` / `LUCK_SERVE_SOCKET` / `LUCK_SERVE_SANDBOX=1` cache-heavy
   resident compile path (documented in README; requires generated native
   `luckc` binary, Linux Landlock + python3 for sandbox). Keep off by default.

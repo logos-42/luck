@@ -13,6 +13,22 @@
   `docs/HARDWARE_ABI.md`; document VM/ASM/selfhost support and native limit.
 - This is a simulator contract only; no physical device backend yet.
 
+### Persistent goal (control layer, experimental)
+
+- Add `src/goal.rs`: `goal_open`, `goal_set`, `goal_get`, `goal_step`,
+  `goal_reset`, `goal_save`, `goal_exists`, `goal_close`.
+- Goal fields: `name`, `target`, `tolerance`, `status` (`0` pending, `1`
+  achieved), `steps`.
+- Persistence: `lucky/goals/<name>.goal`, one `v1` tab-separated line, atomic
+  temp-file + `fsync` + rename, `0700` directory / `0600` file on Unix.
+- Add `PERSIST` effect bit; goal calls are never optimized away as pure.
+- Fail-closed: malformed state, name mismatch, bad status, negative tolerance,
+  ASCII-only name check, path traversal rejection, unknown handle/field.
+- Add `tests/goal.rs`, `examples/goal_sim.lk`, `docs/GOAL_ABI.md`, and roadmap
+  Phase 0.5.
+- Boundaries: one writer, no failed state, no physical device backend; native
+  Rust backend does not support `goal_*` yet.
+
 ## v0.1.4 (current)
 
 ### Added

@@ -1,0 +1,22 @@
+# goal_sim.lk — 持久 goal 与硬件模拟器的组合示例。
+# goal 文件写在 lucky/goals/goal-sim-demo.goal，跨进程保留。
+
+let h = hw_open("gravity-field-sim")
+let g = goal_open("goal-sim-demo", 1/2, 1/10)
+assert goal_exists("goal-sim-demo") == 1
+assert goal_reset(g) == 1
+
+assert hw_write(h, "setpoint", 1/2) == 1
+let v1 = hw_step(h, 1/2)
+assert v1 == 1/4
+assert goal_step(g, v1) == 0
+
+let v2 = hw_step(h, 1)
+assert v2 == 1/2
+assert goal_step(g, v2) == 1
+assert goal_get(g, "status") == 1
+assert goal_save(g) == 1
+
+assert goal_close(g) == 1
+assert hw_close(h) == 1
+print "goal_sim: ok"

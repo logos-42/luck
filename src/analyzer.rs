@@ -704,6 +704,15 @@ pub fn builtin_arity(name: &str) -> Option<usize> {
     if name == "hw_write" {
         return Some(3);
     }
+    if name == "goal_open" || name == "goal_set" {
+        return Some(3);
+    }
+    if name == "goal_get" || name == "goal_step" {
+        return Some(2);
+    }
+    if matches!(name, "goal_reset" | "goal_save" | "goal_exists" | "goal_close") {
+        return Some(1);
+    }
     match name {
         "abs" | "closure" | "threshold" | "spinor_sign" | "floor"
         | "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan"

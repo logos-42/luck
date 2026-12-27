@@ -23,6 +23,12 @@ fail-closed safety envelope. See [ROADMAP.md](ROADMAP.md) and
 [docs/HARDWARE_ABI.md](docs/HARDWARE_ABI.md). The simulator is a contract test,
 not a physical model.
 
+A persistent goal ABI sits above the simulator: `goal_open` / `goal_set` /
+`goal_get` / `goal_step` / `goal_reset` / `goal_save` / `goal_exists` /
+`goal_close` store target, tolerance, status, and steps in
+`lucky/goals/<name>.goal` with the `PERSIST` effect bit. See
+[docs/GOAL_ABI.md](docs/GOAL_ABI.md) and `examples/goal_sim.lk`.
+
 ## Install
 
 One-line curl installer (downloads the repo tarball, builds with cargo in release
@@ -86,7 +92,7 @@ Why Rust and `target/` appear in some paths:
 git clone https://github.com/logos-42/luck.git
 cd luck
 ./scripts/build.sh                 # cargo build --release
-LUCK_BUILD_TESTS=1 ./scripts/build.sh   # also cargo test (88 tests)
+LUCK_BUILD_TESTS=1 ./scripts/build.sh   # also cargo test (93 tests)
 LUCK_BUILD_INSTALL=1 ./scripts/build.sh # install to LUCK_INSTALL_DIR
 ```
 

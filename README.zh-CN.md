@@ -19,6 +19,11 @@ Luck 用于数学建模、形式验证与语言实验，**不是**通用工程�
 安全包线。路线见 [ROADMAP.md](ROADMAP.md)，接口见
 [docs/HARDWARE_ABI.md](docs/HARDWARE_ABI.md)。模拟器只是合同测试，不是物理模型。
 
+模拟器之上是持久 goal ABI：`goal_open` / `goal_set` / `goal_get` / `goal_step` /
+`goal_reset` / `goal_save` / `goal_exists` / `goal_close` 把目标值、容差、状态和
+步数写入 `lucky/goals/<name>.goal`，带 `PERSIST` 效果位。见
+[docs/GOAL_ABI.md](docs/GOAL_ABI.md) 与 `examples/goal_sim.lk`。
+
 ## 安装
 
 一行 curl 安装（下载仓库 tarball、用 cargo release 编译、安装 `luck` 与 `lk`
@@ -77,7 +82,7 @@ luck run /tmp/t_add.lasm --no-summary
 git clone https://github.com/logos-42/luck.git
 cd luck
 ./scripts/build.sh                 # cargo build --release
-LUCK_BUILD_TESTS=1 ./scripts/build.sh   # 同时 cargo test（88 tests）
+LUCK_BUILD_TESTS=1 ./scripts/build.sh   # 同时 cargo test（93 tests）
 LUCK_BUILD_INSTALL=1 ./scripts/build.sh # 安装到 LUCK_INSTALL_DIR
 ```
 
