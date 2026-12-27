@@ -15,8 +15,27 @@ jobs:
       - name: Build
         run: cargo build --release
 
-      - name: Tests
+      - name: Tests (unit + integration + conformance + robustness)
         run: cargo test --release
+
+      - name: Conformance (VM / ASM / native / selfhost)
+        run: LUCK_BIN="$PWD/target/release/luck" sh scripts/conformance.sh
 
       - name: Example regression (VM, incl. self-host fixed point)
         run: ./scripts/test_examples.sh
+
+      - name: Selfhost fixpoint without rustc on PATH
+        run: |
+          env -i PATH=/usr/bin:/bin HOME=/tmp ./target/release/luck selfhost examples/selfhost/luckc.lk -o /tmp/luckc_boot.lasm
+          cmp /tmp/luckc_boot.lasm bootstrap/luckc_boot.lasm
+
+      - name: Sandbox smoke (Landlock + nobody uid + seccomp)
+        run: sudo sh scripts/test_sandbox_smoke.sh
+
+      - name: Installer smoke (source tarball + sha256)
+        run: |
+          git archive --format=tar.gz --prefix=luck-master/ -o /tmp/luck.tar.gz HEAD
+          SHA=$(sha256sum /tmp/luck.tar.gz | awk '{print $1}')
+          LUCK_FROM_SOURCE=1 LUCK_TARBALL_URL=file:///tmp/luck.tar.gz LUCK_TARBALL_SHA256="$SHA" \
+            LUCK_INSTALL_DIR="$RUNNER_TEMP/bin" LUCK_NO_PATH_EDIT=1 sh scripts/install.sh
+          "$RUNNER_TEMP/bin/luck" --version

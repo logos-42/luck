@@ -100,6 +100,17 @@ LUCK_TYPED=1 luck compile examples/selfhost/luckc.lk --target rust -o /tmp/luckc
 rustc -O /tmp/luckc.rs -o /tmp/luckc
 ```
 
+## 文档
+
+- `QUICKSTART.md` — 安装 → 第一个 `.lk` → 编译 → selfhost → 数学示例（中英）
+- `SPEC.md` — 语言/内建/Luck-ASM ISA/错误与版本规范（中英）
+- `ARCHITECTURE.md` — 参考实现 vs 自举实现、后端与支持矩阵
+- `COMPAT.md` — CLI 命令、别名与弃用契约
+- `MAINTAINING.md` — 验证门、发布清单、维护节奏
+- `docs/EXAMPLES.md` — 可运行 `.lk` 示例索引
+- `docs/BENCHMARKS.md` — 可复现的用户可见编译基准
+- `CHANGELOG.md`
+
 ## 核心特征
 
 - **精确数值**：任意精度有理数、IEEE-754 浮点与复数。
@@ -133,15 +144,14 @@ rustc -O /tmp/luckc.rs -o /tmp/luckc
   频率比较/Walsh 符号/`q>=1/2`）；`hull_band(e,k)` 给出三条相位带（死/中间/上半）；
   `hull_flux_cell` 检验闭 1-形式恒等式；`hull_average` 是边界表平均。边界表/1-bit
   投影也用于 `next_token(s,i)` 词法原语（一次返回 `[下一位置, token]` 的边界查询），
-  自编译 tokenizer 缩短、stage2 降到 169,211 条 VM 指令。
+  自编译 tokenizer 缩短（当前 VM 指令数等机器相关数字记录在 `docs/BENCHMARKS.md`）。
 - **运行时**：静态分析、保守效果分析（`src/effects.rs`）、效果感知 DCE/CSE 与
   常量折叠优化（`src/optimizer.rs`、`src/constfold.rs`）、可验证 Luck-ASM 后端与
   预解析链接执行 IR（`LinkedAsm`、`link_asm`、`run_linked`）、资源限制。DCE/CSE
   只删除或复用 total 表达式；I/O、断言、状态写与任何可能失败的求值（包括可能触发
   资源限制的函数调用）一律保留。字符串与数组
   引用计数共享（克隆 O(1)）；字符串下标首次访问后 O(1)；编译器把 `x = x + ...`
-  链下降为就地 `ADD_GLOBAL`/`ADD_LOCAL`。在栈式 VM 上自编译 `luckc.lk` 约 0.08 秒（148,576 条 VM 指令，落在默认
-  100 万步预算内），Rust 编译器约 4 毫秒。两个编译器都使用分支式布尔代码生成、
+  链下降为就地 `ADD_GLOBAL`/`ADD_LOCAL`。在栈式 VM 上自编译 `luckc.lk` 的耗时/指令数见 `docs/BENCHMARKS.md`（不写死机器相关数字）。两个编译器都使用分支式布尔代码生成、
   超级指令（`LOCAL_CMP_*`、`LOCAL_LEN_CMP_*`、`INDEX_LL/GG/LG/GL`、`EQ_STR` 等）、
   就地字符串/数组累加（`ADD_*`、`APPEND_*`，写时复制安全），VM 运行时跳过
   `LABEL` 伪指令。词法原语 `scan_span`/`scan_until`/`index_of` 为原生内建。

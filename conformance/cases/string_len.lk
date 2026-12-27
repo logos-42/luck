@@ -1,0 +1,3 @@
+let s = "abc" + "de"
+let n = len(s)
+print n

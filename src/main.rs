@@ -307,6 +307,42 @@ fn cmd_run_asm(args: &[String]) -> Result<i32, LangError> {
     Ok(0)
 }
 
+fn selfhost_unsupported(src: &str) -> Option<String> {
+    const UNSUPPORTED: &[&str] = &[
+        "struct", "tensor", "module", "for", "repeat", "break", "continue",
+        "phase", "field", "region", "snapshot", "mu", "kappa", "flatten",
+        "update", "import",
+    ];
+    let b = src.as_bytes();
+    let mut i = 0usize;
+    let n = b.len();
+    while i < n {
+        let c = b[i];
+        if c == b'#' {
+            while i < n && b[i] != b'\n' { i += 1; }
+        } else if c == b'/' && i + 1 < n && b[i + 1] == b'/' {
+            while i < n && b[i] != b'\n' { i += 1; }
+        } else if c == b'"' {
+            i += 1;
+            while i < n {
+                if b[i] == b'\\' && i + 1 < n { i += 2; }
+                else if b[i] == b'"' { i += 1; break; }
+                else { i += 1; }
+            }
+        } else if c.is_ascii_alphabetic() || c == b'_' {
+            let st = i;
+            while i < n && (b[i].is_ascii_alphanumeric() || b[i] == b'_') { i += 1; }
+            let w = &src[st..i];
+            if UNSUPPORTED.iter().any(|k| *k == w) {
+                return Some(w.to_string());
+            }
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
 const LUCKC_BOOT: &str = include_str!("../bootstrap/luckc_boot.lasm");
 
 fn cmd_selfhost(args: &[String]) -> Result<i32, LangError> {
@@ -325,6 +361,12 @@ fn cmd_selfhost(args: &[String]) -> Result<i32, LangError> {
     }
     if !std::path::Path::new(file).is_file() {
         return Err(LangError::new(format!("{file}: missing source file (.lk)")));
+    }
+    let src_text = fs::read_to_string(file).map_err(|e| LangError::new(format!("{file}: {e}")))?;
+    if let Some(kw) = selfhost_unsupported(&src_text) {
+        return Err(LangError::new(format!(
+            "selfhost: luckc fragment unsupported construct `{kw}` in {file} (use `luck compile {file} -o out.lasm` for the full language)"
+        )));
     }
     let target_path = match &out_path {
         Some(p) => p.clone(),
@@ -355,7 +397,7 @@ fn cmd_selfhost(args: &[String]) -> Result<i32, LangError> {
     let text = fs::read_to_string(&target_path)
         .map_err(|e| LangError::new(format!("selfhost: compiler produced no output at {target_path}: {e}")))?;
     let out_instrs = parse_asm(&text)?;
-    verify_asm(&out_instrs)?;
+    verify_asm(&out_instrs).map_err(|e| LangError::new(format!("selfhost: luckc fragment unsupported or codegen mismatch: {e}")))?;
     if out_path.is_none() {
         print!("{text}");
         let _ = fs::remove_file(&target_path);
@@ -698,7 +740,10 @@ fn main() {
         return;
     }
     if args[0] == "-V" || args[0] == "--version" || args[0] == "version" {
-        println!("luck {}", env!("CARGO_PKG_VERSION"));
+        println!(
+            "luck {} (asm-isa {}, cache {})",
+            LUCK_VERSION, ASM_ISA_VERSION, CACHE_FORMAT_VERSION
+        );
         return;
     }
     let cmd = args[0].as_str();

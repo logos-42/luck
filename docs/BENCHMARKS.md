@@ -1,0 +1,48 @@
+# Luck Benchmarks
+
+Machine-specific numbers live here (not in README) and are generated with
+`scripts/bench_user.py`. Re-run on the target host before making performance
+claims.
+
+## User-visible compile budget
+
+Budget: cold compile of a ~1000-line `.lk` with `luck compile --target asm`
+must be **< 50 ms**; a single-line edit compile must be **< 15 ms** (includes
+process startup; measured through the CLI, not the resident serve experiment).
+
+Latest run (server Linux x86_64, shared host — note high loadavg):
+
+```
+## Luck user-visible compile benchmark
+
+- Luck: `luck 0.1.4 (asm-isa 1, cache 3)` (rev ``)
+- Host: Linux 6.8.0-111-generic / x86_64 / INTEL(R) XEON(R) SILVER 4510 / loadavg 19.84
+- Program: 1047 lines, 16002 bytes (generated)
+- Cold compile (`luck compile --target asm`): median **12.06 ms** (min 10.54, budget < 50.0 ms)
+- Single-line edit compile: median **10.15 ms** (min 7.16, budget < 15.0 ms)
+- Budget: PASS
+```
+
+Reproduce:
+
+```sh
+python3 scripts/bench_user.py            # human-readable Markdown report
+python3 scripts/bench_user.py --json     # machine-readable
+```
+
+## Profiling tools
+
+- `LUCK_PROFILE=1` — per-PC execution counts (VM).
+- `LUCK_SAMPLE=1` — coarse time attribution to hot PCs.
+- `LUCK_HOLO=1` — holographic optimizer tail-merge diagnostics.
+- `luck bench <file.lk> --iterations N --json` — compile/run min/mean ns and
+  instruction count for a single file.
+
+## Self-host and experimental paths
+
+The self-hosted compiler (`luck selfhost`) runs `bootstrap/luckc_boot.lasm` on
+the VM; its fixpoint (`luck selfhost examples/selfhost/luckc.lk -o out` then
+`cmp` against bootstrap) is verified in `cargo test`/CI and is byte-identical.
+The resident serve/cache experiments (`LUCK_SERVE=1`, `LUCK_SERVE_SOCKET`,
+`LUCK_SERVE_SANDBOX=1`) were measured separately during development and are
+opt-in research paths, not part of the user-visible budget above.

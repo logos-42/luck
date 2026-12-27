@@ -1,0 +1,9 @@
+name	selfhost	native
+arith	yes	yes
+array_append	yes	yes
+factorial	yes	yes
+fn_add	yes	yes
+logic	yes	yes
+loop_sum	yes	yes
+print_str	yes	yes
+string_len	yes	yes

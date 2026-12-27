@@ -1,0 +1,265 @@
+# Luck Language Specification (v0.1.4)
+
+English | [简体中文](#简体中文)
+
+Status: **normative for Luck v0.1.4**. Runtime CLI version:
+`luck 0.1.4 (asm-isa 1, cache 3)`. The Rust host (`src/`) is the reference
+implementation; `examples/selfhost/luckc.lk` (bootstrapped as
+`bootstrap/luckc_boot.lasm`) is the second implementation for the self-hosting
+fragment. See `ARCHITECTURE.md` for implementation roles and `COMPAT.md` for the
+CLI/alias contract.
+
+## 1. Source files and lexical structure
+
+- Source extension: **`.lk`** (UTF-8 text).
+- Comments: `# ...` to end of line, and `// ...` to end of line. Comments are
+  ignored by the tokenizer and by the normalized cache key.
+- Whitespace: spaces, tabs, CR/LF, and `;` separate tokens.
+- Identifiers: `[A-Za-z_][A-Za-z0-9_]*`. `pi`, `tau`, `e` are reserved
+  constants and cannot be declared as variables or parameters.
+- Numbers: decimal integers, rationals written as `a/b`, decimal floats
+  (parsed to rational when exact), and complex numbers via `complex(re, im)`.
+  Arbitrary-precision rationals use `Fraction`; bit width is bounded by
+  `LUCK_MAX_VALUE_BITS`.
+- Strings: double-quoted with escapes `\\`, `\"`, `\n`, `\t`, `\r`. Strings may
+  span lines; unterminated strings are parse errors.
+- Operators: `+ - * / %`, comparisons `== != < <= > >=`, logical `and or not`,
+  unary `-`, indexing `a[i]`, slicing `slice`, call `f(args)`, array literal
+  `[a, b, ...]`.
+- Reserved statement keywords: `let`, `set`, `if`, `else`, `while`, `for`,
+  `repeat`, `break`, `continue`, `fn`, `return`, `assert`, `print`, `struct`,
+  `tensor`, `module`, `import`, `field`, `region`, `snapshot`, `mu`, `kappa`,
+  `flatten`, `update`, `phase`-sector forms.
+
+## 2. Grammar (core subset)
+
+```
+program    := statement*
+statement  := let | set | if | while | for | repeat | fn | return | assert
+            | print | struct | tensor | module | import | field | region
+            | snapshot | mu | kappa | flatten | update | expr-stmt
+let        := "let" IDENT "=" expr
+set        := "set" IDENT "=" expr
+if         := "if" expr block ("else" (if | block))?
+while      := "while" expr block
+for        := "for" IDENT "in" expr block
+repeat     := "repeat" expr block
+fn         := "fn" IDENT "(" [IDENT ("," IDENT)*] ")" block
+return     := "return" [expr]
+block      := "{" statement* "}"
+expr       := or
+or         := and ("or" and)*
+and        := cmp ("and" cmp)*
+cmp        := add (("=="|"!="|"<"|"<="|">"|">=") add)*
+add        := mul (("+"|"-") mul)*
+mul        := unary (("*"|"/"|"%") unary)*
+unary      := ("-"|"not") unary | postfix
+postfix    := primary ("[" expr "]" | "(" args ")")*
+primary    := NUMBER | STRING | IDENT | "(" expr ")" | "[" [expr ("," expr)*] "]"
+```
+
+Precedence: unary > `* / %` > `+ -` > comparisons > `and` > `or`.
+Statements are newline-separated; declarations inside functions are
+function-scoped. Module imports use `import "path.lk"` (resolved relative to
+the importing file); `module name { ... }` groups declarations.
+
+## 3. Values and semantics
+
+| Type | Representation | Notes |
+|---|---|---|
+| Number | exact arbitrary-precision rational | `/` is exact rational division; float literals keep exact binary/decimal rational when representable |
+| String | immutable UTF-8, reference-counted | `+` concatenates, `len` counts Unicode code points, indexing is by code point |
+| Array | reference-counted list of values | 0-based indexing; `append` returns a new/COW array |
+| Struct | named fields | access `s.field`, `keys`, `has_field`, `get` |
+| Tensor | nested numeric arrays | shape/rank/get/add/scale/matmul/outer/reshape/contract |
+| Phase/Section | exact algebraic phase/sector values | phase bottom layer and four-force sector builtins |
+| Nil | absence of value | `none()` |
+
+- Exact arithmetic: division by zero is a runtime error; `Fraction` overflow
+  beyond `LUCK_MAX_VALUE_BITS` is an error.
+- Truthiness: false for `0`, `"\"\""` (empty string), empty array, and `none`;
+  true otherwise. `if`/`while` require truthy conditions.
+- Comparisons are exact for numbers; strings compare lexicographically; `==`
+  between mismatched types is false.
+- Builtin `assert(cond)` / `assert(expr)` fails the program with a runtime error
+  on false; `assert_close`, `assert_len`, `assert_shape`, `assert_finite`,
+  `assert_in_range` are numeric/shape checks.
+- I/O builtins: `read_file(path)` (≤ 64 MB), `write_file(path, text)` → bytes,
+  `file_exists(path)`, `env(name)`.
+- Physical/mathematical layers (phase, sectors, P-NP, energy, knowledge hull)
+  are **exact algebraic readout layers**; they are not hardware controllers or
+  claims of physical experiments.
+
+## 4. Builtins
+
+Core builtins (arity in parentheses):
+`print(1)`, `len(1)`, `str(1)`, `to_string(1)`, `type(1)`, `abs(1)`, `min(2)`,
+`max(2)`, `pow(2)`, `floor(1)`, `ceil(1)`, `round(1)`, `sign(1)`, `sqrt(1)`,
+`sin/cos/tan(1)`, `asin/acos/atan(1)`, `atan2(2)`, `exp/ln(1)`,
+`append(2)`, `concat(2)`, `slice(3)`, `range(2)`, `index_of(2)`, `in_list(2)`,
+`join_str(2)`, `split_str(2)`, `get(2)`, `has_field(2)`, `keys(1)`, `sum(1)`,
+`mean(1)`, `any/all`-like predicates via `in_list`,
+`read_file(1)`, `write_file(2)`, `file_exists(1)`, `env(1)`,
+`complex(2)`, `polar(2)`, `re/im/conj/arg/norm_sq/norm2/norm3(…|3)`,
+`det2(4)`, `det3(9)`, `det4(16)`, `dot2/dot3`, `cross2/cross3`, `matmul(2)`,
+`outer(2)`, `tensor(2)`, `tensor_get/shape/rank/data/transpose/trace/sum/norm(1)`,
+`tensor_add/scale/reshape/permute/dot/contract/update`, `eigen_sym(1)`,
+`char_poly(1)`, `mass_spectrum(1)`, `heat_step(2)`, `wave_step(4)`,
+`laplacian_2d(3)`, `pde_heat(3)`, `pde_wave(5)`.
+
+Family modules (arity tables in source):
+- `src/phase.rs`: phase canonicalization/winding/order/quantized/Majorana/conjugation/difference, flavor oscillation.
+- `src/sectors.rs`: Lorentz force/power, field electric/charge flux, tidal gradient, Wilson loop, four-force gauge sectors.
+- `src/pnp_math.rs`: finite P-NP structures and optimizer primitives.
+- `src/energy.rs`: integer-as-geometric-energy projection (`energy_of_int`, `energy_project`, `energy_add/sub/tensor/branch`, scale/boundary readouts).
+- `src/hull.rs`: knowledge hull states (`hull_state`, `hull_dictionary`, `hull_band`, `hull_flux_cell`, `hull_average`, `hull_pair`, ...).
+- Lexer/compiler builtins used by `luckc.lk`: `next_token`, `tokenize_all`, `brace_pairs`, `char_class`, `char_class_at`, `scan_span`, `scan_until`, `hash_str`, `cache_get`, `cache_put`, `cache_get_many`, `fn_span_key`, `fn_cache_blocks`, `fn_cache_save`, `token_key_scan`, `token_cache_key`, `parallel_available`, `parallel_call`.
+
+Unknown builtin names or wrong arity are static analysis errors.
+
+## 5. Luck-ASM (ISA 1)
+
+Textual, statically verifiable stack assembly with named globals/locals/functions.
+Sections: optional `FUNC name p1 p2` / `LABEL` / function body, then top-level
+program ending in `HALT`. Each instruction is one line; comments `#`.
+
+Core opcode families (full list in `src/asm.rs` `AsmInstr` and `render_asm`):
+- Stack/values: `PUSH n`, `PUSH_STRING s`, `LOAD_GLOBAL x`, `STORE_GLOBAL x`,
+  `LOAD_LOCAL x`, `STORE_LOCAL x`, `POP`, `DUP`, `SWAP`.
+- Arithmetic/logic: `ADD`, `SUB`, `MUL`, `DIV`, `MOD`, `NEG`, `EQ`, `NE`, `LT`,
+  `LE`, `GT`, `GE`, `AND`, `OR`, `NOT`.
+- Control flow: `JMP label`, `JZ label`, `JNZ label`, `CALL name argc`,
+  `RET`, `HALT`.
+- Data: `MAKE_ARRAY n`, `INDEX_GET`, `SET_INDEX`, `APPEND`, `FIELD_GET`,
+  `MAKE_STRUCT name n`, `PHASE_ALONG`.
+- I/O/output: `PRINT_NAMED name`, `PRINT`.
+- Builtins: `BUILTIN name argc` invokes the builtin table above.
+- Fields/regions/frames: `FIELD name [v...]`, `REGION name [i...]`,
+  `SNAPSHOT name src`, `MU name v`, `KAPPA v`, `FLATTEN name [field]`,
+  `UPDATE dst op a [b]`.
+- Verification: `verify-asm` checks stack depth balance, jump/label targets,
+  function arity/entry, global assignment before load, builtin arity, and
+  limits; programs failing verification are rejected by `run`.
+- Superinstructions (`CMP_LOCAL_*`, `ADD_GLOBAL`, `APPEND_LOCAL`, `EQ_STR`,
+  `INDEX_GG`, `SKIP` etc.) are macro-equivalents of core sequences; the VM
+  executes them with identical semantics and `verify-asm` accepts both forms.
+- VM limits: `LUCK_MAX_STEPS` (default 1,000,000), `LUCK_MAX_STACK` (65,536),
+  `LUCK_MAX_CALL_DEPTH` (512), `LUCK_MAX_OUTPUTS` (100,000),
+  `LUCK_MAX_VALUE_BITS`. Exceeding a limit is a runtime error (exit 2).
+
+Self-hosted compiler (`luck selfhost`) emits the subset used by `luckc.lk`:
+functions (no closures), recursion, strings, arrays, `let/set`, `if/else`,
+`while`, `and/or/not`, arithmetic/comparisons, builtins, `print`, top-level
+code. It rejects `struct`, `tensor`, `module`, `import`, `for`, `repeat`,
+`break`, `continue`, `phase`, `field`, `region`, `snapshot`, `mu`, `kappa`,
+`flatten`, `update` with an explicit "luckc fragment unsupported construct"
+error; use `luck compile --target asm` for those.
+
+## 6. Error model and exit codes
+
+- Exit `0`: success (including cached compile hit).
+- Exit `2`: any usage, parse, analysis, runtime, limit, I/O, or assembly
+  verification error. Diagnostics go to stderr, prefixed `error: ` (analysis
+  diagnostics may be prefixed `warning: ` / `error: `).
+- Cache hits never bypass validation: cached asm is validated by length +
+  keyed MAC (`;LUCK3 <len> <siphash128>`; key `lucky/.cache_key`, mode 0600;
+  `lucky/hull_v3_*.lasm`, mode 0600). Corrupt/stale entries are treated as
+  cache misses and recompiled.
+- `--json` commands emit valid JSON on stdout; diagnostics stay on stderr.
+
+## 7. Versioning
+
+- Language/CLI version: `Cargo.toml` `version` (currently `0.1.4`), printed by
+  `luck --version` together with `asm-isa 1` and `cache 3`.
+- Luck-ASM ISA version: `1` (`src/lib.rs` `ASM_ISA_VERSION`). Changing
+  instruction semantics requires incrementing the ISA version and documenting
+  it here.
+- Cache format version: `3` (`CACHE_FORMAT_VERSION`), pointer in cache path
+  `lucky/hull_v3_*` and header `;LUCK3`.
+- Source extension `.lk` is stable. `SPEC.md` changes require bumping either
+  the language version or the ISA version as appropriate.
+- User-visible performance budgets (measured by `scripts/bench_user.py` on a
+  ~1000-line generated `.lk`): cold `luck compile --target asm` < 50 ms,
+  one-line-edit compile < 15 ms; see `docs/BENCHMARKS.md`.
+
+## 简体中文
+
+状态：**Luck v0.1.4 规范**。运行时版本：`luck 0.1.4 (asm-isa 1, cache 3)`。
+Rust 宿主（`src/`）是参考实现；`examples/selfhost/luckc.lk`（引导汇编
+`bootstrap/luckc_boot.lasm`）是自举子集的第二实现。实现角色见
+`ARCHITECTURE.md`，CLI/别名契约见 `COMPAT.md`。
+
+### 1. 源文件与词法
+- 源文件后缀统一为 **`.lk`**（UTF-8）；注释 `# ...` 与 `// ...` 忽略到行尾，
+  同时被 token 归一化缓存键忽略。
+- 空白（空格/Tab/换行/`;`）分隔 token；标识符 `[A-Za-z_][A-Za-z0-9_]*`；
+  `pi`、`tau`、`e` 为保留常量，不可声明。
+- 数字：整数、有理数 `a/b`、小数（能精确表示时保留为有理数）、复数用
+  `complex(re, im)`；任意精度有理数受 `LUCK_MAX_VALUE_BITS` 限制。
+- 字符串双引号转义 `\\ \" \n \t \r`，可跨行，未闭合是词法错误。
+- 运算符：`+ - * / %`、比较 `== != < <= > >=`、逻辑 `and or not`、一元 `-`、
+  下标 `a[i]`、数组字面量 `[...]`、调用 `f(...)`。
+- 语句关键字：`let set if else while for repeat break continue fn return
+  assert print struct tensor module import field region snapshot mu kappa
+  flatten update` 等。
+
+### 2. 语法与优先级
+语法见英文部分 EBNF；优先级：一元 > `* / %` > `+ -` > 比较 > `and` > `or`。
+函数内声明是函数作用域；`import "relative.lk"` 按相对路径加载；`module name { ... }`
+分组声明。
+
+### 3. 值语义
+- Number：精确任意精度有理数，`/` 为精确除法，除以 0 是运行时错误；
+  Float 字面量精确时保留有理数；String：不可变 UTF-8、引用计数，`len` 按
+   Unicode 码点，下标按码点；Array：引用计数、0 基下标，`append` 返回新/COW 数组；
+  Struct/Tensor/Phase/Section/Nil 按英文表。
+- 真值：`0`、`""`、空数组、`none` 为假，其余为真。
+- `assert` 失败报运行时错误；I/O 内建：`read_file(path)`（≤64MB）、
+  `write_file(path,text)`、`file_exists(path)`、`env(name)`。
+- 相位/四力/P-NP/能量/知识凸包层是**精确代数读出层**，不是硬件控制器，也不代表
+  物理实验结论。
+
+### 4. 内建
+核心内建与五族模块（phase/sectors/pnp_math/energy/hull）见英文第 4 节与源码
+`builtin_arity`；名字未知或参数个数错误是静态分析错误。`luckc` 专用内建：
+`next_token`、`tokenize_all`、`brace_pairs`、`char_class`、`char_class_at`、
+`scan_span`、`scan_until`、`hash_str`、`cache_get/put/get_many`、
+`fn_span_key`、`fn_cache_blocks`、`fn_cache_save`、`token_key_scan`、
+`token_cache_key`、`parallel_available`、`parallel_call`。
+
+### 5. Luck-ASM（ISA 1）
+文本栈式汇编，`FUNC name params` / `LABEL` / 顶层代码以 `HALT` 结尾；核心指令族：
+栈/值（`PUSH`, `PUSH_STRING`, `LOAD_GLOBAL`, `STORE_GLOBAL`, `LOAD_LOCAL`,
+`STORE_LOCAL`, `POP`, `DUP`, `SWAP`）、算术/比较/逻辑（`ADD`, `SUB`, `MUL`,
+`DIV`, `MOD`, `NEG`, `EQ`, `NE`, `LT`, `LE`, `GT`, `GE`, `AND`, `OR`, `NOT`）、
+控制流（`JMP`, `JZ`, `JNZ`, `CALL`, `RET`, `HALT`）、数据（`MAKE_ARRAY`,
+`INDEX_GET`, `SET_INDEX`, `APPEND`, `FIELD_GET`, `MAKE_STRUCT`, `PHASE_ALONG`）、
+输出（`PRINT_NAMED`, `PRINT`）、内建（`BUILTIN name argc`）、场/区域/帧
+（`FIELD`, `REGION`, `SNAPSHOT`, `MU`, `KAPPA`, `FLATTEN`, `UPDATE`）。
+`verify-asm` 校验栈平衡、跳转/label、函数入口、全局先赋值、内建参数与限制。
+超级指令是核心序列的等价宏，语义相同。VM 限制环境变量：`LUCK_MAX_STEPS`
+（默认 1,000,000）、`LUCK_MAX_STACK`（65,536）、`LUCK_MAX_CALL_DEPTH`（512）、
+`LUCK_MAX_OUTPUTS`（100,000）、`LUCK_MAX_VALUE_BITS`。
+
+自举编译器（`luck selfhost`）支持 luckc 片段：函数/递归/字符串/数组/let/set/
+if/else/while/and/or/not/算术比较/内建/print/顶层代码；遇到 `struct tensor
+module import for repeat break continue phase field region snapshot mu kappa
+flatten update` 会明确报 `luckc fragment unsupported construct` 并提示改用
+`luck compile --target asm`。
+
+### 6. 错误与退出码
+- 退出码 `0`：成功（含缓存命中）；`2`：用法/解析/分析/运行时/限制/IO/汇编校验错误，
+  stderr 以 `error: ` 开头。
+- 缓存命中不跳过校验：`;LUCK3 <len> <siphash128>`，密钥 `lucky/.cache_key`
+  （0600），`lucky/hull_v3_*.lasm`（0600）；损坏或过期自动当作 miss 重编译。
+- `--json` 时 stdout 只输出合法 JSON，诊断信息留在 stderr。
+
+### 7. 版本
+- 语言/CLI：Cargo `version`（当前 `0.1.4`），`luck --version` 同时输出
+  `asm-isa 1` 与 `cache 3`。
+- Luck-ASM ISA：`1`（`ASM_ISA_VERSION`）；语义变化必须升级并更新本文件。
+- 缓存格式：`3`（`CACHE_FORMAT_VERSION`），路径 `hull_v3_*`、头 `;LUCK3`。
+- 源文件后缀 `.lk` 稳定；规范变更需相应 bump 语言或 ISA 版本。
+- 用户可见性能预算（`scripts/bench_user.py`，约 1000 行 `.lk`）：冷编译
+  `luck compile --target asm` < 50 ms，改一行 < 15 ms；数据见
+  `docs/BENCHMARKS.md`。

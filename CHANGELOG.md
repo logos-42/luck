@@ -1,0 +1,42 @@
+# Changelog
+
+## v0.1.4 (current)
+
+### Added
+- One-line curl installer (`scripts/install.sh`) with prebuilt release asset
+  download + `.sha256` verification, source tarball fallback with optional
+  `LUCK_TARBALL_SHA256`, rustup bootstrap, `luck` + `lk` install, PATH update.
+- `scripts/build.sh` local build helper; `scripts/release.sh` asset builder
+  (`dist/luck-<os>-<arch>.tar.gz` + `.sha256`, optional `gh` upload).
+- `luck selfhost <file.lk> [-o out.asm]`: embedded Luck-written compiler asm
+  (`bootstrap/luckc_boot.lasm`) executed on the VM; no rustc/cargo/target.
+- `.lk` source extension everywhere (was `.luck`).
+- CLI simplification: `luck run` auto-detects source vs assembly (`.lasm`/`.asm`);
+  default `luck compile` target is `asm`; `verify`/`opt`; aliases `r c b s boot sh`;
+  legacy `run-asm`/`verify-asm`/`asm-opt` kept as deprecated aliases.
+- `luck --version` now prints `luck 0.1.4 (asm-isa 1, cache 3)`; version
+  constants in `src/lib.rs`; `rust-version = "1.75"`.
+- Explicit `luck selfhost` boundary errors for unsupported fragment constructs.
+- `SPEC.md` (English + 中文), `ARCHITECTURE.md`, `COMPAT.md`, `QUICKSTART.md`,
+  `MAINTAINING.md`, `docs/EXAMPLES.md`, `docs/BENCHMARKS.md`.
+- `conformance/` suite (8 cases × VM/ASM/native/selfhost), `tests/conformance.rs`,
+  `tests/robustness.rs` (parser fuzz + cache MAC/permissions/corruption recovery),
+  `scripts/conformance.sh`, `scripts/bench_user.py`, `scripts/test_sandbox_smoke.sh`.
+- Cache hardening: `;LUCK3 <len> <siphash128>` header, `lucky/.cache_key`
+  (0600, `lucky/` 0700), atomic mode-0600 writes, dual 64-bit token hash,
+  parallel function cache reads, single-block append.
+- Serve sandbox: Unix socket 0600, `LUCK_SERVE_ROOT` path confinement,
+  kernel Landlock + uid 65534 + seccomp BPF + rlimits worker.
+- CI: conformance, selfhost fixpoint without rustc, example regression,
+  sandbox smoke, installer smoke.
+
+### Changed
+- `luck compile` default target `plan` → `asm` (`--target plan` still available).
+- README machine-specific timing/instruction numbers moved to `docs/BENCHMARKS.md`.
+- `luck selfhost` rejects unsupported constructs before invoking the embedded
+  compiler.
+
+## v0.1.3 and earlier
+- Effect-aware optimizer, native caching, gradual typing (`typing.rs`),
+  linked ASM execution, holographic optimizer pass, knowledge hull / energy /
+  phase / sectors / P-NP builtins, self-hosting `luckc.lk` fixpoint.

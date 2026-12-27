@@ -32,6 +32,8 @@ LUCK_REPO_URL=https://github.com/logos-42/luck
 LUCK_NO_PATH_EDIT=1                # do not modify shell rc files
 ```
 
+The installer first tries a prebuilt release asset `luck-<os>-<arch>.tar.gz`
+(verified with its `.sha256`); if unavailable it builds source from the tarball.
 If `cargo` is missing, the installer bootstraps a minimal Rust toolchain via
 rustup automatically. Requirements: POSIX sh, curl (or wget), tar, and Rust
 (std-only crate, no third-party dependencies).
@@ -105,6 +107,17 @@ LUCK_TYPED=1 luck compile examples/selfhost/luckc.lk --target rust -o /tmp/luckc
 rustc -O /tmp/luckc.rs -o /tmp/luckc
 ```
 
+## Docs
+
+- `QUICKSTART.md` — install → first `.lk` → compile → selfhost → math examples (English + 中文)
+- `SPEC.md` — normative language, builtins, Luck-ASM ISA, error/version spec (English + 中文)
+- `ARCHITECTURE.md` — reference vs self-host implementations, backends, support matrix
+- `COMPAT.md` — CLI commands, aliases, deprecations
+- `MAINTAINING.md` — verification gates, release checklist, cadence
+- `docs/EXAMPLES.md` — runnable `.lk` examples index
+- `docs/BENCHMARKS.md` — reproducible user-visible compile benchmarks
+- `CHANGELOG.md`
+
 ## Core traits
 
 - **Exact numbers**: arbitrary-precision rationals, IEEE-754 floats, and complex numbers.
@@ -149,7 +162,7 @@ rustc -O /tmp/luckc.rs -o /tmp/luckc
   checks the closed 1-form identity; `hull_average` is the boundary-table
   average. The boundary-table/1-bit projection idea is also used by the
   `next_token(s, i)` lexer primitive ([next, text] boundary lookup), which
-  shrinks the self-compiled tokenizer and stage2 to 169,211 VM instructions.
+  shrinks the self-compiled tokenizer and stage2 (current numbers tracked in `docs/BENCHMARKS.md`, not hard-coded in README).
 - **Runtime**: static analysis, conservative effect analysis (`src/effects.rs`),
   effect-aware DCE/CSE plus constant-folding optimization (`src/optimizer.rs`,
   `src/constfold.rs`), a verifiable Luck-ASM backend with a pre-linked execution
@@ -159,9 +172,8 @@ rustc -O /tmp/luckc.rs -o /tmp/luckc
   are preserved. Strings and arrays are reference-counted
   (O(1) clone); string indexing is O(1) after a lazy char-offset table; the
   compiler lowers `x = x + ...` chains to in-place `ADD_GLOBAL`/`ADD_LOCAL`.
-  Self-compiling `luckc.lk` takes ~0.08 s on the stack VM (148,576 VM
-instructions; fits the default 1,000,000-step budget)
-compiler. Both compilers use branch-style boolean codegen, superinstructions
+  Self-compiling `luckc.lk` runs on the stack VM (see `docs/BENCHMARKS.md` for
+current measured instructions/time). Both compilers use branch-style boolean codegen, superinstructions
 (`LOCAL_CMP_*`, `LOCAL_LEN_CMP_*`, `INDEX_LL/GG/LG/GL`, `EQ_STR`, ...),
 in-place string/array accumulation (`ADD_*`, `APPEND_*`, copy-on-write safe),
 and the VM skips `LABEL` pseudo-instructions at run time. Lexer primitives
@@ -172,9 +184,8 @@ windows ending in a terminator). Diagnostics: `LUCK_PROFILE=1`,
 `LUCK_SAMPLE=1`, `LUCK_HOLO=1`.
 Native backend (AOT): `lk compile prog.lk --target rust -o prog.rs` emits Rust
 source for the integer/string/array/control-flow subset (covers `luckc.lk`),
-then `rustc -O prog.rs -o prog` builds a native binary. The native `luckc`
-compiles `luckc.lk` in ~7-9 ms wall time with byte-identical output to the
-`lk`-driven self-compile.
+then `rustc -O prog.rs -o prog` builds a native binary. Measured timings are
+recorded in `docs/BENCHMARKS.md` (no machine-specific numbers in README).
 - **Engineering**: pure safe Rust, no `unsafe` (`#![forbid(unsafe_code)]`), no
   third-party crates; build artifacts are textual assembly.
 - **I/O**: `read_file(path)` (≤ 64 MB), `write_file(path, text)` → bytes,

@@ -1,0 +1,77 @@
+# Luck Architecture
+
+Status: v0.1.4. Normative language details live in `SPEC.md`; CLI aliases in
+`COMPAT.md`.
+
+## Layering (single semantic source of truth)
+
+```
+.lk source
+   │
+   ├─ Rust host (reference implementation, src/*.rs)
+   │    parser → analyzer → optimizer → asm compiler → verify-asm → VM
+   │    ├─ `luck run` / `luck compile --target asm` / `luck run-asm`  (VM + Luck-ASM)
+   │    └─ `luck compile --target rust` (experimental AOT native backend:
+   │         typedgen.rs default, rustgen.rs legacy fallback with LUCK_TYPED=0;
+   │         emits Rust source, then external rustc)
+   │
+   └─ Second implementation: Luck-written compiler
+        examples/selfhost/luckc.lk  → bootstrap/luckc_boot.lasm
+        `luck selfhost file.lk -o out.lasm` runs embedded asm on the VM
+        (self-hosting fragment only; explicit unsupported-construct error)
+```
+
+- **Reference implementation**: Rust host (`parser.rs`, `analyzer.rs`,
+  `optimizer.rs`, `asm.rs`). All semantic changes land here first and must be
+  added to `SPEC.md` + `conformance/cases/`.
+- **Second implementation**: `examples/selfhost/luckc.lk` covers the
+  self-hosting fragment (functions/recursion/strings/arrays/control flow/
+  builtins). It is kept byte-identical with `bootstrap/luckc_boot.lasm`
+  (fixpoint test). New language features are *not* required to land in
+  `luckc.lk` immediately; when they do, extend the conformance matrix.
+- **Backend status**:
+  - VM + Luck-ASM (`src/asm.rs`): default, verifiable, portable.
+  - `typedgen.rs` (`--target rust`): static typed Rust emission, default native
+    path; every backend must pass `conformance` cases marked `native` in
+    `conformance/manifest.tsv`.
+  - `rustgen.rs`: legacy/an experimental fallback selected by `LUCK_TYPED=0`.
+    It is not the primary path; bug fixes go to `typedgen.rs` first.
+- **Shared logic policy**: semantics live in Rust reference + `luckc.lk`;
+  native emitters `typedgen.rs`/`rustgen.rs` duplicate codegen intentionally
+  and are guarded by differential tests (`conformance`, `scripts/test_examples.sh`).
+  Before adding a new backend or new semantic rule, add a conformance case and
+  mark which paths must support it.
+
+## Support matrix (features × paths)
+
+| Feature | VM(`run` .lk) | ASM(`compile`→`run`) | native(`--target rust`) | selfhost |
+|---|---|---|---|---|
+| exact arithmetic / strings / arrays | yes | yes | yes (subset) | yes |
+| functions / recursion / if / while | yes | yes | yes | yes |
+| structs / tensors / modules / for / repeat | yes | yes | partial | no (explicit error) |
+| phase / sectors / P-NP / hull builtins | yes | yes | fallback to rustgen/unsupported | no (explicit error) |
+| serve cache (`LUCK_SERVE=1`, socket, sandbox) | n/a | native luckc generated binary only (experimental, opt-in) | | |
+
+## Experimental / optional subsystems (not core language)
+
+- `LUCK_SERVE=1` / `LUCK_SERVE_SOCKET` / `LUCK_SERVE_SANDBOX=1` cache-heavy
+  resident compile path (documented in README; requires generated native
+  `luckc` binary, Linux Landlock + python3 for sandbox). Keep off by default.
+- Caching: `lucky/hull_v3_*.lasm`, `;LUCK3 <len> <siphash128>` with per-project
+  `lucky/.cache_key` (0600). Bump `CACHE_FORMAT_VERSION` on format changes.
+- Performance budgets and profiling: `scripts/bench_user.py`,
+  `LUCK_PROFILE=1`, `LUCK_SAMPLE=1`; results recorded in `docs/BENCHMARKS.md`.
+
+## Repository map
+
+- `src/` — Rust host (parser, analyzer, optimizer, asm, typedgen/rustgen,
+  phase/sectors/pnp/energy/hull layers).
+- `examples/` — `.lk` programs; `examples/selfhost/` self-host compiler and
+  sandbox probes.
+- `bootstrap/luckc_boot.lasm` — checked-in self-host compiler asm (fixpoint).
+- `conformance/` — cross-backend cases + expected outputs + manifest.
+- `tests/` — Rust unit/integration (`lang.rs`), conformance driver,
+  robustness/fuzz tests.
+- `scripts/` — install, build, release, conformance, example regression,
+  sandbox, benchmark, serve experiments.
+- `docs/` — architecture, benchmarks, experimental design notes.

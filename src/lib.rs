@@ -3,6 +3,13 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+/// Stable language/CLI version shown by `luck --version`.
+pub const LUCK_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Luck-ASM instruction set version (see SPEC.md).
+pub const ASM_ISA_VERSION: &str = "1";
+/// Content-addressed cache format version (`lucky/hull_v3_*`, `;LUCK3` header).
+pub const CACHE_FORMAT_VERSION: &str = "3";
+
 pub mod analyzer;
 pub mod asm;
 pub mod ast;

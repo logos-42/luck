@@ -1,0 +1,5 @@
+let a = 1
+let b = 0
+if a and not b {
+  print "logic-ok"
+}
