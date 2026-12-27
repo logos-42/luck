@@ -84,6 +84,22 @@
 - Verified: Node `--check`, Chromium headless render + add-item interaction,
   dev server header/content-type checks and manifest JSON validation.
 
+### Luck App production hardening (P1–P3 partial)
+
+- App language: `component` declarations/expansion; `map_new/get/set/has/delete/
+  keys/values/size` helpers; runtime initialized before state declarations.
+- App tooling: `luck app check <file> [--json]` validates duplicate names,
+  button handlers, navigate targets, list state names, and component references.
+- Dev server: `/dev.js` + `__luck_version` polling live reload; production build
+  does not include the dev script.
+- Router: hash routes with `history.pushState`, `popstate` back/forward, deep
+  links, and first-screen fallback.
+- Example: `examples/app/notes.lk` (components, maps, hash routing).
+- Tests: 104 passing (app/CLI tests cover components, maps, validation).
+- Still not implemented: closures/classes/try-catch/module imports, fmt/test/
+  LSP/DAP/package manager, auth/i18n/offline sync, native mobile/desktop
+  packaging, CI/Lighthouse/Playwright/SBOM.
+
 ## v0.1.4 (current)
 
 ### Added

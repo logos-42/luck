@@ -36,3 +36,15 @@ fn cli_app_new_and_build() {
     assert!(js.contains("const __screens"));
     assert!(js.contains("async function add"));
 }
+
+#[test]
+fn cli_app_check_validates() {
+    let out = Command::new(bin())
+        .args(["app", "check", "examples/app/todo.lk", "--json"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{:?}", out);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("\"ok\":true"), "{stdout}");
+    assert!(stdout.contains("\"screens\":2"), "{stdout}");
+}

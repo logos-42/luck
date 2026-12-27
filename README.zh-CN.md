@@ -38,14 +38,17 @@ Luck 用于数学建模、形式验证与语言实验，**不是**通用工程�
 
 ```sh
 luck app new todo
+luck app check todo/app.lk --json
 luck app build todo/app.lk --out todo/dist
 luck app dev todo/app.lk --out todo/dist --port 8080
 ```
 
-DSL 增加 `app`、`state`、`fn`、`screen` 以及 UI 节点（`column`、`row`、
-`text`、`input`、`button`、`list`、`image`）；运行时包含状态、屏幕/导航、
-storage、JSON、异步 HTTP helper、PWA service worker 和离线 shell。示例：
-`examples/app/todo.lk`。见 `docs/APP_LANGUAGE.md`、`APP_ROADMAP.md` 与
+DSL 增加 `app`、`state`、`fn`、`screen`、`component` 以及 UI 节点
+（`column`、`row`、`text`、`input`、`button`、`list`、`image`、`component`）；
+运行时包含状态、hash 路由/history、storage、JSON、map helper、异步 HTTP
+helper、PWA service worker 和离线 shell。`app check` 校验处理函数/路由/列表/
+组件；`app dev` 轮询源码并自动刷新。示例：`examples/app/todo.lk`、
+`examples/app/notes.lk`。见 `docs/APP_LANGUAGE.md`、`APP_ROADMAP.md` 与
 `PRODUCTION_ROADMAP.md`。当前是加固后的 Web/PWA 运行时；原生 Android/iOS 打包与
 完整应用生态仍属于后续阶段。
 
@@ -107,7 +110,7 @@ luck run /tmp/t_add.lasm --no-summary
 git clone https://github.com/logos-42/luck.git
 cd luck
 ./scripts/build.sh                 # cargo build --release
-LUCK_BUILD_TESTS=1 ./scripts/build.sh   # 同时 cargo test（101 tests）
+LUCK_BUILD_TESTS=1 ./scripts/build.sh   # 同时 cargo test（104 tests）
 LUCK_BUILD_INSTALL=1 ./scripts/build.sh # 安装到 LUCK_INSTALL_DIR
 ```
 

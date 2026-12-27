@@ -43,14 +43,17 @@ icons) with a strict CSP and no npm required.
 
 ```sh
 luck app new todo
+luck app check todo/app.lk --json
 luck app build todo/app.lk --out todo/dist
 luck app dev todo/app.lk --out todo/dist --port 8080
 ```
 
-The DSL adds `app`, `state`, `fn`, `screen`, and UI nodes (`column`, `row`,
-`text`, `input`, `button`, `list`, `image`); the runtime includes state,
-screens/navigation, storage, JSON, async HTTP helpers, PWA service worker and
-offline shell. Example: `examples/app/todo.lk`. See `docs/APP_LANGUAGE.md`,
+The DSL adds `app`, `state`, `fn`, `screen`, `component`, and UI nodes
+(`column`, `row`, `text`, `input`, `button`, `list`, `image`, `component`);
+the runtime includes state, hash router/history, storage, JSON, map helpers,
+async HTTP helpers, PWA service worker and offline shell. `app check` validates
+handlers/routes/lists/components; `app dev` polls the source and reloads.
+Examples: `examples/app/todo.lk`, `examples/app/notes.lk`. See `docs/APP_LANGUAGE.md`,
 `APP_ROADMAP.md`, and `PRODUCTION_ROADMAP.md`. This is a hardened Web/PWA
 runtime; native Android/iOS packaging and the full app ecosystem are still
 future phases.
@@ -118,7 +121,7 @@ Why Rust and `target/` appear in some paths:
 git clone https://github.com/logos-42/luck.git
 cd luck
 ./scripts/build.sh                 # cargo build --release
-LUCK_BUILD_TESTS=1 ./scripts/build.sh   # also cargo test (101 tests)
+LUCK_BUILD_TESTS=1 ./scripts/build.sh   # also cargo test (104 tests)
 LUCK_BUILD_INSTALL=1 ./scripts/build.sh # install to LUCK_INSTALL_DIR
 ```
 

@@ -5,7 +5,7 @@
 //! 能写 Todo/笔记类应用、构建成网页，并保留后续 React/Flutter 后端的空间。
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -15,6 +15,7 @@ use crate::parser;
 
 thread_local! {
     static APP_FNS: RefCell<BTreeSet<String>> = RefCell::new(BTreeSet::new());
+    static APP_COMPONENTS: RefCell<BTreeMap<String, Vec<UiNode>>> = RefCell::new(BTreeMap::new());
 }
 
 fn is_app_fn(name: &str) -> bool {
@@ -26,7 +27,14 @@ pub struct App {
     pub name: String,
     pub states: Vec<(String, Expr)>,
     pub functions: Vec<Function>,
+    pub components: Vec<Component>,
     pub screens: Vec<Screen>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Component {
+    pub name: String,
+    pub nodes: Vec<UiNode>,
 }
 
 #[derive(Clone, Debug)]
@@ -347,6 +355,7 @@ impl<'a> Parser<'a> {
         self.expect('{')?;
         let mut states = Vec::new();
         let mut functions = Vec::new();
+        let mut components = Vec::new();
         let mut screens = Vec::new();
         loop {
             self.skip_ws();
@@ -362,6 +371,12 @@ impl<'a> Parser<'a> {
             match kw.as_str() {
                 "state" => states.push(self.parse_state()?),
                 "fn" => functions.push(self.parse_fn()?),
+                "component" => {
+                    let name = self.string()?;
+                    self.expect('{')?;
+                    let nodes = self.parse_ui_nodes(true)?;
+                    components.push(Component { name, nodes });
+                }
                 "screen" => screens.push(self.parse_screen()?),
                 other => return Err(self.err(format!("unknown app item {other:?}"))),
             }
@@ -369,7 +384,7 @@ impl<'a> Parser<'a> {
         if screens.is_empty() {
             return Err(self.err("app needs at least one screen"));
         }
-        Ok(App { name, states, functions, screens })
+        Ok(App { name, states, functions, components, screens })
     }
 }
 
@@ -382,6 +397,8 @@ pub fn parse_app_file(path: &str) -> Result<App, String> {
     let src = fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
     parse_app(&src)
 }
+
+pub fn json_string(s: &str) -> String { js_string(s) }
 
 fn js_string(s: &str) -> String {
     let mut out = String::from("\"");
@@ -452,6 +469,13 @@ fn ui_node_js(node: &UiNode) -> Result<String, String> {
             let children: Result<Vec<String>, String> = node.children.iter().map(ui_node_js).collect();
             Ok(format!("__ui.{}([{}])", node.kind, children?.join(", ")))
         }
+        "component" => {
+            let name = ui_arg_string(args.first().ok_or("component needs a name")?)?;
+            let base = APP_COMPONENTS.with(|c| c.borrow().get(&name).cloned())
+                .ok_or_else(|| format!("unknown component {name:?}"))?;
+            let children: Result<Vec<String>, String> = base.iter().chain(node.children.iter()).map(ui_node_js).collect();
+            Ok(format!("__ui.fragment([{}])", children?.join(", ")))
+        }
         other => Err(format!("unknown UI node {other:?}")),
     }
 }
@@ -501,6 +525,14 @@ fn emit_expr(expr: &Expr) -> Result<String, String> {
                 "storage_set" => "__rt.storage_set",
                 "json_parse" => "__rt.json_parse",
                 "json_stringify" => "__rt.json_stringify",
+                "map_new" => "__rt.map_new",
+                "map_get" => "__rt.map_get",
+                "map_set" => "__rt.map_set",
+                "map_has" => "__rt.map_has",
+                "map_delete" => "__rt.map_delete",
+                "map_keys" => "__rt.map_keys",
+                "map_values" => "__rt.map_values",
+                "map_size" => "__rt.map_size",
                 "http_get" => "__rt.http_get",
                 "http_post" => "__rt.http_post",
                 "append" => "__rt.append",
@@ -650,7 +682,7 @@ fn emit_stmt(st: &Stmt, depth: usize, out: &mut String) -> Result<(), String> {
 }
 
 fn runtime_js() -> &'static str {
-    r#"
+    r##"
 const __inputs = {};
 let __route = null;
 function __showError(err) {
@@ -664,7 +696,7 @@ function __showError(err) {
 const __ui = {
   value(id) { return (__inputs[id] === undefined) ? "" : __inputs[id]; },
   clear(id) { delete __inputs[id]; const el = document.getElementById(id); if (el) el.value = ""; },
-  navigate(route) { __route = String(route); __render(); },
+  navigate(route) { __go(route); },
   text(s) { return { tag: "p", children: [String(s)] }; },
   input(id, ph) {
     return { tag: "input", attrs: { id, placeholder: ph, "aria-label": ph || id, autocomplete: "off", value: __inputs[id] || "" },
@@ -674,7 +706,7 @@ const __ui = {
     return { tag: "button", attrs: { type: "button" }, children: [String(label)],
       onclick: () => {
         try {
-          if (handler.startsWith("navigate:")) { __route = handler.slice(9); __render(); return; }
+          if (handler.startsWith("navigate:")) { __go(handler.slice(9)); return; }
           const f = window[handler];
           if (typeof f !== "function") { __showError(new Error("missing handler: " + handler)); return; }
           const r = f();
@@ -690,6 +722,7 @@ const __ui = {
   image(src) { return { tag: "img", attrs: { src, alt: "" } }; },
   column(children) { return { tag: "div", attrs: { class: "column" }, children }; },
   row(children) { return { tag: "div", attrs: { class: "row" }, children }; },
+  fragment(children) { return { tag: "div", attrs: { class: "fragment" }, children }; },
 };
 const __rt = {
   print(x) { console.log(x); return 0; },
@@ -704,6 +737,14 @@ const __rt = {
   storage_set(k, v) { try { localStorage.setItem(String(k), String(v)); } catch (e) {} return 1; },
   json_parse(s) { return JSON.parse(String(s)); },
   json_stringify(v) { return JSON.stringify(v); },
+  map_new() { return Object.create(null); },
+  map_get(m, k) { if (!m) return ""; const v = m[String(k)]; return v === undefined ? "" : v; },
+  map_set(m, k, v) { if (!m) m = Object.create(null); m[String(k)] = v; return m; },
+  map_has(m, k) { return !!m && Object.prototype.hasOwnProperty.call(m, String(k)); },
+  map_delete(m, k) { if (m) delete m[String(k)]; return m; },
+  map_keys(m) { return m ? Object.keys(m) : []; },
+  map_values(m) { return m ? Object.keys(m).map((k) => m[k]) : []; },
+  map_size(m) { return m ? Object.keys(m).length : 0; },
   async http_get(url, timeout = 10000) {
     const c = new AbortController();
     const t = setTimeout(() => c.abort(), timeout);
@@ -743,6 +784,17 @@ function __render() {
   const nodes = __screens[key]();
   for (const n of nodes) root.appendChild(__mount(n));
 }
+function __go(route) {
+  __route = String(route);
+  try { if (window.history && history.pushState) history.pushState({ route: __route }, "", "#" + encodeURIComponent(__route)); } catch (e) {}
+  __render();
+}
+window.addEventListener("popstate", () => {
+  let r = "";
+  try { r = decodeURIComponent(location.hash.slice(1)); } catch (e) {}
+  __route = (r && __screens[r]) ? r : Object.keys(__screens)[0];
+  __render();
+});
 window.__luckNavigate = __ui.navigate;
 window.addEventListener("error", (e) => __showError(e.error || e.message));
 window.addEventListener("unhandledrejection", (e) => __showError(e.reason));
@@ -751,14 +803,17 @@ if (location.protocol === "http:" || location.protocol === "https:") {
     if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").catch(console.error);
   });
 }
-"#
+"##
 }
 
 fn emit_app_js(app: &App) -> Result<String, String> {
     let fns: BTreeSet<String> = app.functions.iter().map(|f| f.name.clone()).collect();
     APP_FNS.with(|slot| *slot.borrow_mut() = fns);
+    let comps: BTreeMap<String, Vec<UiNode>> = app.components.iter().map(|c| (c.name.clone(), c.nodes.clone())).collect();
+    APP_COMPONENTS.with(|slot| *slot.borrow_mut() = comps);
     let mut out = String::new();
     out.push_str("// generated by luck app build — do not edit by hand\n");
+    out.push_str(runtime_js());
     for (name, expr) in &app.states {
         out.push_str(&format!("var {name} = {};\n", emit_expr(expr)?));
     }
@@ -776,8 +831,7 @@ fn emit_app_js(app: &App) -> Result<String, String> {
         ));
     }
     out.push_str("};\n");
-    out.push_str(runtime_js());
-    out.push_str(&format!("__route = {};\n__render();\n", js_string(&app.screens[0].name)));
+    out.push_str(&format!("__route = {};\ntry {{ const __h = decodeURIComponent(location.hash.slice(1)); if (__h && __screens[__h]) __route = __h; }} catch (e) {{}}\n__render();\n", js_string(&app.screens[0].name)));
     Ok(out)
 }
 
@@ -787,6 +841,7 @@ body { margin: 0; background: #f6f7f9; color: #1b1f24; }
 #app { max-width: 760px; margin: 0 auto; padding: 24px; }
 .column { display: flex; flex-direction: column; gap: 12px; }
 .row { display: flex; flex-direction: row; gap: 8px; align-items: center; flex-wrap: wrap; }
+.fragment { display: contents; }
 input { padding: 8px 10px; font-size: 16px; border: 1px solid #c9ced6; border-radius: 6px; width: 100%; }
 button { padding: 8px 14px; font-size: 15px; border: 0; border-radius: 6px; background: #2563eb; color: white; cursor: pointer; }
 button:hover { background: #1d4ed8; }
@@ -861,25 +916,113 @@ fn write_out(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
     fs::write(&path, bytes).map_err(|e| format!("app: cannot write {}: {e}", path.display()))
 }
 
+fn check_nodes(
+    nodes: &[UiNode],
+    fns: &BTreeSet<String>,
+    states: &BTreeSet<String>,
+    comps: &BTreeMap<String, Vec<UiNode>>,
+    screens: &BTreeSet<String>,
+    depth: usize,
+) -> Result<(), String> {
+    if depth > 32 {
+        return Err("app: component recursion too deep".to_string());
+    }
+    for n in nodes {
+        match n.kind.as_str() {
+            "button" => {
+                let h = n.args.get(1).map(ui_arg_string).transpose()?.unwrap_or_default();
+                if let Some(route) = h.strip_prefix("navigate:") {
+                    if !screens.contains(route) {
+                        return Err(format!("app: navigate target {route:?} is not a screen"));
+                    }
+                } else if !fns.contains(&h) {
+                    return Err(format!("app: button handler {h:?} is not a function"));
+                }
+            }
+            "list" => {
+                let name = n.args.first().map(ui_arg_string).transpose()?.unwrap_or_default();
+                if !states.contains(&name) {
+                    return Err(format!("app: list state {name:?} is not declared"));
+                }
+            }
+            "component" => {
+                let name = n.args.first().map(ui_arg_string).transpose()?.unwrap_or_default();
+                let Some(body) = comps.get(&name) else {
+                    return Err(format!("app: unknown component {name:?}"));
+                };
+                check_nodes(body, fns, states, comps, screens, depth + 1)?;
+            }
+            _ => {}
+        }
+        check_nodes(&n.children, fns, states, comps, screens, depth + 1)?;
+    }
+    Ok(())
+}
+
+pub fn validate_app(app: &App) -> Result<(), String> {
+    let mut states = BTreeSet::new();
+    for (name, _) in &app.states {
+        if !states.insert(name.clone()) {
+            return Err(format!("app: duplicate state {name:?}"));
+        }
+    }
+    let mut fns = BTreeSet::new();
+    for f in &app.functions {
+        if !fns.insert(f.name.clone()) {
+            return Err(format!("app: duplicate function {:?}", f.name));
+        }
+    }
+    let mut comps = BTreeMap::new();
+    for c in &app.components {
+        if comps.insert(c.name.clone(), c.nodes.clone()).is_some() {
+            return Err(format!("app: duplicate component {:?}", c.name));
+        }
+    }
+    let mut screens = BTreeSet::new();
+    for s in &app.screens {
+        if !screens.insert(s.name.clone()) {
+            return Err(format!("app: duplicate screen {:?}", s.name));
+        }
+    }
+    for s in &app.screens {
+        check_nodes(&s.nodes, &fns, &states, &comps, &screens, 0)?;
+    }
+    for c in &app.components {
+        check_nodes(&c.nodes, &fns, &states, &comps, &screens, 0)?;
+    }
+    Ok(())
+}
+
 pub fn build_app_html(source: &str) -> Result<String, String> {
     let app = parse_app(source)?;
+    validate_app(&app)?;
     let _ = emit_app_js(&app)?;
     Ok(html_template(&app))
 }
 
-pub fn build_app_file(path: &str, out_dir: &str) -> Result<String, String> {
-    let app = parse_app_file(path)?;
-    let js = emit_app_js(&app)?;
+fn write_app(app: &App, out_dir: &str) -> Result<String, String> {
+    validate_app(app)?;
+    let js = emit_app_js(app)?;
     let dir = Path::new(out_dir);
     fs::create_dir_all(dir).map_err(|e| format!("app: cannot create {}: {e}", dir.display()))?;
-    write_out(dir, "index.html", html_template(&app).as_bytes())?;
+    write_out(dir, "index.html", html_template(app).as_bytes())?;
     write_out(dir, "app.js", js.as_bytes())?;
     write_out(dir, "styles.css", APP_CSS.as_bytes())?;
-    write_out(dir, "manifest.webmanifest", manifest_json(&app).as_bytes())?;
+    write_out(dir, "manifest.webmanifest", manifest_json(app).as_bytes())?;
     write_out(dir, "sw.js", SW_JS.as_bytes())?;
     write_out(dir, "icon-192.png", ICON_192)?;
     write_out(dir, "icon-512.png", ICON_512)?;
     Ok(dir.join("index.html").display().to_string())
+}
+
+pub fn build_app_file(path: &str, out_dir: &str) -> Result<String, String> {
+    let app = parse_app_file(path)?;
+    write_app(&app, out_dir)
+}
+
+pub fn build_app_file_from_source(source: &str, out_dir: &str) -> Result<String, String> {
+    let app = parse_app(source)?;
+    write_app(&app, out_dir)
 }
 
 pub fn app_template(name: &str) -> String {

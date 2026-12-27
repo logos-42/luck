@@ -15,7 +15,7 @@ use luck::*;
 fn cmd_app(args: &[String]) -> Result<i32, LangError> {
     let sub = args
         .first()
-        .ok_or_else(|| LangError::new("app: expected `new`, `build`, or `dev`"))?;
+        .ok_or_else(|| LangError::new("app: expected `new`, `check`, `build`, or `dev`"))?;
     match sub.as_str() {
         "new" => {
             let name = args
@@ -35,6 +35,37 @@ fn cmd_app(args: &[String]) -> Result<i32, LangError> {
                 .map_err(|e| LangError::new(format!("app new: cannot write {}: {e}", file.display())))?;
             println!("created {}", file.display());
             println!("next: {} app build {} --out {}/dist", "luck", file.display(), dir.display());
+            Ok(0)
+        }
+        "check" => {
+            let file = args
+                .get(1)
+                .ok_or_else(|| LangError::new("app check: missing .lk file"))?;
+            let json = args.iter().any(|a| a == "--json");
+            let src = fs::read_to_string(file)
+                .map_err(|e| LangError::new(format!("app check: cannot read {file}: {e}")))?;
+            let app = luck::app::parse_app(&src).map_err(LangError::new)?;
+            luck::app::validate_app(&app).map_err(LangError::new)?;
+            let _ = luck::app::build_app_html(&src).map_err(LangError::new)?;
+            if json {
+                println!(
+                    "{{\"ok\":true,\"name\":{},\"states\":{},\"functions\":{},\"components\":{},\"screens\":{}}}",
+                    luck::app::json_string(&app.name),
+                    app.states.len(),
+                    app.functions.len(),
+                    app.components.len(),
+                    app.screens.len()
+                );
+            } else {
+                println!(
+                    "ok: {} (states={} functions={} components={} screens={})",
+                    app.name,
+                    app.states.len(),
+                    app.functions.len(),
+                    app.components.len(),
+                    app.screens.len()
+                );
+            }
             Ok(0)
         }
         "build" | "dev" | "serve" => {
@@ -73,7 +104,7 @@ fn cmd_app(args: &[String]) -> Result<i32, LangError> {
             serve_app(file, &out, port)
         }
         other => Err(LangError::new(format!(
-            "app: unknown subcommand {other:?}; expected new, build, or dev"
+            "app: unknown subcommand {other:?}; expected new, check, build, or dev"
         ))),
     }
 }
@@ -95,11 +126,33 @@ fn serve_app(file: &str, out: &str, port: u16) -> Result<i32, LangError> {
             .unwrap_or("/");
         let rel = if req_path == "/" { "index.html".to_string() } else { req_path.trim_start_matches('/').to_string() };
         let rebuilt = luck::app::build_app_file(file, out);
+        if rel == "__luck_version" {
+            let meta = fs::metadata(file).ok();
+            let stamp = meta
+                .map(|m| format!("{}:{}", m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0)))
+                .unwrap_or_default();
+            let header = format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", stamp.len());
+            let _ = stream.write_all(header.as_bytes());
+            let _ = stream.write_all(stamp.as_bytes());
+            continue;
+        }
+        if rel == "dev.js" {
+            let dev = b"let __luckStamp = null; setInterval(async () => { try { const r = await fetch('./__luck_version'); const t = await r.text(); if (__luckStamp === null) __luckStamp = t; else if (t !== __luckStamp) location.reload(); } catch (e) {} }, 500);";
+            let header = format!("HTTP/1.1 200 OK\r\nContent-Type: text/javascript; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", dev.len());
+            let _ = stream.write_all(header.as_bytes());
+            let _ = stream.write_all(dev);
+            continue;
+        }
         let (status, body, ctype) = if rebuilt.is_err() || rel.contains("..") {
             ("500 Internal Server Error", Vec::new(), "text/plain")
         } else {
             let path = std::path::Path::new(out).join(&rel);
-            let body = fs::read(&path).unwrap_or_default();
+            let mut body = fs::read(&path).unwrap_or_default();
+            if rel == "index.html" {
+                if let Ok(html) = String::from_utf8(body.clone()) {
+                    body = html.replacen("</body>", "<script src=\"../dev.js\"></script>\n</body>", 1).into_bytes();
+                }
+            }
             let ctype = match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
                 "html" => "text/html; charset=utf-8",
                 "js" => "text/javascript; charset=utf-8",
@@ -139,7 +192,7 @@ fn usage() -> String {
         "  clean [--dir lucky]",
         "  fmt <file.lk> [--write|--check]",
         "  bench <file.lk> [--iterations N] [--json]",
-        "  app new <name> | app build <file.lk> [--out dir] | app dev <file.lk> [--out dir] [--port N]",
+        "  app new <name> | app check <file.lk> [--json] | app build <file.lk> [--out dir] | app dev <file.lk> [--out dir] [--port N]",
         "  repl",
         "  version",
         "",

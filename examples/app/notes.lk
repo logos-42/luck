@@ -1,0 +1,43 @@
+app "Luck Notes" {
+  state notes = map_new()
+  state ids = []
+  state draft = ""
+
+  component "Header" {
+    text("Luck Notes")
+  }
+
+  fn add() {
+    let v = ui_value("note")
+    if v != "" {
+      set notes = map_set(notes, v, v)
+      set ids = append(ids, v)
+      let cleared = ui_clear("note")
+    }
+  }
+
+  fn clear() {
+    set notes = map_new()
+    set ids = []
+  }
+
+  screen "home" {
+    column {
+      component("Header")
+      input("note", "Write a note")
+      row {
+        button("Add", "add")
+        button("Clear", "clear")
+      }
+      list("ids")
+      button("About", "navigate:about")
+    }
+  }
+
+  screen "about" {
+    column {
+      text("Maps, components, and hash routing in Luck App")
+      button("Back", "navigate:home")
+    }
+  }
+}

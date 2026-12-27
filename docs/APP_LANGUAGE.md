@@ -3,7 +3,7 @@
 `luck app` compiles a single `.lk` app file into a self-contained app shell
 (`index.html`, `app.js`, `styles.css`, `manifest.webmanifest`, `sw.js`, icons)
 with a strict CSP and no npm or framework dependency. It uses the core Luck
-expression/function syntax plus `app`, `state`, `screen`, and UI nodes.
+expression/function syntax plus `app`, `state`, `screen`, `component`, and UI nodes.
 
 ## CLI
 
@@ -114,3 +114,28 @@ and surfaces errors in the `#error` live region.
 - Production hardening is tracked in `PRODUCTION_ROADMAP.md`; native Android/iOS
   packaging, LSP/debugger, package manager, and hot-reload watcher are still
   future work.
+
+## Components
+
+`component "Name" { ... }` declares a reusable UI fragment. Use
+`component("Name")` inside any screen; it expands to the component nodes.
+
+```
+component "Header" { text("Luck Notes") }
+screen "home" { column { component("Header") } }
+```
+
+`luck app check <file> [--json]` validates duplicate names, button handlers,
+navigate targets, list state names, and component references before build.
+
+## Hash routing
+
+Screens are routes; `button("About", "navigate:about")` uses `history.pushState`
+with `#route`, supports browser back/forward (`popstate`), and deep links
+(`#about`). Invalid routes fall back to the first screen.
+
+## Dev live reload
+
+`luck app dev` serves `/dev.js` and `./__luck_version`; the dev script polls
+source mtime/size and reloads the browser when the file changes. Production
+builds do not include `dev.js`.
