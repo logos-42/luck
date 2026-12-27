@@ -698,10 +698,10 @@ pub fn builtin_arity(name: &str) -> Option<usize> {
     if name == "hw_open" || name == "hw_close" {
         return Some(1);
     }
-    if name == "hw_read" || name == "hw_step" {
+    if name == "hw_read" || name == "hw_step" || name == "hw_inject_fault" {
         return Some(2);
     }
-    if name == "hw_write" {
+    if name == "hw_write" || name == "hw_calibrate" {
         return Some(3);
     }
     if name == "goal_open" || name == "goal_set" {

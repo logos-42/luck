@@ -216,12 +216,20 @@ long-term plan is in `ROADMAP.md`; details are in `docs/HARDWARE_ABI.md`.
 
 - Builtins (VM/ASM only): `hw_open(profile)` (currently
   `"gravity-field-sim"`), `hw_write(handle, "setpoint", value)`,
-  `hw_read(handle, "field" | "setpoint" | "saturated")`,
-  `hw_step(handle, dt)`, `hw_close(handle)`.
+  `hw_read(handle, "field" | "raw_field" | "setpoint" | "saturated" | "gain" |
+  "offset" | "fault" | "fault_code")`,
+  `hw_step(handle, dt)`, `hw_calibrate(handle, gain, offset)`,
+  `hw_inject_fault(handle, kind)`, `hw_close(handle)`.
 - Safety: setpoint must be real and in `[-1, 1]`; `dt` must be real and in
-  `(0, 1]`; unknown handle, channel, or profile is a runtime error;
-  use-after-close is an error. The simulator clamps the field and records
-  `saturated`; it never silently clamps a setpoint.
+  `(0, 1]`; gain must be nonzero real; unknown handle, channel, fault kind, or
+  profile is a runtime error; use-after-close is an error. The simulator clamps
+  the field and records `saturated`; it never silently clamps a setpoint.
+- Calibration/faults: `"field"` and `hw_step` apply `field * gain + offset`;
+  `"raw_field"` bypasses it. Faults `timeout`, `disconnect`, `bad_checksum` make
+  `hw_step`/ordinary reads fail with `hardware fault: <kind>`; `fault`/
+  `fault_code` remain readable; `saturation` sets the flag; `none` clears.
+- Capabilities: if `luck.caps` exists, `hw_open` requires an `hw <profile>`
+  declaration and budgets are enforced; see `docs/CAPABILITIES.md`.
 - Effects: every `hw_*` call reports the `HARDWARE` effect bit (plus I/O and
   possible failure); the optimizer cannot delete it as pure.
 - The simulator is a deterministic contract test using exact rationals. It is
@@ -249,6 +257,8 @@ Status: control-layer state, not a physical claim. Details are in
   traversal, unknown handle, or unknown field are runtime errors.
 - Effects: `goal_*` calls report `PERSIST` plus I/O and possible failure; the
   optimizer cannot delete them as pure.
+- Capabilities: if `luck.caps` exists, `goal_open`/`goal_exists` require a
+  `goal <name>` declaration; budgets `goal_steps` are enforced.
 - Native `--target rust` does not support `goal_*`; VM, Luck-ASM, and
   `luck selfhost` do.
 
@@ -352,11 +362,19 @@ flatten update` 会明确报 `luckc fragment unsupported construct` 并提示改
 - 状态：实验性模拟器合同，不是物理设备后端。路线见 `ROADMAP.md`，接口见
   `docs/HARDWARE_ABI.md`。
 - 内建（仅 VM/ASM）：`hw_open(profile)`（当前仅 `"gravity-field-sim"`）、
-  `hw_write(handle, "setpoint", value)`、`hw_read(handle, "field" | "setpoint" |
-  "saturated")`、`hw_step(handle, dt)`、`hw_close(handle)`。
+  `hw_write(handle, "setpoint", value)`、`hw_read(handle, "field" | "raw_field" |
+  "setpoint" | "saturated" | "gain" | "offset" | "fault" | "fault_code")`、
+  `hw_step(handle, dt)`、`hw_calibrate(handle, gain, offset)`、
+  `hw_inject_fault(handle, kind)`、`hw_close(handle)`。
 - 安全：setpoint 必须是实数且在 `[-1, 1]`；`dt` 必须是实数且在 `(0, 1]`；
-  未知句柄、通道或 profile 是运行时错误；close 后使用是错误。模拟器钳制 field
-  并记录 `saturated`，不静默钳制 setpoint。
+  gain 必须是非零实数；未知句柄、通道、故障类型或 profile 是运行时错误；close 后
+  使用是错误。模拟器钳制 field 并记录 `saturated`，不静默钳制 setpoint。
+- 校准/故障：`"field"` 与 `hw_step` 输出 `field * gain + offset`；`"raw_field"`
+  绕过校准。`timeout`/`disconnect`/`bad_checksum` 使 `hw_step` 与普通读取报
+  `hardware fault: <kind>`；`fault`/`fault_code` 仍可读；`saturation` 置饱和标志；
+  `none` 清除。
+- 能力：若存在 `luck.caps`，`hw_open` 需要 `hw <profile>` 声明且预算被执行；见
+  `docs/CAPABILITIES.md`。
 - 效果：每个 `hw_*` 调用报告 `HARDWARE` 效果位（外加 I/O 与可能失败）；
   优化器不能把它当纯表达式删除。
 - 模拟器是精确有理数的确定性合同测试，不是物理模型，也不是物理效应的证据。
@@ -377,4 +395,6 @@ flatten update` 会明确报 `luckc fragment unsupported construct` 并提示改
 - 错误：损坏状态、名称不匹配、非法 status、负 tolerance、路径穿越、未知句柄或未知字段
   都是运行时错误。
 - 效果：`goal_*` 报告 `PERSIST` 外加 I/O 与可能失败；优化器不能把它当纯表达式删除。
+- 能力：若存在 `luck.caps`，`goal_open`/`goal_exists` 需要 `goal <name>` 声明；
+  `goal_steps` 预算被执行。
 - 原生 `--target rust` 暂不支持 `goal_*`；VM、Luck-ASM 与 `luck selfhost` 支持。

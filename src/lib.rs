@@ -14,6 +14,7 @@ pub mod analyzer;
 pub mod asm;
 pub mod ast;
 pub mod cache;
+pub mod capabilities;
 pub mod clicache;
 pub mod constfold;
 pub mod effects;
@@ -164,6 +165,7 @@ pub fn analyze_source(source: &str) -> Result<Analysis, LangError> {
 }
 
 pub fn run_program(program: &[Stmt], analysis: &Analysis) -> Result<RunResult, LangError> {
+    crate::capabilities::begin_run();
     let instrs = compile_program(program, analysis)?;
     let link = asm::link_verified(&instrs);
     let vm = asm::run_linked(&link)?;

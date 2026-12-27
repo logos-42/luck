@@ -1,0 +1,32 @@
+# control_loop.lk — 控制层闭环示例：持久 goal + 硬件模拟器 + stdlib/control.lk。
+# 这是合同测试，不是物理实验。
+
+import "../stdlib/control.lk"
+
+let h = hw_open("gravity-field-sim")
+let g = goal_open("control-loop-demo", 1/2, 1/20)
+assert goal_reset(g) == 1
+
+assert hw_write(h, "setpoint", 1/2) == 1
+assert within(1/4, 1/2, 1/20) == 0
+
+repeat 3 {
+    let y = hw_step(h, 1/2)
+    let s = goal_step(g, y)
+    assert s == 0
+}
+
+let y4 = hw_step(h, 1/2)
+assert goal_step(g, y4) == 1
+assert goal_get(g, "status") == 1
+assert goal_get(g, "steps") == 4
+assert clamp(2, 0, 1) == 1
+assert first_order(0, 1, 1/2) == 1/2
+assert deadband(1/2, 1/2, 1/10) == 1/2
+let p = pid_step(1/2, 0, 0, 1, 1, 0, 1/2)
+assert p[0] == 3/4
+assert p[1] == 1/4
+
+assert goal_close(g) == 1
+assert hw_close(h) == 1
+print "control_loop: ok"

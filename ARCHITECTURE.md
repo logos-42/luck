@@ -63,6 +63,9 @@ Status: v0.1.4. Normative language details live in `SPEC.md`; CLI aliases in
   `goal_get`/`goal_step`/`goal_reset`/`goal_save`/`goal_exists`/`goal_close`)
   with `PERSIST`; atomic file `lucky/goals/<name>.goal`. See
   `docs/GOAL_ABI.md`.
+- `src/capabilities.rs`: `luck.caps` capability/budget manifest; checked by
+  `luck check --effects --strict` and enforced by `hw_*`/`goal_*` builtins.
+  See `docs/CAPABILITIES.md` and `profiles/`.
 - `LUCK_SERVE=1` / `LUCK_SERVE_SOCKET` / `LUCK_SERVE_SANDBOX=1` cache-heavy
   resident compile path (documented in README; requires generated native
   `luckc` binary, Linux Landlock + python3 for sandbox). Keep off by default.
@@ -77,6 +80,8 @@ Status: v0.1.4. Normative language details live in `SPEC.md`; CLI aliases in
   phase/sectors/pnp/energy/hull layers).
 - `examples/` — `.lk` programs; `examples/selfhost/` self-host compiler and
   sandbox probes.
+- `stdlib/` — control-layer standard library (`control.lk`).
+- `profiles/` — versioned `luck.caps` target profiles.
 - `bootstrap/luckc_boot.lasm` — checked-in self-host compiler asm (fixpoint).
 - `conformance/` — cross-backend cases + expected outputs + manifest.
 - `tests/` — Rust unit/integration (`lang.rs`), conformance driver,

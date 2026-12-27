@@ -28,6 +28,7 @@ Run any `.lk` file with `luck run <file> --no-summary`; assemble with
 ## Hardware simulator (experimental)
 - `examples/hw_sim.lk` — deterministic `gravity-field-sim` ABI: handle/setpoint/step/read/close, no physical device.
 - `examples/goal_sim.lk` — persistent goal + hardware simulator: target/tolerance/status/steps across runs.
+- `examples/control_loop.lk` — closed-loop example with `stdlib/control.lk`, persistent goal, and simulator.
 
 ## Assembly examples
 - `examples/assembly_demo.asm`, `examples/forces_demo.asm` — run with `luck run <file.asm>`.

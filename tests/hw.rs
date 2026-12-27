@@ -60,6 +60,43 @@ fn hardware_safety_and_lifecycle_errors() {
 }
 
 #[test]
+fn hardware_calibration_and_fault_contract() {
+    let res = run_source(
+        r#"
+        let h = hw_open("gravity-field-sim")
+        assert hw_calibrate(h, 2, 1/2) == 1
+        assert hw_write(h, "setpoint", 1/2) == 1
+        assert hw_step(h, 1/2) == 1
+        assert hw_read(h, "raw_field") == 1/4
+        assert hw_read(h, "field") == 1
+        assert hw_read(h, "gain") == 2
+        assert hw_read(h, "offset") == 1/2
+        assert hw_inject_fault(h, "timeout") == 1
+        assert hw_read(h, "fault") == 1
+        assert hw_read(h, "fault_code") == "timeout"
+        assert hw_inject_fault(h, "none") == 1
+        assert hw_read(h, "fault") == 0
+        assert hw_inject_fault(h, "saturation") == 1
+        assert hw_read(h, "saturated") == 1
+        assert hw_close(h) == 1
+        "#,
+    )
+    .expect("calibration/fault contract should run");
+    assert!(res.outputs.is_empty());
+
+    let err = run_source(
+        r#"
+        let h = hw_open("gravity-field-sim")
+        assert hw_inject_fault(h, "timeout") == 1
+        assert hw_step(h, 1/2) == 1
+        "#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("hardware fault: timeout"), "{err}");
+}
+
+#[test]
 fn hardware_builtins_are_reported_as_hardware_effects() {
     let program = parse_source(
         r#"

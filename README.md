@@ -29,6 +29,12 @@ A persistent goal ABI sits above the simulator: `goal_open` / `goal_set` /
 `lucky/goals/<name>.goal` with the `PERSIST` effect bit. See
 [docs/GOAL_ABI.md](docs/GOAL_ABI.md) and `examples/goal_sim.lk`.
 
+Capabilities and budgets are declared in `luck.caps` (`hw`, `goal`,
+`budget hw_calls`, `budget goal_steps`); `luck check --effects --strict`
+reports and checks them. The control stdlib is `stdlib/control.lk`, with
+`examples/control_loop.lk` and the `profiles/gravity-field-sim.caps` profile.
+See `docs/CAPABILITIES.md`, `docs/HIL_PROTOCOL.md`, and `docs/PRODUCTION.md`.
+
 ## Install
 
 One-line curl installer (downloads the repo tarball, builds with cargo in release
@@ -92,7 +98,7 @@ Why Rust and `target/` appear in some paths:
 git clone https://github.com/logos-42/luck.git
 cd luck
 ./scripts/build.sh                 # cargo build --release
-LUCK_BUILD_TESTS=1 ./scripts/build.sh   # also cargo test (93 tests)
+LUCK_BUILD_TESTS=1 ./scripts/build.sh   # also cargo test (98 tests)
 LUCK_BUILD_INSTALL=1 ./scripts/build.sh # install to LUCK_INSTALL_DIR
 ```
 

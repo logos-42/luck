@@ -80,7 +80,7 @@ backend limitation is documented.
   `examples/goal_sim.lk` combines a persistent goal with the hardware simulator.
 - Boundaries: no file lock, no failed state yet, no physical device backend.
 
-### Phase 1: capability-aware control language
+### Phase 1: capability-aware control language (implemented: manifest-level first increment)
 
 - Add explicit capability/effect annotations at function and entry level
   (`effect hw`, or a manifest with `capabilities = ["gravity-field-sim"]`).
@@ -90,10 +90,15 @@ backend limitation is documented.
   and call graph.
 - Keep `.lk` syntax small: no hidden device globals.
 
+Implemented first increment: `luck.caps` capability manifest, runtime checks in
+`hw_open`/`goal_open`/`goal_exists`, `budget` counters, and
+`luck check --effects [--strict]`; see `docs/CAPABILITIES.md`. Function-level
+`effect` syntax and a pure-function call-graph gate remain future work.
+
 Acceptance: a program without the required capability fails `luck check`; a
 pure math function cannot open/step/read a device.
 
-### Phase 2: targets and resource model
+### Phase 2: targets and resource model (implemented: profile budgets first increment)
 
 - Define target profiles: simulator, HIL bridge, embedded Rust/C, vendor SDK.
 - Add memory map / channel types / register widths / fixed-point policy.
@@ -102,10 +107,15 @@ pure math function cannot open/step/read a device.
 - Extend `typedgen`/native backend or add a dedicated control backend; VM path
   remains reference semantics.
 
+Implemented first increment: `profiles/gravity-field-sim.caps`, per-run
+`hw_calls` and `goal_steps` budgets, and runtime enforcement. Memory maps,
+register widths, fixed-point policy, watchdog, and an embedded target backend
+remain future work.
+
 Acceptance: the same `hw_sim.lk` passes on simulator and one embedded target
 with identical sample outputs.
 
-### Phase 3: hardware-in-the-loop and calibration
+### Phase 3: hardware-in-the-loop and calibration (implemented: software-side contract)
 
 - Serial/UART/I2C/SPI bridge with explicit framing and timeouts.
 - Calibration records and device profile versions; simulator-vs-device
@@ -113,10 +123,14 @@ with identical sample outputs.
 - Fault injection: timeout, saturation, bad checksum, disconnected device;
   every fault maps to a defined error, never a silent state.
 
+Implemented software side: `hw_calibrate`, `hw_inject_fault`, fault-aware reads,
+and saturation; protocol is fixed in `docs/HIL_PROTOCOL.md`. A physical
+serial/UART/I2C/SPI bridge and HIL conformance run remain future work.
+
 Acceptance: HIL run reproduces simulator contract cases within documented
 tolerances; faults fail closed.
 
-### Phase 4: verification and standard library
+### Phase 4: verification and standard library (implemented: control stdlib first increment)
 
 - Units, filters, PID/control primitives, safety monitors, bounded arrays.
 - Property tests for safety envelopes and saturation; formal checks where
@@ -124,14 +138,23 @@ tolerances; faults fail closed.
 - Reproducible experiment reports: inputs, device profile, calibration, raw
   samples, and residuals.
 
+Implemented first increment: `stdlib/control.lk` (clamp, first-order, within,
+deadband, PID step), `examples/control_loop.lk`, and `tests/control.rs`.
+Reproducible experiment-report tooling and formal envelope checks remain future
+work.
+
 Acceptance: a control program can be checked for envelope safety and replayed
 from recorded inputs.
 
-### Phase 5: production
+### Phase 5: production (implemented: profile registry + checklist first increment)
 
 - Versioned device profile registry, package layout, release artifacts.
 - Documentation for hardware makers: channel map, timing, electrical limits,
   certification checklist.
+
+Implemented first increment: `profiles/gravity-field-sim.caps`,
+`profiles/README.md`, and `docs/PRODUCTION.md`. Real hardware maker docs and
+release artifacts remain future work.
 
 ## Non-goals for now
 

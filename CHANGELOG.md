@@ -29,6 +29,24 @@
 - Boundaries: one writer, no failed state, no physical device backend; native
   Rust backend does not support `goal_*` yet.
 
+### Capabilities, budgets, control stdlib, profiles (Phase 1–5 first increment)
+
+- Add `src/capabilities.rs`: `luck.caps` manifest with `hw`, `goal`, and
+  `budget hw_calls`/`goal_steps`; runtime checks in `hw_open`/`goal_open`/
+  `goal_exists`; per-run budget counters.
+- Add `luck check --effects [--strict]` and effect fields in `--json`; strict
+  mode requires a manifest with matching capabilities for HARDWARE/PERSIST.
+- Extend hardware simulator: `hw_calibrate`, `hw_inject_fault`, calibrated
+  `field`/`hw_step`, `raw_field`, `gain`, `offset`, `fault`, `fault_code`;
+  faults `timeout`/`disconnect`/`bad_checksum` fail closed.
+- Add `stdlib/control.lk` (clamp, first_order, within, deadband, pid_step),
+  `examples/control_loop.lk`, `tests/control.rs`.
+- Add `profiles/gravity-field-sim.caps`, `docs/CAPABILITIES.md`,
+  `docs/HIL_PROTOCOL.md`, `docs/PRODUCTION.md`, and a `tests/hw.rs` calibration/
+  fault contract.
+- HIL physical serial/UART/I2C/SPI bridge is still a protocol/spec; no physical
+  device backend yet.
+
 ## v0.1.4 (current)
 
 ### Added

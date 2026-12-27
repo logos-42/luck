@@ -1,0 +1,41 @@
+# stdlib/control.lk — 控制层基础函数（精确数值，不依赖硬件后端）。
+# 这些函数是纯函数；它们不替代 hw_* 的安全包线。
+
+fn clamp(x, lo, hi) {
+    if x < lo {
+        return lo
+    }
+    if x > hi {
+        return hi
+    }
+    return x
+}
+
+fn first_order(current, target, alpha) {
+    return current + (target - current) * alpha
+}
+
+fn within(value, target, tolerance) {
+    if abs(value - target) <= tolerance {
+        return 1
+    }
+    return 0
+}
+
+fn deadband(value, target, band) {
+    if abs(value - target) <= band {
+        return target
+    }
+    return value
+}
+
+# 返回 [控制输出, 下一积分量]。
+fn pid_step(error, prev_error, integral, kp, ki, kd, dt) {
+    if dt <= 0 {
+        return [0, integral]
+    }
+    let next_integral = integral + error * dt
+    let derivative = (error - prev_error) / dt
+    let output = kp * error + ki * next_integral + kd * derivative
+    return [output, next_integral]
+}

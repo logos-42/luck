@@ -24,6 +24,12 @@ Luck 用于数学建模、形式验证与语言实验，**不是**通用工程�
 步数写入 `lucky/goals/<name>.goal`，带 `PERSIST` 效果位。见
 [docs/GOAL_ABI.md](docs/GOAL_ABI.md) 与 `examples/goal_sim.lk`。
 
+能力与预算通过 `luck.caps` 声明（`hw`、`goal`、`budget hw_calls`、
+`budget goal_steps`）；`luck check --effects --strict` 负责报告和检查。控制层标准库
+在 `stdlib/control.lk`，示例是 `examples/control_loop.lk`，目标 profile 是
+`profiles/gravity-field-sim.caps`。见 `docs/CAPABILITIES.md`、
+`docs/HIL_PROTOCOL.md` 与 `docs/PRODUCTION.md`。
+
 ## 安装
 
 一行 curl 安装（下载仓库 tarball、用 cargo release 编译、安装 `luck` 与 `lk`
@@ -82,7 +88,7 @@ luck run /tmp/t_add.lasm --no-summary
 git clone https://github.com/logos-42/luck.git
 cd luck
 ./scripts/build.sh                 # cargo build --release
-LUCK_BUILD_TESTS=1 ./scripts/build.sh   # 同时 cargo test（93 tests）
+LUCK_BUILD_TESTS=1 ./scripts/build.sh   # 同时 cargo test（98 tests）
 LUCK_BUILD_INSTALL=1 ./scripts/build.sh # 安装到 LUCK_INSTALL_DIR
 ```
 

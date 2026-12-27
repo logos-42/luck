@@ -1,0 +1,6 @@
+# luck.caps — versioned target profile for the gravity-field simulator (Phase 1/2).
+hw gravity-field-sim
+goal goal-sim-demo
+goal control-loop-demo
+budget hw_calls 100
+budget goal_steps 100

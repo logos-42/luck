@@ -23,7 +23,7 @@ fn usage() -> String {
         "  opt <file.asm> [-o <file>]",
         "  build <file.lk> [--dir lucky] [--target asm|rust] [--json]",
         "  test <file.lk> [--json] [--no-summary]",
-        "  check <file.lk> [--json]",
+        "  check <file.lk> [--json] [--effects] [--strict]",
         "  clean [--dir lucky]",
         "  fmt <file.lk> [--write|--check]",
         "  bench <file.lk> [--iterations N] [--json]",
@@ -105,9 +105,40 @@ fn cmd_run(args: &[String]) -> Result<i32, LangError> {
 fn cmd_check(args: &[String]) -> Result<i32, LangError> {
     let file = args.first().ok_or_else(|| LangError::new("check: missing file"))?;
     let json = args.iter().any(|a| a == "--json");
+    let effects_flag = args.iter().any(|a| a == "--effects" || a == "--strict");
+    let strict = args.iter().any(|a| a == "--strict");
     let program = parse_file(file)?;
     let analysis = analyze(&program);
     let optimized = optimizer::optimize_program(&program);
+    let effect_report = if effects_flag {
+        Some(luck::effects::analyze_program(&program))
+    } else {
+        None
+    };
+    if strict {
+        let report = effect_report
+            .as_ref()
+            .ok_or_else(|| LangError::new("check: internal missing effect report"))?;
+        let caps = luck::capabilities::load().map_err(LangError::new)?;
+        let bits = report.program.bits();
+        let need_hw = bits & luck::effects::HARDWARE != 0;
+        let need_goal = bits & luck::effects::PERSIST != 0;
+        if (need_hw || need_goal) && !caps.declared {
+            return Err(LangError::new(
+                "capability check: hardware/goal effects require a luck.caps manifest",
+            ));
+        }
+        if need_hw && !caps.has_hw() {
+            return Err(LangError::new(
+                "capability check: program uses hardware effects but luck.caps declares no hw capability",
+            ));
+        }
+        if need_goal && !caps.has_goal() {
+            return Err(LangError::new(
+                "capability check: program uses persistent goal effects but luck.caps declares no goal capability",
+            ));
+        }
+    }
     if json {
         let mut out = String::new();
         out.push_str("{\n  \"regions\": {");
@@ -143,11 +174,54 @@ fn cmd_check(args: &[String]) -> Result<i32, LangError> {
         out.push_str("],\n  \"errors\": [");
         let es: Vec<String> = analysis.errors.iter().map(|w| format!("\"{}\"", json_escape(w))).collect();
         out.push_str(&es.join(", "));
-        out.push_str("],\n  \"optimized\": \"");
+        out.push_str("],\n");
+        if let Some(r) = &effect_report {
+            let bits = r.program.bits();
+            out.push_str(&format!(
+                "  \"effects\": {{\"bits\": {}, \"hardware\": {}, \"persist\": {}, \"io\": {}, \"assert\": {}, \"may_fail\": {}, \"external\": {}}},\n",
+                bits,
+                bits & luck::effects::HARDWARE != 0,
+                bits & luck::effects::PERSIST != 0,
+                bits & luck::effects::IO != 0,
+                bits & luck::effects::ASSERT != 0,
+                bits & luck::effects::MAY_FAIL != 0,
+                bits & luck::effects::EXTERNAL != 0
+            ));
+        }
+        out.push_str("  \"optimized\": \"");
         out.push_str(&json_escape(&render_program(&optimized)));
         out.push_str("\"\n}\n");
         print!("{out}");
         return Ok(if analysis.errors.is_empty() { 0 } else { 1 });
+    }
+    if let Some(r) = &effect_report {
+        let bits = r.program.bits();
+        println!(
+            "effects: bits={} hardware={} persist={} io={} assert={} may_fail={} external={}",
+            bits,
+            bits & luck::effects::HARDWARE != 0,
+            bits & luck::effects::PERSIST != 0,
+            bits & luck::effects::IO != 0,
+            bits & luck::effects::ASSERT != 0,
+            bits & luck::effects::MAY_FAIL != 0,
+            bits & luck::effects::EXTERNAL != 0
+        );
+        for (name, fe) in &r.functions {
+            let fbits = fe.effects.bits();
+            println!(
+                "  fn {name}: hardware={} persist={} io={} assert={} may_fail={}",
+                fbits & luck::effects::HARDWARE != 0,
+                fbits & luck::effects::PERSIST != 0,
+                fbits & luck::effects::IO != 0,
+                fbits & luck::effects::ASSERT != 0,
+                fbits & luck::effects::MAY_FAIL != 0
+            );
+        }
+        let caps = luck::capabilities::load().map_err(LangError::new)?;
+        println!(
+            "capabilities: declared={} hw={:?} goal={:?} max_hw_calls={:?} max_goal_steps={:?}",
+            caps.declared, caps.hw, caps.goal, caps.max_hw_calls, caps.max_goal_steps
+        );
     }
     for err in &analysis.errors {
         eprintln!("error: {err}");

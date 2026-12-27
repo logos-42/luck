@@ -192,6 +192,7 @@ fn load_goal(name: &str) -> Result<Option<Goal>, String> {
 }
 
 fn open(name: &str, target: Fraction, tolerance: Fraction) -> Result<Value, String> {
+    crate::capabilities::check_goal(name)?;
     validate_name(name)?;
     validate_values(&target, &tolerance)?;
     let mut goal = load_goal(name)?.unwrap_or_else(|| Goal {
@@ -257,6 +258,7 @@ fn reset(handle: u64) -> Result<Value, String> {
 }
 
 fn step(handle: u64, value: Fraction) -> Result<Value, String> {
+    crate::capabilities::note_goal_step()?;
     if value.is_complex() || !value.is_real() {
         return Err("goal: observed value must be a real number".to_string());
     }
@@ -294,6 +296,7 @@ fn get(handle: u64, field: &str) -> Result<Value, String> {
 }
 
 fn exists(name: &str) -> Result<Value, String> {
+    crate::capabilities::check_goal(name)?;
     let path = goal_path(name)?;
     Ok(Value::bool(path.exists()))
 }

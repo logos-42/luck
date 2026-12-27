@@ -18,6 +18,9 @@ struct Device {
     field: Fraction,
     setpoint: Fraction,
     saturated: bool,
+    fault: Option<String>,
+    gain: Fraction,
+    offset: Fraction,
 }
 
 impl Default for Device {
@@ -26,6 +29,9 @@ impl Default for Device {
             field: Fraction::zero(),
             setpoint: Fraction::zero(),
             saturated: false,
+            fault: None,
+            gain: Fraction::one(),
+            offset: Fraction::zero(),
         }
     }
 }
@@ -85,6 +91,7 @@ fn with_device<R>(handle: u64, f: impl FnOnce(&mut Device) -> Result<R, String>)
 }
 
 fn open(profile: &str) -> Result<Value, String> {
+    crate::capabilities::check_hw(profile)?;
     if profile != PROFILE {
         return Err(format!(
             "hardware: unknown device profile {profile:?}; this build only provides {PROFILE:?}"
@@ -123,13 +130,28 @@ fn write(handle: u64, channel: &str, value: Fraction) -> Result<Value, String> {
 }
 
 fn read(handle: u64, channel: &str) -> Result<Value, String> {
-    with_device(handle, |device| match channel {
-        "field" => Ok(Value::Number(device.field.clone())),
-        "setpoint" => Ok(Value::Number(device.setpoint.clone())),
-        "saturated" => Ok(Value::bool(device.saturated)),
-        other => Err(format!(
-            "hardware: unknown read channel {other:?}; expected field, setpoint, or saturated"
-        )),
+    with_device(handle, |device| {
+        if let Some(fault) = &device.fault {
+            return match channel {
+                "fault" => Ok(Value::one()),
+                "fault_code" => Ok(Value::string(fault.clone())),
+                _ => Err(format!("hardware fault: {fault}")),
+            };
+        }
+        let calibrated = device.field.clone() * device.gain.clone() + device.offset.clone();
+        match channel {
+            "field" => Ok(Value::Number(calibrated)),
+            "raw_field" => Ok(Value::Number(device.field.clone())),
+            "setpoint" => Ok(Value::Number(device.setpoint.clone())),
+            "saturated" => Ok(Value::bool(device.saturated)),
+            "gain" => Ok(Value::Number(device.gain.clone())),
+            "offset" => Ok(Value::Number(device.offset.clone())),
+            "fault" => Ok(Value::bool(false)),
+            "fault_code" => Ok(Value::string("none")),
+            other => Err(format!(
+                "hardware: unknown read channel {other:?}; expected field, raw_field, setpoint, saturated, gain, offset, fault, or fault_code"
+            )),
+        }
     })
 }
 
@@ -145,6 +167,9 @@ fn step(handle: u64, dt: Fraction) -> Result<Value, String> {
         ));
     }
     with_device(handle, |device| {
+        if let Some(fault) = &device.fault {
+            return Err(format!("hardware fault: {fault}"));
+        }
         let alpha = if dt > one { one.clone() } else { dt.clone() };
         let delta = device.setpoint.clone() - device.field.clone();
         let next = device.field.clone() + delta * alpha;
@@ -154,7 +179,44 @@ fn step(handle: u64, dt: Fraction) -> Result<Value, String> {
         } else {
             device.field = next;
         }
-        Ok(Value::Number(device.field.clone()))
+        let calibrated = device.field.clone() * device.gain.clone() + device.offset.clone();
+        Ok(Value::Number(calibrated))
+    })
+}
+
+fn calibrate(handle: u64, gain: Fraction, offset: Fraction) -> Result<Value, String> {
+    if gain.is_complex() || !gain.is_real() || gain.is_zero() {
+        return Err("hardware calibration: gain must be a nonzero real number".to_string());
+    }
+    if offset.is_complex() || !offset.is_real() {
+        return Err("hardware calibration: offset must be a real number".to_string());
+    }
+    with_device(handle, |device| {
+        device.gain = gain;
+        device.offset = offset;
+        Ok(Value::one())
+    })
+}
+
+fn inject_fault(handle: u64, kind: &str) -> Result<Value, String> {
+    match kind {
+        "none" | "timeout" | "disconnect" | "bad_checksum" | "saturation" => {}
+        other => {
+            return Err(format!(
+                "hardware: unknown fault {other:?}; expected none, timeout, disconnect, bad_checksum, or saturation"
+            ))
+        }
+    }
+    with_device(handle, |device| {
+        if kind == "saturation" {
+            device.fault = None;
+            device.saturated = true;
+        } else if kind == "none" {
+            device.fault = None;
+        } else {
+            device.fault = Some(kind.to_string());
+        }
+        Ok(Value::one())
     })
 }
 
@@ -169,11 +231,21 @@ fn close(handle: u64) -> Result<Value, String> {
 }
 
 pub fn is_builtin(name: &str) -> bool {
-    matches!(name, "hw_open" | "hw_close" | "hw_read" | "hw_write" | "hw_step")
+    matches!(
+        name,
+        "hw_open"
+            | "hw_close"
+            | "hw_read"
+            | "hw_write"
+            | "hw_step"
+            | "hw_calibrate"
+            | "hw_inject_fault"
+    )
 }
 
 /// 硬件 ABI 内建函数入口。所有失败都返回 `Err`，由调用方转成运行时错误（fail-closed）。
 pub fn call(name: &str, args: Vec<Value>) -> Result<Value, String> {
+    crate::capabilities::note_hw_call()?;
     match name {
         "hw_open" => {
             expect_args(&args, 1, name)?;
@@ -198,6 +270,18 @@ pub fn call(name: &str, args: Vec<Value>) -> Result<Value, String> {
         "hw_step" => {
             expect_args(&args, 2, name)?;
             step(handle_arg(&args[0], name)?, number_arg(&args[1], name)?)
+        }
+        "hw_calibrate" => {
+            expect_args(&args, 3, name)?;
+            calibrate(
+                handle_arg(&args[0], name)?,
+                number_arg(&args[1], name)?,
+                number_arg(&args[2], name)?,
+            )
+        }
+        "hw_inject_fault" => {
+            expect_args(&args, 2, name)?;
+            inject_fault(handle_arg(&args[0], name)?, string_arg(&args[1], name)?)
         }
         other => Err(format!("unknown hardware builtin {other}")),
     }

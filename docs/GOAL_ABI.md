@@ -18,7 +18,8 @@ small state file, but it is not a physical claim or a hardware backend.
 | `goal_close(handle)` | 1 | Release the handle; the file remains. |
 
 All failures are runtime errors (exit 2). Handles are process-local; the file is
-the cross-process state.
+the cross-process state. If `luck.caps` exists, `goal_open`/`goal_exists`
+require a `goal <name>` declaration; see `docs/CAPABILITIES.md`.
 
 ## State and semantics
 
