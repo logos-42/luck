@@ -47,7 +47,7 @@ luck selfhost examples/selfhost/t_add.lk -o t_add.lasm   # embedded Luck compile
 luck selfhost examples/selfhost/luckc.lk -o /tmp/luckc_s1.lasm
 cmp /tmp/luckc_s1.lasm bootstrap/luckc_boot.lasm    # self-host fixpoint
 ./scripts/luckc examples/selfhost/t_add.lk -o /tmp/t_add.lasm
-luck run-asm /tmp/t_add.lasm --no-summary
+luck run /tmp/t_add.lasm --no-summary
 ```
 
 `luck selfhost` runs the embedded compiler asm on the Luck VM; it calls no
@@ -62,7 +62,7 @@ Why Rust and `target/` appear in some paths:
 - `luck compile prog.lk --target rust -o prog.rs` is the optional AOT native
   backend: it emits Rust source, then you run `rustc -O prog.rs -o prog`. Rust
   appears there because Rust is being used as the native code generator; it is
-  not required by `luck run`, `luck compile --target asm`, `luck run-asm`,
+  not required by `luck run`, `luck compile --target asm`, `luck run`,
   `luck build`, or `luck selfhost`.
 - The self-hosted compiler compiles the Luck-to-Luck-ASM fragment (functions,
   recursion, strings, arrays, control flow, builtins) used by `luckc.lk`;
@@ -93,7 +93,7 @@ Run / compile:
 luck --version
 luck run examples/hello.lk
 luck test tests.lk
-luck run-asm lucky/opt_s1.lasm
+luck run lucky/opt_s1.lasm
 luck compile prog.lk --target rust -o prog.rs && rustc -O prog.rs -o prog
 luck build prog.lk --target rust --dir lucky
 ```
@@ -202,7 +202,7 @@ of Luck to Luck-ASM. Self-hosting fixpoint, run on the server:
 LUCK_SRC=examples/selfhost/luckc.lk LUCK_OUT=lucky/luckc_s1.lasm LUCK_MAX_STEPS=200000000 \
   lk run examples/selfhost/luckc.lk
 LUCK_SRC=examples/selfhost/luckc.lk LUCK_OUT=lucky/luckc_s2.lasm LUCK_MAX_STEPS=500000000 \
-  lk run-asm lucky/luckc_s1.lasm
+  lk run lucky/luckc_s1.lasm
 cmp lucky/luckc_s1.lasm lucky/luckc_s2.lasm   # byte-identical fixpoint
 ```
 

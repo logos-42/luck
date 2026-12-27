@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 全量示例回归：每个 examples/**/*.lk 经 VM 运行，*.asm 经 run-asm。
+# 全量示例回归：每个 examples/**/*.lk 经 VM 运行，*.asm 经 run。
 # 自举示例（selfhost/luckc.lk, selfhost/sandbox_inside.lk）需要 LUCK_SRC/LUCK_OUT；
 # 并校验 luckc 两次编译字节相同（不动点）。
 #
@@ -65,7 +65,7 @@ done < <(find examples -name '*.lk' | sort)
 
 # 汇编示例
 while IFS= read -r f; do
-    run_case "$f" run-asm "$f"
+    run_case "$f" run "$f"
 done < <(find examples -name '*.asm' | sort)
 
 # 自举：luckc 读源、写汇编；s1 再作为程序编译出 s2，两者必须字节相同。
@@ -73,7 +73,7 @@ export LUCK_SRC="$PWD/examples/selfhost/luckc.lk"
 export LUCK_OUT="$TMP/luckc_s1.lasm"
 run_case "selfhost/luckc.lk (stage1)" run examples/selfhost/luckc.lk
 export LUCK_OUT="$TMP/luckc_s2.lasm"
-run_case "selfhost/luckc.lk (stage2 via s1)" run-asm "$TMP/luckc_s1.lasm"
+run_case "selfhost/luckc.lk (stage2 via s1)" run "$TMP/luckc_s1.lasm"
 if [ -f "$TMP/luckc_s1.lasm" ] && [ -f "$TMP/luckc_s2.lasm" ]; then
     if cmp -s "$TMP/luckc_s1.lasm" "$TMP/luckc_s2.lasm"; then
         ok

@@ -13,7 +13,7 @@
 #
 # 自举验证（服务器）：
 #   LUCK_SRC=examples/selfhost/luckc.lk LUCK_OUT=lucky/luckc_s1.lasm lk run examples/selfhost/luckc.lk
-#   LUCK_SRC=examples/selfhost/luckc.lk LUCK_OUT=lucky/luckc_s2.lasm lk run-asm lucky/luckc_s1.lasm
+#   LUCK_SRC=examples/selfhost/luckc.lk LUCK_OUT=lucky/luckc_s2.lasm lk run lucky/luckc_s1.lasm
 #   cmp lucky/luckc_s1.lasm lucky/luckc_s2.lasm   # 不动点：自己编译自己得到同一产物
 
 let TOKS = []

@@ -16,20 +16,21 @@ fn usage() -> String {
         "luck <command> [options]",
         "",
         "Commands:",
-        "  run <file.lk> [--json] [--no-summary] [-v]",
+        "  run <file.lk|.lasm|.asm> [--json] [--no-summary] [-v]   (source or assembly auto-detect)",
+        "  compile <file.lk> [--target asm|plan|rust] [-o <file>] [--json] [--stats]  (default: asm)",
+        "  selfhost <file.lk> [-o <file.asm>]   (embedded Luck compiler; no rustc/cargo)",
+        "  verify <file.asm> [--json]",
+        "  opt <file.asm> [-o <file>]",
+        "  build <file.lk> [--dir lucky] [--target asm|rust] [--json]",
         "  test <file.lk> [--json] [--no-summary]",
         "  check <file.lk> [--json]",
-        "  compile <file.lk> [--target plan|asm|rust] [--json] [--stats] [-o <file>]",
-        "  selfhost <file.lk> [-o <file.asm>]  (embedded Luck-written compiler; no rustc/cargo)",
-        "  run-asm <file.asm> [--json] [--no-summary]",
-        "  verify-asm <file.asm> [--json]",
-        "  asm-opt <file.asm> [-o <file>]",
-        "  build <file.lk> [--dir lucky] [--target asm|rust] [--json]",
         "  clean [--dir lucky]",
         "  fmt <file.lk> [--write|--check]",
         "  bench <file.lk> [--iterations N] [--json]",
         "  repl",
         "  version",
+        "",
+        "Aliases: r=run c=compile b=build s/boot/sh=selfhost; legacy run-asm verify-asm asm-opt",
         "",
         "Environment:",
         "  LUCK_MAX_STEPS, LUCK_MAX_STACK, LUCK_MAX_CALL_DEPTH, LUCK_MAX_OUTPUTS,",
@@ -37,10 +38,10 @@ fn usage() -> String {
         "",
         "Examples:",
         "  luck run examples/program.lk",
-        "  luck compile examples/program.lk --target asm",
-        "  luck run-asm out.asm",
+        "  luck compile examples/program.lk -o program.lasm",
+        "  luck run program.lasm",
+        "  luck selfhost examples/selfhost/t_add.lk -o t_add.lasm",
         "  luck build examples/program.lk",
-        "  luck run-asm lucky/program-<hash>.lasm",
         "  luck bench examples/program.lk --iterations 1000",
     ]
     .join("\n")
@@ -171,7 +172,7 @@ fn cmd_check(args: &[String]) -> Result<i32, LangError> {
 
 fn cmd_compile(args: &[String]) -> Result<i32, LangError> {
     let file = args.first().ok_or_else(|| LangError::new("compile: missing file"))?;
-    let mut target = "plan".to_string();
+    let mut target = "asm".to_string();
     let mut json = false;
     let mut stats = false;
     let mut output_path: Option<String> = None;
@@ -703,14 +704,21 @@ fn main() {
     let cmd = args[0].as_str();
     let rest = &args[1..];
     let result = match cmd {
-        "run" => cmd_run(rest),
+        "run" | "r" => {
+            let low = rest.first().map(|f| f.to_ascii_lowercase()).unwrap_or_default();
+            if low.ends_with(".lasm") || low.ends_with(".asm") {
+                cmd_run_asm(rest)
+            } else {
+                cmd_run(rest)
+            }
+        }
         "test" => cmd_test(rest),
         "check" => cmd_check(rest),
-        "compile" => cmd_compile(rest),
-        "selfhost" | "sh" => cmd_selfhost(rest),
+        "compile" | "c" => cmd_compile(rest),
+        "selfhost" | "s" | "boot" | "sh" => cmd_selfhost(rest),
         "run-asm" => cmd_run_asm(rest),
-        "verify-asm" => cmd_verify_asm(rest),
-        "asm-opt" => cmd_asm_opt(rest),
+        "verify" | "verify-asm" => cmd_verify_asm(rest),
+        "opt" | "asm-opt" => cmd_asm_opt(rest),
         "build" | "b" => cmd_build(rest),
         "clean" | "distclean" => cmd_clean(rest),
         "fmt" => cmd_fmt(rest),

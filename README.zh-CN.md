@@ -44,7 +44,7 @@ luck selfhost examples/selfhost/t_add.lk -o t_add.lasm   # 内置 Luck 编译器
 luck selfhost examples/selfhost/luckc.lk -o /tmp/luckc_s1.lasm
 cmp /tmp/luckc_s1.lasm bootstrap/luckc_boot.lasm    # 自举不动点
 ./scripts/luckc examples/selfhost/t_add.lk -o /tmp/t_add.lasm
-luck run-asm /tmp/t_add.lasm --no-summary
+luck run /tmp/t_add.lasm --no-summary
 ```
 
 `luck selfhost` 在 Luck VM 上运行内置编译器 asm，不调用 `rustc`/`cargo`，
@@ -59,7 +59,7 @@ luck run-asm /tmp/t_add.lasm --no-summary
 - `luck compile prog.lk --target rust -o prog.rs` 是可选的 AOT 原生后端：
   它生成 Rust 源码，再让你运行 `rustc -O prog.rs -o prog`。这里出现 Rust 是因为
   把 Rust 当作原生代码生成器；`luck run`、`luck compile --target asm`、
-  `luck run-asm`、`luck build`、`luck selfhost` 都不需要它。
+  `luck run`、`luck build`、`luck selfhost` 都不需要它。
 - 自举编译器覆盖的是 `luckc.lk` 使用的 Luck→Luck-ASM 片段（函数、递归、字符串、
   数组、控制流、内建）；片段之外的完整语言程序用 `luck compile --target asm`。
 
@@ -88,7 +88,7 @@ ln -sf luck /usr/local/bin/lk
 luck --version
 luck run examples/hello.lk
 luck test tests.lk
-luck run-asm lucky/opt_s1.lasm
+luck run lucky/opt_s1.lasm
 luck compile prog.lk --target rust -o prog.rs && rustc -O prog.rs -o prog
 luck build prog.lk --target rust --dir lucky
 ```
@@ -178,7 +178,7 @@ Luck-ASM 仍重新执行 `parse_asm` + `verify_asm`；产物损坏会重编。�
 LUCK_SRC=examples/selfhost/luckc.lk LUCK_OUT=lucky/luckc_s1.lasm LUCK_MAX_STEPS=200000000 \
   lk run examples/selfhost/luckc.lk
 LUCK_SRC=examples/selfhost/luckc.lk LUCK_OUT=lucky/luckc_s2.lasm LUCK_MAX_STEPS=500000000 \
-  lk run-asm lucky/luckc_s1.lasm
+  lk run lucky/luckc_s1.lasm
 cmp lucky/luckc_s1.lasm lucky/luckc_s2.lasm   # 字节相同的不动点
 ```
 

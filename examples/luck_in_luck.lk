@@ -2,7 +2,7 @@
 #
 # 这个程序本身是 Luck 程序，它在 Luck VM 里运行；输入是嵌在字符串 SRC 里的
 # mini-Luck（Luck/0 子集）源码，输出是 Luck-ASM 文本（打印在标记之间）。
-# 把输出取出存成 .asm，再交给 `luck verify-asm` / `luck run-asm` 就能执行。
+# 把输出取出存成 .asm，再交给 `luck verify-asm` / `luck run` 就能执行。
 #
 # Luck/0 子集：
 #   let X = expr | set X = expr | print expr | assert expr
