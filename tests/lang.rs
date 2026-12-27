@@ -2436,3 +2436,178 @@ fn knowledge_hull_pair_triangulation_gap_and_bell() {
     assert!(run_source("let x = hull_pair(1/4)\n").is_err());
     assert!(run_source("let x = hull_bias_gap(7, 3, 130)\n").is_err());
 }
+
+#[test]
+fn effects_aware_optimizer_dce_cse_and_failure_safety() {
+    // 未使用且 total 的字面量绑定可删除；重复纯常量通过 CSE 复用绑定。
+    let src = "let unused = 123\nlet a = 7\nlet b = 7\nassert b == 7\nprint b\n";
+    let (analysis, optimized) = check_source(src).unwrap();
+    assert!(analysis.errors.is_empty(), "{:?}", analysis.errors);
+    let plan = luck::ast::render_program(&optimized);
+    assert!(!plan.contains("let unused"), "{plan}");
+    assert!(plan.contains("let b = a"), "{plan}");
+    assert_eq!(run(src).outputs, vec!["b = 7".to_string()]);
+
+    // 可能失败的求值即使结果未使用也不能被删除，否则会吞掉运行期错误。
+    let div_zero = "let unused = 1 / 0\nprint 1\n";
+    assert!(run_source(div_zero).is_err());
+    let missing_io = "let unused = read_file(\"/definitely/missing/luck/file\")\nprint 1\n";
+    assert!(run_source(missing_io).is_err());
+    // 递归调用即使没有外部 I/O，也必须在资源耗尽时报错，不能被 DCE 删除。
+    let recursive = "fn loop(x) { return loop(x) }\nlet unused = loop(1)\nprint 1\n";
+    assert!(run_source(recursive).is_err());
+    let (_, opt_rec) = check_source(recursive).unwrap();
+    assert!(luck::ast::render_program(&opt_rec).contains("loop(1)"));
+
+    // 赋值后不能复用旧表达式，避免把更新过的变量当旧值。
+    let stale = "let a = 1\nlet b = 1\nset a = 2\nlet c = a\nassert b == 1\nassert c == 2\nprint c\n";
+    let res = run(stale);
+    assert_eq!(res.outputs, vec!["c = 2".to_string()]);
+}
+
+#[test]
+fn linked_asm_ir_matches_vm_and_keeps_resource_limits() {
+    let src = "fn add(a, b) { return a + b }\nlet x = 0\nrepeat 3 { set x = x + 1 }\nlet y = add(x, 4)\nif y == 7 { print \"ok\" } else { print \"bad\" }\n";
+    let asm = compile_source(src, "asm").unwrap();
+    let instrs = parse_asm(&asm).unwrap();
+    let direct = run_asm(&instrs).unwrap();
+    let link = luck::asm::link_asm(&instrs).unwrap();
+    assert_eq!(link.instruction_count(), instrs.len());
+    assert!(link.label_count() > 0);
+    let linked = luck::asm::run_linked(&link).unwrap();
+    assert_eq!(direct.outputs, linked.outputs);
+    assert_eq!(direct.steps, linked.steps);
+    assert_eq!(direct.cost, linked.cost);
+    assert_eq!(direct.fields, linked.fields);
+    assert_eq!(linked.outputs, vec!["\"ok\" = ok".to_string()]);
+
+    // 同一资源限制也作用于已链接执行路径。
+    let mut cfg = VmConfig::from_env();
+    cfg.max_steps = 2;
+    assert!(luck::asm::run_linked_with_config(&link, &cfg).is_err());
+}
+
+#[test]
+fn cache_tracks_import_dependencies_and_rust_target() {
+    let root = std::env::temp_dir().join(format!("luck_cache_dep_test_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let dir = root.join("lucky");
+    fs::create_dir_all(&root).unwrap();
+    let lib = root.join("lib.luck");
+    let prog = root.join("prog.luck");
+    fs::write(&lib, "let base = 2\n").unwrap();
+    fs::write(&prog, "import \"lib.luck\"\nlet x = base + 3\nprint x\n").unwrap();
+
+    let first = luck::cache::build_file(prog.to_str().unwrap(), &dir).unwrap();
+    assert!(!first.cached);
+    let text = fs::read_to_string(dir.join(&first.artifact)).unwrap();
+    let out = run_asm(&parse_asm(&text).unwrap()).unwrap();
+    assert_eq!(out.outputs, vec!["x = 5".to_string()]);
+    let second = luck::cache::build_file(prog.to_str().unwrap(), &dir).unwrap();
+    assert!(second.cached);
+    assert_eq!(second.hash, first.hash);
+
+    // 只改 import 依赖也必须使缓存失效并重编。
+    fs::write(&lib, "let base = 8\n").unwrap();
+    let third = luck::cache::build_file(prog.to_str().unwrap(), &dir).unwrap();
+    assert!(!third.cached);
+    assert_ne!(third.hash, first.hash);
+    let text3 = fs::read_to_string(dir.join(&third.artifact)).unwrap();
+    let out3 = run_asm(&parse_asm(&text3).unwrap()).unwrap();
+    assert_eq!(out3.outputs, vec!["x = 11".to_string()]);
+    let fourth = luck::cache::build_file(prog.to_str().unwrap(), &dir).unwrap();
+    assert!(fourth.cached);
+    assert_eq!(fourth.hash, third.hash);
+
+    // 原生 Rust 目标同样内容寻址缓存并检验产物摘要。
+    let rs1 = luck::cache::build_file_for_target(prog.to_str().unwrap(), &dir, "rust").unwrap();
+    assert!(!rs1.cached);
+    assert!(rs1.artifact.ends_with(".rs"), "{}", rs1.artifact);
+    let rs_text = fs::read_to_string(dir.join(&rs1.artifact)).unwrap();
+    assert!(rs_text.contains("fn main()"), "{rs_text}");
+    let rs2 = luck::cache::build_file_for_target(prog.to_str().unwrap(), &dir, "rust").unwrap();
+    assert!(rs2.cached);
+    fs::write(dir.join(&rs1.artifact), "GARBAGE\n").unwrap();
+    let rs3 = luck::cache::build_file_for_target(prog.to_str().unwrap(), &dir, "rust").unwrap();
+    assert!(!rs3.cached);
+    assert_eq!(rs3.hash, rs1.hash);
+    let repaired = fs::read_to_string(dir.join(&rs3.artifact)).unwrap();
+    assert!(repaired.contains("fn main()"));
+    assert!(luck::cache::build_file_for_target(prog.to_str().unwrap(), &dir, "bogus").is_err());
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn gradual_typing_static_checks_and_dynamic_fallback() {
+    let good = "let a: number = 1.5e0\nlet b: rational = 1/2\nlet c: float = 1.5e0\nfn inc(x: number) -> number { return x + 1 }\nassert inc(2) == 3\n";
+    let a = luck::analyze_source(good).unwrap();
+    assert!(a.errors.is_empty(), "{:?}", a.errors);
+    assert!(run_source(good).is_ok());
+
+    for bad in [
+        "let x: string = 1\n",
+        "let x: rational = 1.5e0\n",
+        "fn f(x: string) -> number { return x }\n",
+        "fn g() -> string { return 1 }\n",
+    ] {
+        let analysis = luck::analyze_source(bad).unwrap();
+        assert!(!analysis.errors.is_empty(), "应静态拒绝: {bad}");
+    }
+
+    // 未标注参数的函数返回 Unknown：静态层放行动态回退，正确值运行通过，错误值运行时拒绝。
+    let dyn_ok = "fn id(x) { return x }\nlet ok: string = id(\"abc\")\nassert ok == \"abc\"\n";
+    assert!(luck::analyze_source(dyn_ok).unwrap().errors.is_empty());
+    assert!(run_source(dyn_ok).is_ok());
+    let dyn_bad = "fn id(x) { return x }\nlet bad: string = id(5)\n";
+    assert!(luck::analyze_source(dyn_bad).unwrap().errors.is_empty());
+    let err = run_source(dyn_bad).unwrap_err().to_string();
+    assert!(err.contains("type annotation"), "{err}");
+}
+
+#[test]
+fn option_result_match_and_test_blocks() {
+    let src = "let got = 0\nmatch some(41) {\n    Some(v) => { set got = v + 1 }\n    None => { set got = -1 }\n}\nassert got == 42\nlet n = none()\nmatch n {\n    Some(v) => { set got = v }\n    None => { set got = 7 }\n}\nassert got == 7\nmatch ok(\"yes\") {\n    Ok(v) => { if v == \"yes\" { set got = 1 } else { set got = 2 } }\n    Err(er) => { set got = 3 }\n}\nassert got == 1\nmatch err(\"bad\") {\n    Ok(v) => { set got = 4 }\n    Err(er) => { if er == \"bad\" { set got = 5 } else { set got = 6 } }\n}\nassert got == 5\nlet x = 3\nmatch x {\n    1 => { set got = 10 }\n    3 => { set got = 30 }\n    _ => { set got = 99 }\n}\nassert got == 30\nprint got\n";
+    let res = run(src);
+    assert_eq!(res.outputs, vec!["got = 30".to_string()]);
+
+    let tests = "let base = 10\ntest \"root\" { assert base == 10 }\nmodule m {\n    test \"nested\" { assert 2 + 2 == 4 }\n}\n";
+    let outcome = run_tests_source(tests).unwrap();
+    assert_eq!(outcome.tests, 2);
+    let failing = "test \"fail\" { assert 1 == 2 }\n";
+    assert!(run_tests_source(failing).is_err());
+}
+
+#[test]
+fn parallel_sum_is_exact_deterministic_and_rejects_non_numbers() {
+    let mut items = Vec::new();
+    for i in 1..=150 {
+        items.push(i.to_string());
+    }
+    let src = format!(
+        "let xs = [{}]\nlet total = parallel_sum(xs)\nassert total == 11325\nprint total\n",
+        items.join(", ")
+    );
+    for _ in 0..3 {
+        let res = run(&src);
+        assert_eq!(res.outputs, vec!["total = 11325".to_string()]);
+    }
+    assert!(run_source("let bad = parallel_sum([1, \"x\"])\n").is_err());
+}
+
+#[test]
+fn field_snapshot_cow_semantics_and_constfold_safety() {
+    let base = "field flow = [1, 0, 2, 0]\nsnapshot old = flow\nregion A = {0, 1}\nflatten A\nassert field flow == [1/2, 1/2, 2, 0]\n";
+    let res = run(base);
+    assert_eq!(res.fields["flow"], vec![f(1, 2), f(1, 2), f(2, 1), f(0, 1)]);
+    // 快照在 flatten 后仍保持原始场值（写时复制未污染共享快照）。
+    assert_eq!(res.snapshots["old"], vec![f(1, 1), f(0, 1), f(2, 1), f(0, 1)]);
+    let fold_src = format!("{base}repeat 0 {{ flatten A }}\nwhile 1 == 2 {{ flatten A }}\n");
+    let parsed = parse_source(&fold_src).unwrap();
+    let optimized = optimizer::optimize_program(&parsed);
+    let plan = luck::ast::render_program(&optimized);
+    assert!(!plan.contains("repeat 0"), "{plan}");
+    assert!(!plan.contains("while"), "{plan}");
+    // 可能除零的条件不能被常量折叠消去，运行期错误必须保留。
+    assert!(run_source("let d = 0\nif 1 / d == 1 { print 1 } else { print 2 }\n").is_err());
+}

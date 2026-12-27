@@ -39,7 +39,7 @@ curl（或 wget）、tar、Rust（纯标准库，无第三方 crate）。
 git clone https://github.com/logos-42/luck.git
 cd luck
 ./scripts/build.sh                 # cargo build --release
-LUCK_BUILD_TESTS=1 ./scripts/build.sh   # 同时 cargo test（69 tests）
+LUCK_BUILD_TESTS=1 ./scripts/build.sh   # 同时 cargo test（76 tests）
 LUCK_BUILD_INSTALL=1 ./scripts/build.sh # 安装到 LUCK_INSTALL_DIR
 ```
 
@@ -57,8 +57,10 @@ ln -sf luck /usr/local/bin/lk
 ```
 luck --version
 luck run examples/hello.luck
+luck test tests.luck
 luck run-asm lucky/opt_s1.lasm
 luck compile prog.luck --target rust -o prog.rs && rustc -O prog.rs -o prog
+luck build prog.luck --target rust --dir lucky
 ```
 
 native 自举编译器：
@@ -72,6 +74,11 @@ rustc -O /tmp/luckc.rs -o /tmp/luckc
 
 - **精确数值**：任意精度有理数、IEEE-754 浮点与复数。
 - **语言**：变量与控制流、函数、数组、结构体、张量、模块，以及引力控制与相位扇区语句。
+  支持可选渐进类型标注（`let x: number = ...`、`fn f(x: T) -> U`）：静态可证时
+  直接校验，静态未知时回退运行时检查。`some`/`none`/`ok`/`err` 构造带标签的
+  `Option`/`Result` 值，语句级 `match` 将 `Some(v)`、`None`、`Ok(v)`、`Err(e)`、
+  字面量、`_` 与绑定模式降糖为守卫分支；`test "name" { ... }` 测试块由
+  `luck test` 执行并用普通 `assert` 校验。
 - **数学**：几何、行列式、张量、度规、谱与质量计算、PDE、四力扇区、相位底层
   （`phase_canon`、`phase_winding`、`phase_order`、`phase_quantized`、
   `phase_majorana`、`phase_conj`、`phase_diff`、`flavor_osc`）、P-NP 有限结构，
@@ -97,7 +104,11 @@ rustc -O /tmp/luckc.rs -o /tmp/luckc
   `hull_flux_cell` 检验闭 1-形式恒等式；`hull_average` 是边界表平均。边界表/1-bit
   投影也用于 `next_token(s,i)` 词法原语（一次返回 `[下一位置, token]` 的边界查询），
   自编译 tokenizer 缩短、stage2 降到 169,211 条 VM 指令。
-- **运行时**：静态分析、常量折叠优化、可验证 Luck-ASM 后端、资源限制。字符串与数组
+- **运行时**：静态分析、保守效果分析（`src/effects.rs`）、效果感知 DCE/CSE 与
+  常量折叠优化（`src/optimizer.rs`、`src/constfold.rs`）、可验证 Luck-ASM 后端与
+  预解析链接执行 IR（`LinkedAsm`、`link_asm`、`run_linked`）、资源限制。DCE/CSE
+  只删除或复用 total 表达式；I/O、断言、状态写与任何可能失败的求值（包括可能触发
+  资源限制的函数调用）一律保留。字符串与数组
   引用计数共享（克隆 O(1)）；字符串下标首次访问后 O(1)；编译器把 `x = x + ...`
   链下降为就地 `ADD_GLOBAL`/`ADD_LOCAL`。在栈式 VM 上自编译 `luckc.luck` 约 0.08 秒（148,576 条 VM 指令，落在默认
   100 万步预算内），Rust 编译器约 4 毫秒。两个编译器都使用分支式布尔代码生成、
@@ -120,11 +131,14 @@ rustc -O /tmp/luckc.rs -o /tmp/luckc
 
 ## 构建包（`lucky/`）与自举
 
-`luck build <file.luck> [--dir lucky]` 把编译产物以内容寻址方式写进 `lucky/`
-（相当于 Rust 的 `target/`）：产物 `<stem>-<hash16>.lasm` + 索引 `manifest.tsv`；
-缓存键 = SHA-256（编译器版本 + 目标 + 解析并展开 import 后的程序文本）。命中时
-只重新校验产物（`parse_asm` + `verify_asm`），产物损坏会重编，写入是原子的；
-`luck clean [--dir lucky]` 删除构建包。
+`luck build <file.luck> [--dir lucky] [--target asm|rust]` 把编译产物以内容寻址
+方式写进 `lucky/`（相当于 Rust 的 `target/`）：Luck-ASM 产物为
+`<stem>-<hash16>.lasm`，原生 Rust 目标为 `<stem>-<hash16>.rs`，并写索引
+`manifest.tsv`。缓存键 = SHA-256（编译器版本 + 目标 + 源文件字节 + 递归扫描到的
+`import` 依赖文件字节）。命中时跳过解析与编译，但仍校验索引中的产物摘要，且
+Luck-ASM 仍重新执行 `parse_asm` + `verify_asm`；产物损坏会重编。写入是原子的，
+`luck clean [--dir lucky]` 删除构建包。`lucky/` 下整数缓存加固文件
+（`hull_v3_*.lasm`）与该构建包相互独立。
 
 `examples/selfhost/luckc.luck` 是用 Luck 写的编译器（函数与递归、字符串、数组、
 `and`/`or`/`not`、内建、文件 I/O），把 Luck 的一个片段编译成 Luck-ASM。

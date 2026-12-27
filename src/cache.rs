@@ -2,8 +2,8 @@
 //!
 //! 设计目标：
 //! - 把编译产物（Luck-ASM 文本）落到一个可检查的目录 `lucky/`；
-//! - 用内容哈希做缓存键：源文件（含相对 `import` 展开后的 AST 文本）+
-//!   编译器版本 + 目标，任一变化都会命中新键；
+//! - 用内容哈希做缓存键：源文件 + 递归依赖的 `import` 文件内容 +
+//!   编译器版本 + 目标，任一变化都会命中新键（无需先解析源码即可判定命中）；
 //! - 缓存命中时只做产物校验（parse + verify_asm），跳过解析/展开/分析/
 //!   优化/生成整条管线；
 //! - 产物损坏（哈希对不上文本、验证失败）自动重编，绝不把坏产物当命中；
@@ -23,8 +23,12 @@ use crate::LangError;
 
 /// 默认构建目录名。
 pub const DEFAULT_CACHE_DIR: &str = "lucky";
-/// 产物目标（当前唯一产物是 Luck-ASM 文本）。
-const TARGET: &str = "asm";
+/// 默认产物目标（Luck-ASM 文本）。
+pub const TARGET_ASM: &str = "asm";
+/// 原生 Rust 源码产物目标。
+pub const TARGET_RUST: &str = "rust";
+/// 兼容旧代码的默认目标名。
+const TARGET: &str = TARGET_ASM;
 /// 索引文件名。
 const MANIFEST_NAME: &str = "manifest.tsv";
 
@@ -45,6 +49,8 @@ pub struct BuildOutcome {
     pub compile_ns: u128,
     /// 本次调用的总纳秒数（含解析源文件、哈希、校验）。
     pub total_ns: u128,
+    /// 构建目标：`asm` 或 `rust`。
+    pub target: String,
 }
 
 /// 缓存索引条目。
@@ -54,6 +60,8 @@ struct Entry {
     artifact: String,
     bytes: usize,
     compile_ns: u128,
+    /// 产物内容 SHA-256，用于检测缓存文件损坏；旧索引缺失时视为过期。
+    digest: Option<String>,
 }
 
 /// 自带 SHA-256（FIPS 180-4），避免引入第三方 crate。
@@ -162,7 +170,7 @@ fn load_manifest(dir: &Path) -> BTreeMap<String, Entry> {
     };
     for line in text.lines() {
         let parts: Vec<&str> = line.split('\t').collect();
-        if parts.len() != 5 {
+        if parts.len() != 5 && parts.len() != 6 {
             continue; // 索引行损坏：忽略该行，缓存视为未命中，绝不误用
         }
         let path = parts[0].replace("\\t", "\t").replace("\\n", "\n");
@@ -179,6 +187,7 @@ fn load_manifest(dir: &Path) -> BTreeMap<String, Entry> {
                 artifact: parts[2].to_string(),
                 bytes,
                 compile_ns,
+                digest: parts.get(5).map(|s| s.to_string()),
             },
         );
     }
@@ -190,58 +199,223 @@ fn save_manifest(dir: &Path, entries: &BTreeMap<String, Entry>) -> Result<(), La
     for (path, e) in entries {
         let p = path.replace('\t', "\\t").replace('\n', "\\n");
         out.push_str(&format!(
-            "{}\t{}\t{}\t{}\t{}\n",
-            p, e.hash, e.artifact, e.bytes, e.compile_ns
+            "{}\t{}\t{}\t{}\t{}\t{}\n",
+            p,
+            e.hash,
+            e.artifact,
+            e.bytes,
+            e.compile_ns,
+            e.digest.as_deref().unwrap_or("")
         ));
     }
-    let tmp = dir.join(format!("{MANIFEST_NAME}.tmp"));
+    let tmp = dir.join(format!("{MANIFEST_NAME}.{}.tmp", std::process::id()));
     fs::write(&tmp, out).map_err(|e| LangError::new(format!("{}: {e}", tmp.display())))?;
     fs::rename(&tmp, manifest_path(dir))
         .map_err(|e| LangError::new(format!("{}: {e}", manifest_path(dir).display())))
 }
 
-fn artifact_is_valid(dir: &Path, artifact: &str) -> bool {
+fn artifact_is_valid(dir: &Path, artifact: &str, target: &str, digest: &str) -> bool {
     if artifact.contains('/') || artifact.contains('\\') || artifact.contains("..") {
         return false;
     }
-    let Ok(text) = fs::read_to_string(dir.join(artifact)) else {
+    let Ok(bytes) = fs::read(dir.join(artifact)) else {
         return false;
     };
+    if digest.is_empty() || sha256_hex(&bytes) != digest {
+        return false;
+    }
+    if target == TARGET_RUST {
+        let Ok(text) = String::from_utf8(bytes) else { return false };
+        return text.contains("fn main()");
+    }
+    let Ok(text) = String::from_utf8(bytes) else { return false };
     match parse_asm(&text) {
         Ok(instrs) => verify_asm(&instrs).is_ok(),
         Err(_) => false,
     }
 }
 
+/// 轻量扫描 `import "path"` 语句（跳过注释与普通字符串），用于在解析前
+/// 收集依赖文件内容指纹；真正的语法/循环校验仍由解析与模块展开负责。
+fn scan_imports(source: &str) -> Vec<String> {
+    let chars: Vec<char> = source.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '#' {
+            while i < chars.len() && chars[i] != '\n' { i += 1; }
+            continue;
+        }
+        if c == '/' && i + 1 < chars.len() && chars[i + 1] == '/' {
+            i += 2;
+            while i < chars.len() && chars[i] != '\n' { i += 1; }
+            continue;
+        }
+        if c == '/' && i + 1 < chars.len() && chars[i + 1] == '*' {
+            i += 2;
+            let mut depth = 1usize;
+            while i < chars.len() && depth > 0 {
+                if chars[i] == '/' && i + 1 < chars.len() && chars[i + 1] == '*' {
+                    depth += 1; i += 2;
+                } else if chars[i] == '*' && i + 1 < chars.len() && chars[i + 1] == '/' {
+                    depth -= 1; i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if c == '"' {
+            i += 1;
+            while i < chars.len() {
+                if chars[i] == '\\' && i + 1 < chars.len() { i += 2; continue; }
+                if chars[i] == '"' { i += 1; break; }
+                i += 1;
+            }
+            continue;
+        }
+        if c.is_ascii_alphabetic() || c == '_' {
+            let start = i;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            let word: String = chars[start..i].iter().collect();
+            if word == "import" {
+                while i < chars.len() && chars[i].is_whitespace() { i += 1; }
+                if i < chars.len() && chars[i] == '"' {
+                    i += 1;
+                    let mut path = String::new();
+                    while i < chars.len() && chars[i] != '"' {
+                        if chars[i] == '\\' && i + 1 < chars.len() {
+                            i += 1;
+                            path.push(match chars[i] { 'n' => '\n', 't' => '\t', other => other });
+                            i += 1;
+                        } else {
+                            path.push(chars[i]);
+                            i += 1;
+                        }
+                    }
+                    if i < chars.len() && chars[i] == '"' { i += 1; }
+                    out.push(path);
+                }
+            }
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+fn collect_dependencies(
+    path: &Path,
+    out: &mut Vec<(String, String)>,
+    seen: &mut std::collections::BTreeSet<PathBuf>,
+    depth: usize,
+) -> Result<(), LangError> {
+    if depth > 64 {
+        return Ok(());
+    }
+    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if !seen.insert(canonical.clone()) {
+        return Ok(());
+    }
+    let bytes = fs::read(&canonical)
+        .map_err(|e| LangError::new(format!("{}: {e}", canonical.display())))?;
+    out.push((
+        canonical.to_string_lossy().to_string(),
+        sha256_hex(&bytes),
+    ));
+    let text = String::from_utf8_lossy(&bytes);
+    let base = canonical.parent().unwrap_or_else(|| Path::new("."));
+    for imp in scan_imports(&text) {
+        let dep = base.join(&imp);
+        if dep.exists() {
+            collect_dependencies(&dep, out, seen, depth + 1)?;
+        } else {
+            out.push((format!("missing:{}", dep.to_string_lossy()), "missing".to_string()));
+        }
+    }
+    Ok(())
+}
+
+/// 源文件与全部递归 `import` 依赖的内容指纹（含编译器版本与目标）。
+/// 只要文件内容字节不变，缓存判定完全不触发源码解析。
+pub fn file_fingerprint(source_path: &str, target: &str) -> Result<String, LangError> {
+    let mut deps = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    collect_dependencies(Path::new(source_path), &mut deps, &mut seen, 0)?;
+    let mut buf = String::new();
+    buf.push_str("luck ");
+    buf.push_str(env!("CARGO_PKG_VERSION"));
+    buf.push('\n');
+    buf.push_str(target);
+    buf.push('\n');
+    for (path, digest) in deps {
+        buf.push_str(&path);
+        buf.push('\t');
+        buf.push_str(&digest);
+        buf.push('\n');
+    }
+    Ok(sha256_hex(buf.as_bytes()))
+}
+
 /// 编译单个 Luck 源文件到 `dir`（默认 `lucky/`）下的 Luck-ASM 产物，带增量缓存。
 pub fn build_file(source_path: &str, dir: &Path) -> Result<BuildOutcome, LangError> {
+    build_file_for_target(source_path, dir, TARGET_ASM)
+}
+
+/// 按目标编译 Luck 源文件到 `dir`：`asm` 产出 Luck-ASM，`rust` 产出原生 Rust 源码。
+/// 缓存命中仍校验产物摘要；Luck-ASM 额外走 `parse_asm` + `verify_asm` 静态门禁。
+pub fn build_file_for_target(
+    source_path: &str,
+    dir: &Path,
+    target: &str,
+) -> Result<BuildOutcome, LangError> {
+    if target != TARGET_ASM && target != TARGET_RUST {
+        return Err(LangError::new(format!("unknown build target {target:?}")));
+    }
     let total_start = Instant::now();
-    let program = crate::parse_file(source_path)?;
-    let hash = program_fingerprint(&program);
+    // 读取源文件但暂不解析；哈希只依赖提交内容与编译器版本/目标。
+    let raw_source = fs::read_to_string(source_path)
+        .map_err(|e| LangError::new(format!("{source_path}: {e}")))?;
+    let hash = file_fingerprint(source_path, target)?;
     fs::create_dir_all(dir).map_err(|e| LangError::new(format!("{}: {e}", dir.display())))?;
 
     let mut manifest = load_manifest(dir);
-    let key = canonical_key(source_path);
+    let canonical = canonical_key(source_path);
+    let key = if target == TARGET_ASM { canonical } else { format!("{canonical}#{target}") };
     if let Some(entry) = manifest.get(&key) {
-        if entry.hash == hash && artifact_is_valid(dir, &entry.artifact) {
-            let bytes = entry.bytes;
-            return Ok(BuildOutcome {
-                source: source_path.to_string(),
-                hash,
-                artifact: entry.artifact.clone(),
-                cached: true,
-                bytes,
-                compile_ns: 0,
-                total_ns: total_start.elapsed().as_nanos(),
-            });
+        if entry.hash == hash {
+            let digest = entry.digest.clone().unwrap_or_default();
+            if artifact_is_valid(dir, &entry.artifact, target, &digest) {
+                return Ok(BuildOutcome {
+                    source: source_path.to_string(),
+                    hash,
+                    artifact: entry.artifact.clone(),
+                    cached: true,
+                    bytes: entry.bytes,
+                    compile_ns: 0,
+                    total_ns: total_start.elapsed().as_nanos(),
+                    target: target.to_string(),
+                });
+            }
         }
     }
+
+    // 首次构建/缓存失效才进入完整解析与依赖展开。
+    let _ = &raw_source;
+    let program = crate::parse_file(source_path)?;
 
     let compile_start = Instant::now();
     let analysis = analyze_or_error(&program)?;
     let optimized = optimizer::optimize_program(&program);
-    let instrs = compile_program(&optimized, &analysis)?;
-    let asm_text = render_asm(&instrs);
+    let output_text = if target == TARGET_RUST {
+        crate::emit_rust_target(&optimized)?
+    } else {
+        let instrs = compile_program(&optimized, &analysis)?;
+        render_asm(&instrs)
+    };
     let compile_ns = compile_start.elapsed().as_nanos();
 
     let stem = Path::new(source_path)
@@ -252,13 +426,19 @@ pub fn build_file(source_path: &str, dir: &Path) -> Result<BuildOutcome, LangErr
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
         .collect();
-    let artifact = format!("{safe_stem}-{}.lasm", &hash[..16]);
-    let target = dir.join(&artifact);
-    let tmp = dir.join(format!("{artifact}.tmp"));
-    fs::write(&tmp, asm_text.as_bytes())
+    let ext = if target == TARGET_RUST { "rs" } else { "lasm" };
+    let artifact = format!("{safe_stem}-{}.{ext}", &hash[..16]);
+    let out_path = dir.join(&artifact);
+    let tmp = dir.join(format!(
+        "{artifact}.{}.tmp",
+        std::process::id()
+    ));
+    fs::write(&tmp, output_text.as_bytes())
         .map_err(|e| LangError::new(format!("{}: {e}", tmp.display())))?;
-    fs::rename(&tmp, &target).map_err(|e| LangError::new(format!("{}: {e}", target.display())))?;
-    let bytes = asm_text.len();
+    fs::rename(&tmp, &out_path)
+        .map_err(|e| LangError::new(format!("{}: {e}", out_path.display())))?;
+    let bytes = output_text.len();
+    let digest = sha256_hex(output_text.as_bytes());
 
     manifest.insert(
         key,
@@ -267,6 +447,7 @@ pub fn build_file(source_path: &str, dir: &Path) -> Result<BuildOutcome, LangErr
             artifact: artifact.clone(),
             bytes,
             compile_ns,
+            digest: Some(digest),
         },
     );
     save_manifest(dir, &manifest)?;
@@ -279,6 +460,7 @@ pub fn build_file(source_path: &str, dir: &Path) -> Result<BuildOutcome, LangErr
         bytes,
         compile_ns,
         total_ns: total_start.elapsed().as_nanos(),
+        target: target.to_string(),
     })
 }
 

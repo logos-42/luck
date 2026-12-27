@@ -17,12 +17,13 @@ fn usage() -> String {
         "",
         "Commands:",
         "  run <file.luck> [--json] [--no-summary] [-v]",
+        "  test <file.luck> [--json] [--no-summary]",
         "  check <file.luck> [--json]",
         "  compile <file.luck> [--target plan|asm] [--json] [--stats] [-o <file>]",
         "  run-asm <file.asm> [--json] [--no-summary]",
         "  verify-asm <file.asm> [--json]",
         "  asm-opt <file.asm> [-o <file>]",
-        "  build <file.luck> [--dir lucky] [--json]",
+        "  build <file.luck> [--dir lucky] [--target asm|rust] [--json]",
         "  clean [--dir lucky]",
         "  fmt <file.luck> [--write|--check]",
         "  bench <file.luck> [--iterations N] [--json]",
@@ -94,7 +95,7 @@ fn cmd_run(args: &[String]) -> Result<i32, LangError> {
         println!("{line}");
     }
     if !no_summary {
-        print_summary(&result.fields, &result.mus, result.cost, result.steps);
+        print_summary(&result.fields, &result.mus, result.cost.clone(), result.steps);
     }
     Ok(0)
 }
@@ -224,18 +225,7 @@ fn cmd_compile(args: &[String]) -> Result<i32, LangError> {
     let output = match target.as_str() {
         "plan" | "luck" | "gca" => render_program(&optimized),
         "asm" | "assembly" => render_asm(&compile_program(&optimized, &analysis)?),
-        "rust" => {
-            let use_typed = std::env::var("LUCK_TYPED").unwrap_or_default() != "0";
-            match if use_typed { crate::typedgen::emit_rust_typed(&optimized) } else { Err("disabled".to_string()) } {
-                Ok(src) => src,
-                Err(e) => {
-                    if std::env::var("LUCK_TYPED_DEBUG").unwrap_or_default() == "1" {
-                        eprintln!("typedgen fallback: {e}");
-                    }
-                    crate::rustgen::emit_rust(&optimized).map_err(LangError::new)?
-                }
-            }
-        }
+        "rust" => emit_rust_target(&optimized)?,
         other => return Err(LangError::new(format!("unknown compile target {other:?}"))),
     };
     if let Some(path) = output_path {
@@ -251,6 +241,32 @@ fn cmd_compile(args: &[String]) -> Result<i32, LangError> {
     } else {
         print!("{output}");
     }
+    Ok(0)
+}
+
+fn cmd_test(args: &[String]) -> Result<i32, LangError> {
+    let file = args.first().ok_or_else(|| LangError::new("test: missing file"))?;
+    let json = args.iter().any(|a| a == "--json");
+    let no_summary = args.iter().any(|a| a == "--no-summary");
+    let outcome = luck::run_tests_file(file)?;
+    let result = &outcome.result;
+    for w in &result.warnings {
+        eprintln!("warning: {w}");
+    }
+    if !json {
+        for line in &result.outputs {
+            println!("{line}");
+        }
+        println!("ok: {} test(s) passed", outcome.tests);
+        if !no_summary {
+            print_summary(&result.fields, &result.mus, result.cost.clone(), result.steps);
+        }
+        return Ok(0);
+    }
+    let base = result_to_json(result);
+    let trimmed = base.trim_end();
+    let body = trimmed.strip_suffix('}').unwrap_or(trimmed);
+    println!("{body}, \"tests\": {}, \"passed\": true}}", outcome.tests);
     Ok(0)
 }
 
@@ -284,7 +300,7 @@ fn cmd_run_asm(args: &[String]) -> Result<i32, LangError> {
         println!("{line}");
     }
     if !no_summary {
-        print_summary(&result.fields, &result.mus, result.cost, result.steps);
+        print_summary(&result.fields, &result.mus, result.cost.clone(), result.steps);
     }
     Ok(0)
 }
@@ -422,21 +438,42 @@ fn arg_value(args: &[String], flag: &str) -> Option<String> {
 }
 
 fn cmd_build(args: &[String]) -> Result<i32, LangError> {
-    let file = args
-        .iter()
-        .find(|a| !a.starts_with('-') && arg_value(args, "--dir").as_deref() != Some(a.as_str()))
-        .or_else(|| args.first())
-        .ok_or_else(|| LangError::new("build: missing file.luck"))?;
-    if file.starts_with('-') {
-        return Err(LangError::new("build: missing file.luck"));
+    let mut file: Option<String> = None;
+    let mut dir = luck::cache::DEFAULT_CACHE_DIR.to_string();
+    let mut target = luck::cache::TARGET_ASM.to_string();
+    let mut json = false;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => json = true,
+            "--dir" => {
+                i += 1;
+                dir = args
+                    .get(i)
+                    .cloned()
+                    .ok_or_else(|| LangError::new("build: --dir needs a value"))?;
+            }
+            "--target" | "-t" => {
+                i += 1;
+                target = args
+                    .get(i)
+                    .cloned()
+                    .ok_or_else(|| LangError::new("build: --target needs a value"))?;
+            }
+            other if !other.starts_with('-') && file.is_none() => {
+                file = Some(other.to_string());
+            }
+            _ => {}
+        }
+        i += 1;
     }
-    let dir = arg_value(args, "--dir").unwrap_or_else(|| luck::cache::DEFAULT_CACHE_DIR.to_string());
-    let json = args.iter().any(|a| a == "--json");
-    let out = luck::cache::build_file(file, std::path::Path::new(&dir))?;
+    let file = file.ok_or_else(|| LangError::new("build: missing file.luck"))?;
+    let out = luck::cache::build_file_for_target(&file, std::path::Path::new(&dir), &target)?;
     if json {
         println!(
-            "{{\"ok\": true, \"source\": \"{}\", \"hash\": \"{}\", \"artifact\": \"{}\", \"cached\": {}, \"bytes\": {}, \"compile_ns\": {}, \"total_ns\": {}}}",
+            "{{\"ok\": true, \"source\": \"{}\", \"target\": \"{}\", \"hash\": \"{}\", \"artifact\": \"{}\", \"cached\": {}, \"bytes\": {}, \"compile_ns\": {}, \"total_ns\": {}}}",
             json_escape(&out.source),
+            json_escape(&out.target),
             out.hash,
             json_escape(&out.artifact),
             out.cached,
@@ -446,12 +483,13 @@ fn cmd_build(args: &[String]) -> Result<i32, LangError> {
         );
     } else {
         println!(
-            "{} {} -> {}/{} ({} bytes, compile {:.3} ms, total {:.3} ms)",
+            "{} {} -> {}/{} ({} bytes, target {}, compile {:.3} ms, total {:.3} ms)",
             if out.cached { "cached" } else { "compiled" },
             out.source,
             dir.trim_end_matches('/'),
             out.artifact,
             out.bytes,
+            out.target,
             out.compile_ns as f64 / 1e6,
             out.total_ns as f64 / 1e6
         );
@@ -477,7 +515,7 @@ fn is_statement_start(line: &str) -> bool {
         "field" | "region" | "snapshot" | "mu" | "param" | "phase" | "shift"
             | "let" | "set" | "flatten" | "update" | "print" | "assert" | "repeat"
             | "for" | "if" | "while" | "break" | "continue" | "return" | "fn"
-            | "module" | "import" | "use" | "pub"
+            | "module" | "import" | "use" | "pub" | "match" | "test"
     )
 }
 
@@ -606,6 +644,7 @@ fn main() {
     let rest = &args[1..];
     let result = match cmd {
         "run" => cmd_run(rest),
+        "test" => cmd_test(rest),
         "check" => cmd_check(rest),
         "compile" => cmd_compile(rest),
         "run-asm" => cmd_run_asm(rest),

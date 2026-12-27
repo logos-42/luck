@@ -8,12 +8,14 @@ pub mod asm;
 pub mod ast;
 pub mod cache;
 pub mod constfold;
+pub mod effects;
 pub mod energy;
 pub mod fraction;
 pub mod holo;
 pub mod hull;
 pub mod rustgen;
 pub mod typedgen;
+pub mod typing;
 pub mod ops;
 pub mod pnp_math;
 pub mod sectors;
@@ -25,7 +27,7 @@ pub mod value;
 
 use crate::analyzer::{analyze, analyze_or_error, Analysis};
 use crate::ast::*;
-use crate::asm::{compile_program, parse_asm, render_asm, run_asm, verify_asm, VmResult};
+use crate::asm::{compile_program, parse_asm, render_asm, verify_asm, VmResult};
 use crate::fraction::Fraction;
 
 #[derive(Clone, Debug)]
@@ -153,14 +155,90 @@ pub fn analyze_source(source: &str) -> Result<Analysis, LangError> {
 
 pub fn run_program(program: &[Stmt], analysis: &Analysis) -> Result<RunResult, LangError> {
     let instrs = compile_program(program, analysis)?;
-    let vm = run_asm(&instrs)?;
+    let link = asm::link_verified(&instrs);
+    let vm = asm::run_linked(&link)?;
     Ok(run_result_from_vm(vm, analysis.clone()))
+}
+
+/// 生成原生 Rust 目标：优先渐进类型生成器，不能覆盖的构造回退到标准 Rust 后端。
+pub fn emit_rust_target(program: &[Stmt]) -> Result<String, LangError> {
+    let use_typed = std::env::var("LUCK_TYPED").unwrap_or_default() != "0";
+    match if use_typed {
+        typedgen::emit_rust_typed(program)
+    } else {
+        Err("disabled".to_string())
+    } {
+        Ok(src) => Ok(src),
+        Err(e) => {
+            if std::env::var("LUCK_TYPED_DEBUG").unwrap_or_default() == "1" {
+                eprintln!("typedgen fallback: {e}");
+            }
+            rustgen::emit_rust(program).map_err(LangError::new)
+        }
+    }
 }
 
 pub fn run_source(source: &str) -> Result<RunResult, LangError> {
     let program = parse_source(source)?;
     let analysis = analyze_or_error(&program)?;
     run_program(&program, &analysis)
+}
+
+/// 测试块执行结果：`tests` 为找到的 `test "name" { ... }` 数量。
+#[derive(Clone, Debug)]
+pub struct TestOutcome {
+    pub tests: usize,
+    pub result: RunResult,
+}
+
+fn inject_test_calls(stmts: &[Stmt], counter: &mut usize) -> Vec<Stmt> {
+    let mut out = Vec::with_capacity(stmts.len() + 1);
+    let mut calls = Vec::new();
+    for st in stmts {
+        match st {
+            Stmt::Module { name, body, line } => out.push(Stmt::Module {
+                name: name.clone(),
+                body: inject_test_calls(body, counter),
+                line: *line,
+            }),
+            Stmt::FnDef(f) if f.name.starts_with("__luck_test_") => {
+                out.push(st.clone());
+                let id = *counter;
+                *counter += 1;
+                calls.push(Stmt::Let {
+                    name: format!("__luck_test_call_{id}"),
+                    expr: Expr::Call { name: f.name.clone(), args: Vec::new(), line: f.line },
+                    line: f.line,
+                });
+            }
+            other => out.push(other.clone()),
+        }
+    }
+    out.extend(calls);
+    out
+}
+
+fn run_test_program(program: &[Stmt]) -> Result<TestOutcome, LangError> {
+    let mut counter = 0usize;
+    let augmented = inject_test_calls(program, &mut counter);
+    if counter == 0 {
+        return Err(LangError::new("no test blocks found"));
+    }
+    let analysis = analyze_or_error(&augmented)?;
+    let result = run_program(&augmented, &analysis)?;
+    Ok(TestOutcome { tests: counter, result })
+}
+
+/// 运行源码中的全部 `test` 块（测试体用普通 `assert` 校验，任一失败即返回错误）。
+pub fn run_tests_source(source: &str) -> Result<TestOutcome, LangError> {
+    let program = parse_source(source)?;
+    run_test_program(&program)
+}
+
+/// 运行文件中的全部 `test` 块（支持相对 `import`）。
+pub fn run_tests_file(path: &str) -> Result<TestOutcome, LangError> {
+    let program = parse_file(path)?;
+    run_test_program(&program)
 }
 
 pub fn check_source(source: &str) -> Result<(Analysis, Vec<Stmt>), LangError> {
@@ -188,7 +266,8 @@ pub fn compile_source(source: &str, target: &str) -> Result<String, LangError> {
 pub fn run_asm_source(source: &str) -> Result<RunResult, LangError> {
     let instrs = parse_asm(source)?;
     verify_asm(&instrs)?;
-    let vm = run_asm(&instrs)?;
+    let link = asm::link_verified(&instrs);
+    let vm = asm::run_linked(&link)?;
     Ok(run_result_from_vm(vm, Analysis::default()))
 }
 
@@ -356,8 +435,9 @@ fn benchmark_program(program: &[Stmt], analysis: &Analysis, iterations: usize) -
     let instrs = compile_program(&optimized, analysis)?;
     let compile_ns = compile_start.elapsed().as_nanos();
 
-    // 先预热一次，避免惰性分配主导最小采样。
-    let warm = run_asm(&instrs)?;
+    // 验证/链接一次，后续所有迭代复用预解析跳转与函数入口。
+    let link = asm::link_asm(&instrs)?;
+    let warm = asm::run_linked(&link)?;
     let mut total = 0u128;
     let mut min = u128::MAX;
     let mut last_steps = warm.steps;
@@ -365,7 +445,7 @@ fn benchmark_program(program: &[Stmt], analysis: &Analysis, iterations: usize) -
     let mut last_outputs = warm.outputs.len();
     for _ in 0..iters {
         let start = Instant::now();
-        let res = run_asm(&instrs)?;
+        let res = asm::run_linked(&link)?;
         let elapsed = start.elapsed().as_nanos();
         total += elapsed;
         min = min.min(elapsed);

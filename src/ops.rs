@@ -932,6 +932,64 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
         return crate::hull::call(name, args);
     }
     match name {
+        // 渐进类型运行时检查：静态可证明时由类型层消去，否则在此动态回退。
+        "__type_check" | "__type_ok" => {
+            expect_args(&args, 2, name)?;
+            let spec = match &args[1] {
+                Value::String(s) => s.as_str().to_string(),
+                other => return Err(format!("{name} type spec must be a string, got {}", other.type_name())),
+            };
+            let ok = value_matches_type(&args[0], &spec)?;
+            if name == "__type_ok" {
+                Ok(Value::bool(ok))
+            } else if ok {
+                Ok(args[0].clone())
+            } else {
+                Err(format!(
+                    "type annotation failed: expected {spec}, got {}",
+                    args[0].type_name()
+                ))
+            }
+        }
+        // Option / Result 代数数据类型（用带标签结构体实现）。
+        "struct_name" => {
+            expect_args(&args, 1, name)?;
+            match &args[0] {
+                Value::Struct(n, _) => Ok(Value::string(n.clone())),
+                other => Err(format!("struct_name requires a struct, got {}", other.type_name())),
+            }
+        }
+        "some" => {
+            expect_args(&args, 1, name)?;
+            let mut f = BTreeMap::new();
+            f.insert("some".to_string(), args[0].clone());
+            Ok(Value::Struct("Option".to_string(), f))
+        }
+        "none" => {
+            expect_args(&args, 0, name)?;
+            Ok(Value::Struct("Option".to_string(), BTreeMap::new()))
+        }
+        "ok" => {
+            expect_args(&args, 1, name)?;
+            let mut f = BTreeMap::new();
+            f.insert("ok".to_string(), args[0].clone());
+            Ok(Value::Struct("Result".to_string(), f))
+        }
+        "err" => {
+            expect_args(&args, 1, name)?;
+            let mut f = BTreeMap::new();
+            f.insert("err".to_string(), args[0].clone());
+            Ok(Value::Struct("Result".to_string(), f))
+        }
+        // 纯函数确定性并行归约：分块并行求部分和，再按原顺序串行合并。
+        "parallel_sum" => {
+            expect_args(&args, 1, name)?;
+            let items = match &args[0] {
+                Value::Array(a) => a.clone(),
+                other => return Err(format!("parallel_sum requires an array, got {}", other.type_name())),
+            };
+            Ok(Value::Number(parallel_sum_values(&items)?))
+        }
         // 文件 I/O 与进程环境（自举编译器需要读源文件、写产物）
         "read_file" => {
             expect_args(&args, 1, name)?;
@@ -3452,4 +3510,110 @@ fn contract_tensor(t: Tensor, axis_a: usize, axis_b: usize) -> Result<Value, Str
         out[flat_out] = total;
     }
     Ok(Value::Tensor(Tensor::new(out_shape, out)?))
+}
+
+
+/// 解析并检查可选类型标注（运行时动态回退层）。
+pub fn value_matches_type(value: &Value, spec: &str) -> Result<bool, String> {
+    let spec = spec.trim();
+    if let Some(rest) = spec.strip_prefix("tensor[") {
+        let inner = rest.strip_suffix(']').ok_or_else(|| format!("invalid tensor type {spec:?}"))?;
+        let mut shape = Vec::new();
+        if !inner.trim().is_empty() {
+            for part in inner.split(',') {
+                let d = part.trim().parse::<usize>().map_err(|_| format!("invalid tensor dimension in {spec:?}"))?;
+                shape.push(d);
+            }
+        }
+        return Ok(matches!(value, Value::Tensor(t) if t.shape == shape));
+    }
+    if spec == "phase" || spec.starts_with("phase<") {
+        if spec.starts_with("phase<") && !spec.ends_with('>') {
+            return Err(format!("invalid phase type {spec:?}"));
+        }
+        return Ok(matches!(value, Value::Phase(_)));
+    }
+    Ok(match spec {
+        "any" | "value" | "dynamic" => true,
+        "number" | "scalar" | "num" => matches!(value, Value::Number(_)),
+        "rational" | "rat" | "exact" => matches!(value, Value::Number(crate::fraction::Number::Rat(_))),
+        "float" | "f64" => matches!(value, Value::Number(crate::fraction::Number::Float(_))),
+        "complex" | "c64" => matches!(value, Value::Number(crate::fraction::Number::Complex { .. })),
+        "string" | "str" => matches!(value, Value::String(_)),
+        "array" | "list" => matches!(value, Value::Array(_)),
+        "struct" => matches!(value, Value::Struct(_, _)),
+        "tensor" => matches!(value, Value::Tensor(_)),
+        "section" => matches!(value, Value::Section { .. }),
+        "bool" | "boolean" => matches!(value, Value::Number(n) if *n == Fraction::zero() || *n == Fraction::one()),
+        other => return Err(format!("unknown type annotation {other:?}")),
+    })
+}
+
+/// 确定性并行求和：只允许 Number 数组；线程内保持原序累加，线程结果按块序合并。
+fn parallel_sum_values(items: &[Value]) -> Result<Fraction, String> {
+    if items.is_empty() {
+        return Ok(Fraction::zero());
+    }
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .clamp(1, 8);
+    if items.len() < 64 || threads <= 1 {
+        let mut acc = Fraction::zero();
+        for v in items {
+            let n = match v {
+                Value::Number(n) => n.clone(),
+                other => return Err(format!("parallel_sum requires numbers, got {}", other.type_name())),
+            };
+            acc = match add_values(Value::Number(acc), Value::Number(n))? {
+                Value::Number(n) => n,
+                _ => unreachable!("number addition returns number"),
+            };
+        }
+        return Ok(acc);
+    }
+    let nums: Result<Vec<Fraction>, String> = items
+        .iter()
+        .map(|v| match v {
+            Value::Number(n) => Ok(n.clone()),
+            other => Err(format!("parallel_sum requires numbers, got {}", other.type_name())),
+        })
+        .collect();
+    let nums = nums?;
+    let chunk_len = (nums.len() + threads - 1) / threads;
+    let chunks: Vec<&[Fraction]> = nums.chunks(chunk_len).collect();
+    let partials: Vec<Result<Fraction, String>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = chunks
+            .into_iter()
+            .map(|chunk| {
+                scope.spawn(move || {
+                    let mut acc = Fraction::zero();
+                    for n in chunk {
+                        acc = match add_values(Value::Number(acc), Value::Number(n.clone()))? {
+                            Value::Number(n) => n,
+                            _ => unreachable!("number addition returns number"),
+                        };
+                    }
+                    Ok(acc)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| {
+                h.join()
+                    .map_err(|_| "parallel_sum worker panicked".to_string())
+                    .and_then(|r| r)
+            })
+            .collect()
+    });
+    let mut total = Fraction::zero();
+    for p in partials {
+        let part = p?;
+        total = match add_values(Value::Number(total), Value::Number(part))? {
+            Value::Number(n) => n,
+            _ => unreachable!("number addition returns number"),
+        };
+    }
+    Ok(total)
 }

@@ -24,18 +24,21 @@ fn foldable_builtin(name: &str) -> bool {
 
 /// 对整段程序做常量折叠（保持原有控制流与作用域结构）。
 pub fn fold_program(program: &[Stmt]) -> Vec<Stmt> {
-    let mut out = Vec::with_capacity(program.len());
-    for st in program {
-        if let Some(folded) = fold_stmt(st) {
-            out.push(folded);
-        }
-    }
-    out
+    fold_block(program)
 }
 
 fn fold_block(stmts: &[Stmt]) -> Vec<Stmt> {
     let mut out = Vec::with_capacity(stmts.len());
     for st in stmts {
+        // 纯常量条件分支：条件求值本身不依赖状态且不会报错时才消去未选分支。
+        // 被选中分支仍递归折叠，副作用语句原样保留。
+        if let Stmt::If { cond, then_body, else_body, .. } = st {
+            if let Some(selected) = const_bool(cond) {
+                let chosen = if selected { then_body } else { else_body };
+                out.extend(fold_block(chosen));
+                continue;
+            }
+        }
         if let Some(folded) = fold_stmt(st) {
             out.push(folded);
         }

@@ -42,7 +42,7 @@ rustup automatically. Requirements: POSIX sh, curl (or wget), tar, and Rust
 git clone https://github.com/logos-42/luck.git
 cd luck
 ./scripts/build.sh                 # cargo build --release
-LUCK_BUILD_TESTS=1 ./scripts/build.sh   # also cargo test (69 tests)
+LUCK_BUILD_TESTS=1 ./scripts/build.sh   # also cargo test (76 tests)
 LUCK_BUILD_INSTALL=1 ./scripts/build.sh # install to LUCK_INSTALL_DIR
 ```
 
@@ -60,8 +60,10 @@ Run / compile:
 ```
 luck --version
 luck run examples/hello.luck
+luck test tests.luck
 luck run-asm lucky/opt_s1.lasm
 luck compile prog.luck --target rust -o prog.rs && rustc -O prog.rs -o prog
+luck build prog.luck --target rust --dir lucky
 ```
 
 Native self-host compiler:
@@ -75,7 +77,13 @@ rustc -O /tmp/luckc.rs -o /tmp/luckc
 
 - **Exact numbers**: arbitrary-precision rationals, IEEE-754 floats, and complex numbers.
 - **Language**: variables and control flow, functions, arrays, structs, tensors,
-  modules, plus gravity-control and phase-sector statements.
+  modules, plus gravity-control and phase-sector statements. Optional gradual
+  type annotations (`let x: number = ...`, `fn f(x: T) -> U`) are checked
+  statically when provable and fall back to runtime checks when the static type
+  is unknown. `some`/`none`/`ok`/`err` build tagged `Option`/`Result` values,
+  statement-level `match` lowers patterns (`Some(v)`, `None`, `Ok(v)`, `Err(e)`,
+  literals, `_`, binders) to guarded branches, and `test "name" { ... }` blocks
+  run via `luck test` with ordinary `assert` checks.
 - **Math**: geometry, determinants, tensors, metrics, spectral/mass calculations,
   PDEs, four-force sectors, phase bottom layer (`phase_canon`, `phase_winding`,
   `phase_order`, `phase_quantized`, `phase_majorana`, `phase_conj`, `phase_diff`,
@@ -110,8 +118,13 @@ rustc -O /tmp/luckc.rs -o /tmp/luckc
   average. The boundary-table/1-bit projection idea is also used by the
   `next_token(s, i)` lexer primitive ([next, text] boundary lookup), which
   shrinks the self-compiled tokenizer and stage2 to 169,211 VM instructions.
-- **Runtime**: static analysis, constant-folding optimization, a verifiable
-  Luck-ASM backend, and resource limits. Strings and arrays are reference-counted
+- **Runtime**: static analysis, conservative effect analysis (`src/effects.rs`),
+  effect-aware DCE/CSE plus constant-folding optimization (`src/optimizer.rs`,
+  `src/constfold.rs`), a verifiable Luck-ASM backend with a pre-linked execution
+  IR (`LinkedAsm`, `link_asm`, `run_linked`), and resource limits. DCE/CSE only
+  remove or reuse total expressions; I/O, assertions, state writes and any
+  potentially failing evaluation (including calls that may hit resource limits)
+  are preserved. Strings and arrays are reference-counted
   (O(1) clone); string indexing is O(1) after a lazy char-offset table; the
   compiler lowers `x = x + ...` chains to in-place `ADD_GLOBAL`/`ADD_LOCAL`.
   Self-compiling `luckc.luck` takes ~0.08 s on the stack VM (148,576 VM
@@ -138,12 +151,16 @@ compiles `luckc.luck` in ~7-9 ms wall time with byte-identical output to the
 
 ## Build package (`lucky/`) and self-hosting
 
-`luck build <file.luck> [--dir lucky]` writes a content-addressed build package
-into `lucky/` (the Luck analogue of Rust's `target/`): artifact
-`<stem>-<hash16>.lasm` plus `manifest.tsv`; the cache key is the SHA-256 of
-compiler version + target + parsed, import-resolved program text. A cache hit
-only re-verifies the artifact (`parse_asm` + `verify_asm`), a corrupt artifact is
-rebuilt, writes are atomic, and `luck clean [--dir lucky]` removes the package.
+`luck build <file.luck> [--dir lucky] [--target asm|rust]` writes a
+content-addressed build package into `lucky/` (the Luck analogue of Rust's
+`target/`): artifacts are `<stem>-<hash16>.lasm` for Luck-ASM or
+`<stem>-<hash16>.rs` for native Rust, plus `manifest.tsv`. The cache key is the
+SHA-256 of compiler version + target + source bytes + recursively scanned
+`import` dependency bytes. A cache hit skips parsing and compilation entirely,
+but still validates the manifest artifact digest and, for Luck-ASM, re-runs
+`parse_asm` + `verify_asm`; corrupt artifacts are rebuilt. Writes are atomic and
+`luck clean [--dir lucky]` removes the package. The `lucky/` integer-cache
+hardening files (`hull_v3_*.lasm`) remain separate from this build package.
 
 `examples/selfhost/luckc.luck` is a compiler written in Luck (functions, recursion,
 strings, arrays, `and`/`or`/`not`, builtins, file I/O) that compiles a fragment
@@ -169,8 +186,14 @@ is the smaller level-0 bootstrap (embedded source string).
 - Formulas and sector layers are exact algebraic model checks, not claims of a
   physical experiment or hardware control.
 - Float/complex results are approximate; larger eigenproblems use numerical
-  Jacobi approximations with reported residuals.
+  Jacobi approximations with reported residuals. The exact layer stays exact
+  rational; gradual annotations are conservative (unknown types fall back to
+  runtime checks), and `match` is a control-flow lowering without a full
+  exhaustiveness checker.
 - The assembly backend is a portable stack VM, not native machine-code generation.
+- Resource budgets (`LUCK_MAX_STEPS`, `LUCK_MAX_STACK`, `LUCK_MAX_CALL_DEPTH`,
+  `LUCK_MAX_OUTPUTS`, `LUCK_MAX_VALUE_BITS`) apply on every execution path,
+  including linked-IR execution; optimization never bypasses `verify_asm`.
 - P-NP and finite-grid structures stay exact within finite algebra, with explicit
   errors beyond their size limits.
 

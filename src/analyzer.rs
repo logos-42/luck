@@ -72,6 +72,9 @@ pub fn analyze(program: &[Stmt]) -> Analysis {
 
 pub(crate) fn analyze_flat(program: &[Stmt]) -> Analysis {
     let mut a = Analysis::default();
+    // 渐进类型标注：静态可证明类型错误直接报错，未知类型保留运行时检查。
+    let types = crate::typing::infer_expanded(program);
+    a.errors.extend(types.errors);
 
     // 第一遍：顶层声明与函数。
     let mut top_let_names: BTreeSet<String> = BTreeSet::new();
@@ -676,10 +679,17 @@ pub fn builtin_arity(name: &str) -> Option<usize> {
     if let Some(n) = crate::hull::arity(name) {
         return Some(n);
     }
-    if name == "parallel_available" {
+    if name == "parallel_available" || name == "none" {
         return Some(0);
     }
-    if name == "parallel_call" || name == "token_cache_key" {
+    if name == "struct_name" {
+        return Some(1);
+    }
+    if name == "some" || name == "ok" || name == "err" || name == "parallel_sum" {
+        return Some(1);
+    }
+    if name == "parallel_call" || name == "token_cache_key"
+        || name == "__type_check" || name == "__type_ok" {
         return Some(2);
     }
     if name == "token_key_scan" {

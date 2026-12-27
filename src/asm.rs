@@ -4342,7 +4342,38 @@ fn compare_values(a: &Value, b: &Value, kind: CmpKind) -> Result<Value, LangErro
     Ok(Value::bool(out))
 }
 
-pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmResult, LangError> {
+/// 链接后的 Luck-ASM 内部执行镜像：保留 Luck-ASM 文本为权威格式，
+/// 同时把标签、跳转目标、函数入口与表结构预解析为只读元数据。
+/// 缓存/反序列化仍走 `parse_asm` + `verify_asm`，执行时不再重复扫描。
+#[derive(Clone, Debug)]
+pub struct LinkedAsm {
+    instrs: Vec<AsmInstr>,
+    jump_targets: Vec<Option<usize>>,
+    funcs: BTreeMap<String, Vec<String>>,
+    func_entries: BTreeMap<String, Option<usize>>,
+    labels: BTreeMap<String, usize>,
+}
+
+impl LinkedAsm {
+    /// 链接镜像中的指令条数（只读查询，不能在验证后篡改指令）。
+    pub fn instruction_count(&self) -> usize {
+        self.instrs.len()
+    }
+
+    /// 链接镜像中的标签数量。
+    pub fn label_count(&self) -> usize {
+        self.labels.len()
+    }
+}
+
+fn compute_link_maps(
+    instrs: &[AsmInstr],
+) -> (
+    BTreeMap<String, usize>,
+    BTreeMap<String, Vec<String>>,
+    Vec<Option<usize>>,
+    BTreeMap<String, Option<usize>>,
+) {
     let mut labels: BTreeMap<String, usize> = BTreeMap::new();
     let mut funcs: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (idx, ins) in instrs.iter().enumerate() {
@@ -4356,7 +4387,6 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
             _ => {}
         }
     }
-
     // 预解析跳转目标与函数入口，避免热循环中每次跳转都做字符串查找/拼接。
     let mut jump_targets: Vec<Option<usize>> = vec![None; instrs.len()];
     for (idx, ins) in instrs.iter().enumerate() {
@@ -4389,11 +4419,59 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
             .copied();
         func_entries.insert(name.clone(), target);
     }
+    (labels, funcs, jump_targets, func_entries)
+}
 
-    let mut fields: BTreeMap<String, Vec<Fraction>> = BTreeMap::new();
-    let mut regions: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    let mut snapshots: BTreeMap<String, Vec<Fraction>> = BTreeMap::new();
-    let mut mus: BTreeMap<String, Fraction> = BTreeMap::new();
+/// 静态验证并链接 Luck-ASM 为可复用的内部执行镜像。
+pub fn link_asm(instrs: &[AsmInstr]) -> Result<LinkedAsm, LangError> {
+    verify_asm(instrs)?;
+    Ok(link_verified(instrs))
+}
+
+/// 对已经通过 `verify_asm` 的指令构建链接镜像；供编译/执行管线内部复用。
+pub(crate) fn link_verified(instrs: &[AsmInstr]) -> LinkedAsm {
+    let (labels, funcs, jump_targets, func_entries) = compute_link_maps(instrs);
+    LinkedAsm {
+        instrs: instrs.to_vec(),
+        jump_targets,
+        funcs,
+        func_entries,
+        labels,
+    }
+}
+
+/// 直接在已链接镜像上执行（保留相同资源限制与虚拟表语义）。
+pub fn run_linked(link: &LinkedAsm) -> Result<VmResult, LangError> {
+    run_linked_with_config(link, &VmConfig::from_env())
+}
+
+/// 在已链接镜像上按显式配置执行（供资源限制与差分测试复用）。
+pub fn run_linked_with_config(link: &LinkedAsm, config: &VmConfig) -> Result<VmResult, LangError> {
+    run_vm_with_link(
+        &link.instrs,
+        config,
+        &link.jump_targets,
+        &link.funcs,
+        &link.func_entries,
+    )
+}
+
+pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmResult, LangError> {
+    let (_, funcs, jump_targets, func_entries) = compute_link_maps(instrs);
+    run_vm_with_link(instrs, config, &jump_targets, &funcs, &func_entries)
+}
+
+fn run_vm_with_link(
+    instrs: &[AsmInstr],
+    config: &VmConfig,
+    jump_targets: &[Option<usize>],
+    funcs: &BTreeMap<String, Vec<String>>,
+    func_entries: &BTreeMap<String, Option<usize>>,
+) -> Result<VmResult, LangError> {
+    let mut fields: FastMap<Rc<Vec<Fraction>>> = FastMap::default();
+    let mut regions: FastMap<Vec<usize>> = FastMap::default();
+    let mut snapshots: FastMap<Rc<Vec<Fraction>>> = FastMap::default();
+    let mut mus: FastMap<Fraction> = FastMap::default();
     let mut globals: FastMap<Value> = FastMap::default();
     let mut kappa = Fraction::one();
     let mut cost = Fraction::zero();
@@ -4487,7 +4565,7 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                         )));
                     }
                 }
-                fields.insert(name.clone(), values.clone());
+                fields.insert(name.clone(), Rc::new(values.clone()));
             }
             AsmInstr::Region(name, indices) => {
                 if regions.contains_key(name) {
@@ -4549,11 +4627,15 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                 let cost_added = kappa.clone() * q_before.clone() / Fraction::from_i128(2);
                 cost = cost + cost_added.clone();
                 let mean = region_mean(&reg, &values);
-                let mut new_values = values.clone();
+                drop(values);
+                // 写时复制：没有 snapshot 共享时原地修改；有 snapshot 时只克隆一次。
+                let slot = fields
+                    .get_mut(fname)
+                    .ok_or_else(|| err(format!("unknown field {fname:?}")))?;
+                let new_values: &mut Vec<Fraction> = Rc::make_mut(slot);
                 for &i in &reg {
                     new_values[i] = mean.clone();
                 }
-                fields.insert(fname.to_string(), new_values.clone());
                 steps += 1;
                 let mut entry = BTreeMap::new();
                 entry.insert("step".to_string(), steps.to_string());
@@ -4629,7 +4711,7 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                     .get(name)
                     .cloned()
                     .ok_or_else(|| err(format!("unknown field {name:?}")))?;
-                stack.push(Value::array(values.into_iter().map(Value::Number).collect()));
+                stack.push(Value::array(values.iter().cloned().map(Value::Number).collect()));
             }
             AsmInstr::MakeArray(n) => {
                 let items = pop_n_values(&mut stack, *n)?;
@@ -4669,7 +4751,7 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                         values.len()
                     )));
                 }
-                fields.insert(name.clone(), values.clone());
+                fields.insert(name.clone(), Rc::new(values.clone()));
                 steps += 1;
                 let mut entry = BTreeMap::new();
                 entry.insert("step".to_string(), steps.to_string());
@@ -6025,7 +6107,7 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
                 let actual = fields
                     .get(name)
                     .ok_or_else(|| err(format!("unknown field {name:?}")))?;
-                let ok = actual == expected;
+                let ok = actual.as_slice() == expected.as_slice();
                 if (*eq && !ok) || (!*eq && ok) {
                     return Err(err(format!(
                         "field assertion failed: field {name} is {}, expected {} {}",
@@ -6132,7 +6214,16 @@ pub fn run_asm_with_config(instrs: &[AsmInstr], config: &VmConfig) -> Result<VmR
             eprintln!("{c}\t{pc}\t{}", render_asm(&instrs[pc..pc + 1]));
         }
     }
-    Ok(VmResult { fields, snapshots, mus, cost, steps,
+    let fields_out: BTreeMap<String, Vec<Fraction>> = fields
+        .into_iter()
+        .map(|(k, v)| (k, (*v).clone()))
+        .collect();
+    let snapshots_out: BTreeMap<String, Vec<Fraction>> = snapshots
+        .into_iter()
+        .map(|(k, v)| (k, (*v).clone()))
+        .collect();
+    let mus_out: BTreeMap<String, Fraction> = mus.into_iter().collect();
+    Ok(VmResult { fields: fields_out, snapshots: snapshots_out, mus: mus_out, cost, steps,
         instructions: executed, outputs, warnings, ledger })
 }
 

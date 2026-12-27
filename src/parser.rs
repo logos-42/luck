@@ -206,7 +206,7 @@ fn lex(source: &str) -> Result<Vec<Token>, LangError> {
             continue;
         }
         let two: String = chars[i..(i + 2).min(chars.len())].iter().collect();
-        if ["==", "!=", "<=", ">=", "&&", "||", "**", "+=", "-=", "*=", "/=", "%="].contains(&two.as_str()) {
+        if ["==", "!=", "<=", ">=", "&&", "||", "**", "+=", "-=", "*=", "/=", "%=", "=>", "->"].contains(&two.as_str()) {
             tokens.push(Token { kind: TokKind::Op(two), line });
             i += 2;
             continue;
@@ -225,11 +225,13 @@ fn lex(source: &str) -> Result<Vec<Token>, LangError> {
 struct Parser {
     tokens: Vec<Token>,
     pos: usize,
+    match_id: usize,
+    test_id: usize,
 }
 
 impl Parser {
     fn new(tokens: Vec<Token>) -> Self {
-        Self { tokens, pos: 0 }
+        Self { tokens, pos: 0, match_id: 0, test_id: 0 }
     }
 
     fn cur(&self) -> &Token {
@@ -413,6 +415,8 @@ impl Parser {
             "fn" => self.parse_fn().map(Stmt::FnDef),
             "module" => self.parse_module(),
             "import" => self.parse_import(),
+            "match" => self.parse_match(),
+            "test" => self.parse_test_block(),
             _ => {
                 if self.looks_like_assignment() {
                     self.parse_assignment_stmt()
@@ -672,10 +676,56 @@ impl Parser {
     fn parse_let(&mut self) -> Result<Stmt, LangError> {
         let line = self.expect_keyword("let")?.line;
         let name = self.expect_ident()?;
+        let mut ty = None;
+        if self.is_punct(':') {
+            self.advance();
+            ty = Some(self.parse_type_spec()?);
+        }
         self.expect_op("=")?;
-        let expr = self.parse_expr()?;
+        let mut expr = self.parse_expr()?;
+        if let Some(spec) = ty {
+            // 渐进类型：静态层可证明时优化，动态值仍通过运行时断言检查。
+            expr = Expr::Call {
+                name: "__type_check".to_string(),
+                args: vec![expr, Expr::String(spec, line)],
+                line,
+            };
+        }
         self.expect_stmt_end()?;
         Ok(Stmt::Let { name, expr, line })
+    }
+
+    /// 解析类型标注：number/string/tensor[2,3]/phase<turns> 等。
+    fn parse_type_spec(&mut self) -> Result<String, LangError> {
+        let mut out = self.expect_ident()?;
+        if self.is_punct('[') {
+            self.advance();
+            out.push('[');
+            let mut first = true;
+            if !self.is_punct(']') {
+                loop {
+                    let (d, _) = self.expect_int()?;
+                    if !first { out.push(','); }
+                    first = false;
+                    out.push_str(&d.to_string());
+                    if self.is_punct(',') {
+                        self.advance();
+                        continue;
+                    }
+                    break;
+                }
+            }
+            self.expect_punct(']')?;
+            out.push(']');
+        } else if self.is_op("<") {
+            self.advance();
+            out.push('<');
+            let param = self.expect_ident()?;
+            out.push_str(&param);
+            self.expect_op(">")?;
+            out.push('>');
+        }
+        Ok(out)
     }
 
     fn parse_set(&mut self) -> Result<Stmt, LangError> {
@@ -890,9 +940,16 @@ impl Parser {
         let name = self.expect_ident()?;
         self.expect_punct('(')?;
         let mut params = Vec::new();
+        let mut annotated: Vec<(String, String)> = Vec::new();
         if !self.is_punct(')') {
             loop {
-                params.push(self.expect_ident()?);
+                let pname = self.expect_ident()?;
+                if self.is_punct(':') {
+                    self.advance();
+                    let spec = self.parse_type_spec()?;
+                    annotated.push((pname.clone(), spec));
+                }
+                params.push(pname);
                 if self.is_punct(',') {
                     self.advance();
                     continue;
@@ -901,10 +958,164 @@ impl Parser {
             }
         }
         self.expect_punct(')')?;
+        let mut ret_ty = None;
+        if self.is_op("->") {
+            self.advance();
+            ret_ty = Some(self.parse_type_spec()?);
+        }
+        self.expect_punct('{')?;
+        let mut body = self.parse_block()?;
+        self.expect_stmt_end()?;
+        if !annotated.is_empty() || ret_ty.is_some() {
+            let saved = body;
+            body = Vec::new();
+            for (p, spec) in annotated {
+                let ok = Expr::Call {
+                    name: "__type_ok".to_string(),
+                    args: vec![Expr::Var(p, line), Expr::String(spec, line)],
+                    line,
+                };
+                body.push(Stmt::Assert {
+                    cond: BoolExpr::Compare {
+                        left: ok,
+                        op: CmpOp::Eq,
+                        right: Expr::Number(Fraction::one(), line),
+                        line,
+                    },
+                    line,
+                });
+            }
+            body.extend(saved);
+            if let Some(spec) = ret_ty {
+                wrap_returns(&mut body, &spec, line);
+            }
+        }
+        Ok(Function { name, params, body, line })
+    }
+
+    /// 解析 `test "name" { ... }`，生成不随普通执行运行的测试函数。
+    fn parse_test_block(&mut self) -> Result<Stmt, LangError> {
+        let line = self.expect_keyword("test")?.line;
+        let raw_name = match self.cur().kind.clone() {
+            TokKind::String(s) => { self.advance(); s }
+            TokKind::Ident(s) => { self.advance(); s }
+            _ => return Err(LangError::at(self.cur().line, "test expects a name")),
+        };
+        self.skip_newlines();
         self.expect_punct('{')?;
         let body = self.parse_block()?;
         self.expect_stmt_end()?;
-        Ok(Function { name, params, body, line })
+        let id = self.test_id;
+        self.test_id += 1;
+        let safe: String = raw_name
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+            .collect();
+        let name = format!("__luck_test_{id}_{safe}");
+        Ok(Stmt::FnDef(Function { name, params: Vec::new(), body, line }))
+    }
+
+    /// 解析并脱糖 `match` 语句：临时绑定 scrutinee 后展开为 if/else 链。
+    fn parse_match(&mut self) -> Result<Stmt, LangError> {
+        let line = self.expect_keyword("match")?.line;
+        let subject = self.parse_expr()?;
+        self.skip_newlines();
+        self.expect_punct('{')?;
+        self.skip_newlines();
+        let mut arms: Vec<(MatchPat, Vec<Stmt>)> = Vec::new();
+        while !self.is_punct('}') {
+            if matches!(self.cur().kind, TokKind::Eof) {
+                return Err(LangError::at(self.cur().line, "unterminated match, expected '}'"));
+            }
+            let pat = self.parse_match_pattern()?;
+            self.expect_op("=>")?;
+            self.skip_newlines();
+            let body = if self.is_punct('{') {
+                self.advance();
+                self.parse_block()?
+            } else {
+                vec![self.parse_statement()?]
+            };
+            arms.push((pat, body));
+            while self.is_punct(',') || matches!(self.cur().kind, TokKind::Newline) {
+                self.advance();
+            }
+        }
+        self.expect_punct('}')?;
+        self.match_id += 1;
+        let temp = format!("__match_{}", self.match_id);
+        let mut next: Vec<Stmt> = Vec::new();
+        for (pat, body) in arms.into_iter().rev() {
+            let bindings = match_bindings(&pat, &temp, line);
+            let mut then_body = bindings;
+            then_body.extend(body);
+            match match_condition(&pat, &temp, line) {
+                None => next = then_body,
+                Some(cond) => {
+                    next = vec![Stmt::If {
+                        cond,
+                        then_body,
+                        else_body: next,
+                        line,
+                    }];
+                }
+            }
+        }
+        let mut wrapper = vec![Stmt::Let { name: temp, expr: subject, line }];
+        wrapper.extend(next);
+        // 用常量真 if 提供块作用域，不把 break/continue 变成新的循环。
+        Ok(Stmt::If {
+            cond: BoolExpr::Compare {
+                left: Expr::Number(Fraction::one(), line),
+                op: CmpOp::Eq,
+                right: Expr::Number(Fraction::one(), line),
+                line,
+            },
+            then_body: wrapper,
+            else_body: Vec::new(),
+            line,
+        })
+    }
+
+    fn parse_match_pattern(&mut self) -> Result<MatchPat, LangError> {
+        if self.is_op("-") {
+            let (v, _) = self.parse_signed_number()?;
+            return Ok(MatchPat::Number(v));
+        }
+        match self.cur().kind.clone() {
+            TokKind::Number(_) => {
+                let (v, _) = self.parse_signed_number()?;
+                Ok(MatchPat::Number(v))
+            }
+            TokKind::String(s) => {
+                self.advance();
+                Ok(MatchPat::Str(s))
+            }
+            TokKind::Ident(name) => {
+                self.advance();
+                if name == "_" {
+                    return Ok(MatchPat::Wild);
+                }
+                if self.is_punct('(') {
+                    self.advance();
+                    let payload = if self.is_punct(')') {
+                        self.advance();
+                        None
+                    } else {
+                        let inner = self.expect_ident()?;
+                        self.expect_punct(')')?;
+                        if inner == "_" { None } else { Some(inner) }
+                    };
+                    return Ok(MatchPat::Variant { name, payload });
+                }
+                if name.chars().next().map(|c| c.is_ascii_uppercase()).unwrap_or(false) {
+                    Ok(MatchPat::Variant { name, payload: None })
+                } else {
+                    Ok(MatchPat::Binder(name))
+                }
+            }
+            other => Err(LangError::at(self.cur().line, format!("expected match pattern, got {other:?}"))),
+        }
     }
 
     // ── 标量值表达式 ──
@@ -1285,6 +1496,115 @@ fn wrap_compound_assignment(name: &str, op: Option<BinOp>, rhs: Expr, line: usiz
             right: Box::new(rhs),
             line,
         },
+    }
+}
+
+#[derive(Clone, Debug)]
+enum MatchPat {
+    Wild,
+    Binder(String),
+    Number(Fraction),
+    Str(String),
+    Variant { name: String, payload: Option<String> },
+}
+
+fn wrap_returns(stmts: &mut [Stmt], spec: &str, line: usize) {
+    for st in stmts {
+        match st {
+            Stmt::Return { expr, line: rline } => {
+                let old = expr.clone();
+                *expr = Expr::Call {
+                    name: "__type_check".to_string(),
+                    args: vec![old, Expr::String(spec.to_string(), *rline)],
+                    line: *rline,
+                };
+                let _ = line;
+            }
+            Stmt::If { then_body, else_body, .. } => {
+                wrap_returns(then_body, spec, line);
+                wrap_returns(else_body, spec, line);
+            }
+            Stmt::Repeat { body, .. }
+            | Stmt::While { body, .. }
+            | Stmt::For { body, .. }
+            | Stmt::ForEach { body, .. } => wrap_returns(body, spec, line),
+            Stmt::Module { body, .. } => wrap_returns(body, spec, line),
+            _ => {}
+        }
+    }
+}
+
+fn variant_field_key(name: &str) -> String {
+    match name {
+        "Some" => "some".to_string(),
+        "Ok" => "ok".to_string(),
+        "Err" => "err".to_string(),
+        other => other.to_ascii_lowercase(),
+    }
+}
+
+fn match_bindings(pat: &MatchPat, temp: &str, line: usize) -> Vec<Stmt> {
+    let tmp = Expr::Var(temp.to_string(), line);
+    match pat {
+        MatchPat::Binder(name) => vec![Stmt::Let { name: name.clone(), expr: tmp, line }],
+        MatchPat::Variant { name, payload: Some(p) } => vec![Stmt::Let {
+            name: p.clone(),
+            expr: Expr::Call {
+                name: "get".to_string(),
+                args: vec![tmp, Expr::String(variant_field_key(name), line)],
+                line,
+            },
+            line,
+        }],
+        _ => Vec::new(),
+    }
+}
+
+fn match_condition(pat: &MatchPat, temp: &str, line: usize) -> Option<BoolExpr> {
+    let subject = || Expr::Var(temp.to_string(), line);
+    match pat {
+        MatchPat::Wild | MatchPat::Binder(_) => None,
+        MatchPat::Number(v) => Some(BoolExpr::Compare {
+            left: subject(),
+            op: CmpOp::Eq,
+            right: Expr::Number(v.clone(), line),
+            line,
+        }),
+        MatchPat::Str(s) => Some(BoolExpr::Compare {
+            left: subject(),
+            op: CmpOp::Eq,
+            right: Expr::String(s.clone(), line),
+            line,
+        }),
+        MatchPat::Variant { name, .. } => {
+            let has_field = |key: &str| BoolExpr::Truthy {
+                expr: Expr::Call {
+                    name: "has_field".to_string(),
+                    args: vec![subject(), Expr::String(key.to_string(), line)],
+                    line,
+                },
+                line,
+            };
+            if name == "None" {
+                let ty = BoolExpr::Compare {
+                    left: Expr::Call {
+                        name: "struct_name".to_string(),
+                        args: vec![subject()],
+                        line,
+                    },
+                    op: CmpOp::Eq,
+                    right: Expr::String("Option".to_string(), line),
+                    line,
+                };
+                Some(BoolExpr::And(
+                    Box::new(ty),
+                    Box::new(BoolExpr::Not(Box::new(has_field("some")), line)),
+                    line,
+                ))
+            } else {
+                Some(has_field(&variant_field_key(name)))
+            }
+        }
     }
 }
 

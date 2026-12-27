@@ -1,12 +1,18 @@
 use std::collections::BTreeMap;
 
+use std::collections::BTreeSet;
+
 use crate::analyzer::relation;
 use crate::ast::*;
+use crate::effects::{analyze_program, EffectReport};
 
 pub fn optimize_program(program: &[Stmt]) -> Vec<Stmt> {
     let mut regions: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     collect_regions(program, &mut regions);
-    let optimized = optimize_block(program, &regions);
+    let effects = analyze_program(program);
+    let mut used = BTreeSet::new();
+    collect_used_names(program, &mut used);
+    let optimized = optimize_block(program, &regions, &effects, &used);
     crate::constfold::fold_program(&optimized)
 }
 
@@ -34,24 +40,29 @@ fn collect_regions(stmts: &[Stmt], regions: &mut BTreeMap<String, Vec<usize>>) {
     }
 }
 
-fn optimize_block(stmts: &[Stmt], regions: &BTreeMap<String, Vec<usize>>) -> Vec<Stmt> {
+fn optimize_block(
+    stmts: &[Stmt],
+    regions: &BTreeMap<String, Vec<usize>>,
+    effects: &EffectReport,
+    used: &BTreeSet<String>,
+) -> Vec<Stmt> {
     let mut current: Vec<Stmt> = Vec::new();
     for st in stmts {
         let optimized = match st {
             Stmt::Repeat { count, body, line } => Stmt::Repeat {
                 count: *count,
-                body: optimize_block(body, regions),
+                body: optimize_block(body, regions, effects, used),
                 line: *line,
             },
             Stmt::If { cond, then_body, else_body, line } => Stmt::If {
                 cond: cond.clone(),
-                then_body: optimize_block(then_body, regions),
-                else_body: optimize_block(else_body, regions),
+                then_body: optimize_block(then_body, regions, effects, used),
+                else_body: optimize_block(else_body, regions, effects, used),
                 line: *line,
             },
             Stmt::While { cond, body, line } => Stmt::While {
                 cond: cond.clone(),
-                body: optimize_block(body, regions),
+                body: optimize_block(body, regions, effects, used),
                 line: *line,
             },
             Stmt::For { var, start, end, inclusive, body, line } => Stmt::For {
@@ -59,34 +70,88 @@ fn optimize_block(stmts: &[Stmt], regions: &BTreeMap<String, Vec<usize>>) -> Vec
                 start: start.clone(),
                 end: end.clone(),
                 inclusive: *inclusive,
-                body: optimize_block(body, regions),
+                body: optimize_block(body, regions, effects, used),
                 line: *line,
             },
             Stmt::FnDef(f) => Stmt::FnDef(Function {
                 name: f.name.clone(),
                 params: f.params.clone(),
-                body: optimize_block(&f.body, regions),
+                body: optimize_block(&f.body, regions, effects, used),
                 line: f.line,
             }),
             Stmt::ForEach { var, iterable, body, line } => Stmt::ForEach {
                 var: var.clone(),
                 iterable: iterable.clone(),
-                body: optimize_block(body, regions),
+                body: optimize_block(body, regions, effects, used),
                 line: *line,
             },
             Stmt::Module { name, body, line } => Stmt::Module {
                 name: name.clone(),
-                body: optimize_block(body, regions),
+                body: optimize_block(body, regions, effects, used),
                 line: *line,
             },
-            Stmt::Export { inner, line } => Stmt::Export {
-                inner: Box::new(optimize_block(std::slice::from_ref(inner.as_ref()), regions).remove(0)),
-                line: *line,
-            },
+            Stmt::Export { inner, line } => {
+                let mut body = optimize_block(std::slice::from_ref(inner.as_ref()), regions, effects, used);
+                let inner = if body.is_empty() { inner.clone() } else { Box::new(body.remove(0)) };
+                Stmt::Export { inner, line: *line }
+            }
             other => other.clone(),
         };
         current.push(optimized);
     }
+
+    // 保守 CSE：同一无状态区间内重复的纯 total 表达式复用已有绑定。
+    // 先于 DCE 运行，避免候选绑定因“原始代码未引用”被提前删除。
+    // 一旦遇到状态写/未知调用/控制流就清空可用表，避免跨变更复用。
+    let mut used = used.clone();
+    let mut available: BTreeMap<String, String> = BTreeMap::new();
+    for st in &mut current {
+        match st {
+            Stmt::Let { name, expr, .. } => {
+                // 重新绑定同名变量后，旧表达式表可能引用其旧值，保守整体失效。
+                if available.values().any(|v| v == name) {
+                    available.clear();
+                }
+                let key = render_expr(expr);
+                if let Some(prev) = available.get(&key) {
+                    if prev != name && effects.expr_total(expr) {
+                        let prev = prev.clone();
+                        used.insert(prev.clone());
+                        *expr = Expr::Var(prev, expr.line());
+                        continue;
+                    }
+                }
+                if effects.expr_total(expr) {
+                    available.entry(key).or_insert_with(|| name.clone());
+                } else {
+                    available.clear();
+                }
+            }
+            Stmt::Set { .. }
+            | Stmt::SetField { .. }
+            | Stmt::Print { .. }
+            | Stmt::Assert { .. }
+            | Stmt::AssertField { .. }
+            | Stmt::Repeat { .. }
+            | Stmt::For { .. }
+            | Stmt::ForEach { .. }
+            | Stmt::If { .. }
+            | Stmt::While { .. }
+            | Stmt::Break { .. }
+            | Stmt::Continue { .. }
+            | Stmt::Return { .. }
+            | Stmt::Flatten { .. }
+            | Stmt::UpdateMu { .. }
+            | Stmt::ShiftPhase { .. }
+            | Stmt::PhaseDecl { .. } => available.clear(),
+            _ => {}
+        }
+    }
+    // 效果感知 DCE：删除从未被引用、且求值无副作用且不会失败的 let。
+    current.retain(|st| match st {
+        Stmt::Let { name, expr, .. } => used.contains(name) || !effects.expr_total(expr),
+        _ => true,
+    });
 
     let mut changed = true;
     while changed {
@@ -188,6 +253,115 @@ fn optimize_block(stmts: &[Stmt], regions: &BTreeMap<String, Vec<usize>>) -> Vec
         current = pass2;
     }
     current
+}
+
+fn collect_used_names(stmts: &[Stmt], used: &mut BTreeSet<String>) {
+    for st in stmts {
+        match st {
+            Stmt::Let { expr, .. } => collect_expr_names(expr, used),
+            Stmt::Set { name, expr, .. } => {
+                used.insert(name.clone());
+                collect_expr_names(expr, used);
+            }
+            Stmt::SetField { expr, .. } => collect_expr_names(expr, used),
+            Stmt::ShiftPhase { name, .. } => {
+                used.insert(name.clone());
+            }
+            Stmt::PhaseDecl { name, expr, direction, .. } => {
+                used.insert(name.clone());
+                collect_expr_names(expr, used);
+                if let Some(d) = direction { collect_expr_names(d, used); }
+            }
+            Stmt::Print { expr, .. } => collect_expr_names(expr, used),
+            Stmt::Assert { cond, .. } => collect_bool_names(cond, used),
+            Stmt::AssertField { name, .. } => { used.insert(name.clone()); }
+            Stmt::Flatten { region, field_name, .. } => {
+                used.insert(region.clone());
+                if let Some(f) = field_name { used.insert(f.clone()); }
+            }
+            Stmt::UpdateMu { mu, region, snapshot, field_name, .. } => {
+                used.insert(mu.clone());
+                used.insert(region.clone());
+                used.insert(snapshot.clone());
+                if let Some(f) = field_name { used.insert(f.clone()); }
+            }
+            Stmt::Repeat { body, .. } | Stmt::While { body, .. } => collect_used_names(body, used),
+            Stmt::For { var, start, end, body, .. } => {
+                used.insert(var.clone());
+                collect_expr_names(start, used);
+                collect_expr_names(end, used);
+                collect_used_names(body, used);
+            }
+            Stmt::ForEach { var, iterable, body, .. } => {
+                used.insert(var.clone());
+                collect_expr_names(iterable, used);
+                collect_used_names(body, used);
+            }
+            Stmt::If { cond, then_body, else_body, .. } => {
+                collect_bool_names(cond, used);
+                collect_used_names(then_body, used);
+                collect_used_names(else_body, used);
+            }
+            Stmt::Return { expr, .. } => collect_expr_names(expr, used),
+            Stmt::Module { body, .. } => collect_used_names(body, used),
+            Stmt::Export { inner, .. } => {
+                collect_used_names(std::slice::from_ref(inner.as_ref()), used);
+            }
+            Stmt::FnDef(f) => {
+                for p in &f.params { used.insert(p.clone()); }
+                collect_used_names(&f.body, used);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_expr_names(expr: &Expr, used: &mut BTreeSet<String>) {
+    match expr {
+        Expr::Number(_, _) | Expr::String(_, _) | Expr::Kappa(_) | Expr::Cost(_) | Expr::Steps(_) => {}
+        Expr::Array(items, _) => for i in items { collect_expr_names(i, used); },
+        Expr::Struct { fields, .. } => for (_, e) in fields { collect_expr_names(e, used); },
+        Expr::Var(n, _) | Expr::Field(n, _) | Expr::Mu(n, _)
+        | Expr::MassFactor(n, _) | Expr::Rci(n, _) => { used.insert(n.clone()); }
+        Expr::Energy { region, field_name, .. } => {
+            used.insert(region.clone());
+            if let Some(f) = field_name { used.insert(f.clone()); }
+        }
+        Expr::Progress { region, source, field_name, .. } => {
+            used.insert(region.clone());
+            used.insert(source.clone());
+            if let Some(f) = field_name { used.insert(f.clone()); }
+        }
+        Expr::Index { target, index, .. } => {
+            collect_expr_names(target, used);
+            collect_expr_names(index, used);
+        }
+        Expr::FieldAccess { target, .. } => collect_expr_names(target, used),
+        Expr::Neg(inner, _) => collect_expr_names(inner, used),
+        Expr::Binary { left, right, .. } => {
+            collect_expr_names(left, used);
+            collect_expr_names(right, used);
+        }
+        Expr::Call { name, args, .. } => {
+            used.insert(name.clone());
+            for a in args { collect_expr_names(a, used); }
+        }
+    }
+}
+
+fn collect_bool_names(cond: &BoolExpr, used: &mut BTreeSet<String>) {
+    match cond {
+        BoolExpr::Compare { left, right, .. } => {
+            collect_expr_names(left, used);
+            collect_expr_names(right, used);
+        }
+        BoolExpr::Truthy { expr, .. } => collect_expr_names(expr, used),
+        BoolExpr::Not(i, _) => collect_bool_names(i, used),
+        BoolExpr::And(a, b, _) | BoolExpr::Or(a, b, _) => {
+            collect_bool_names(a, used);
+            collect_bool_names(b, used);
+        }
+    }
 }
 
 fn field_key(field: &Option<String>) -> &str {
