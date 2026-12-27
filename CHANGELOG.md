@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Hardware/software track (experimental)
+
+- Add deterministic `gravity-field-sim` ABI in `src/hw.rs`:
+  `hw_open`, `hw_write`, `hw_read`, `hw_step`, `hw_close`.
+- Add `HARDWARE` effect bit; hardware calls are not optimized away as pure.
+- Safety contract: setpoint in `[-1, 1]`, `dt` in `(0, 1]`, explicit saturation,
+  fail-closed on unknown handle/channel/profile, use-after-close error.
+- Add `tests/hw.rs`, `examples/hw_sim.lk`, `ROADMAP.md`,
+  `docs/HARDWARE_ABI.md`; document VM/ASM/selfhost support and native limit.
+- This is a simulator contract only; no physical device backend yet.
+
 ## v0.1.4 (current)
 
 ### Added

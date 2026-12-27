@@ -11,6 +11,14 @@ Luck 用于数学建模、形式验证与语言实验，**不是**通用工程�
 或物理实验报告。它提供 `luck`（简称 `lk`）命令行工具，核心是确定性 VM 与
 可验证的汇编后端。
 
+## 硬件/软件方向（实验性）
+
+长期方向是成为引力场硬件与软件的编程语言。目前 Luck **还不能**控制真实硬件；
+第一步是确定性模拟器 ABI（`examples/hw_sim.lk`）：`hw_open("gravity-field-sim")`、
+`hw_write`、`hw_read`、`hw_step`、`hw_close`，带 `HARDWARE` 效果位与 fail-closed
+安全包线。路线见 [ROADMAP.md](ROADMAP.md)，接口见
+[docs/HARDWARE_ABI.md](docs/HARDWARE_ABI.md)。模拟器只是合同测试，不是物理模型。
+
 ## 安装
 
 一行 curl 安装（下载仓库 tarball、用 cargo release 编译、安装 `luck` 与 `lk`
@@ -69,7 +77,7 @@ luck run /tmp/t_add.lasm --no-summary
 git clone https://github.com/logos-42/luck.git
 cd luck
 ./scripts/build.sh                 # cargo build --release
-LUCK_BUILD_TESTS=1 ./scripts/build.sh   # 同时 cargo test（76 tests）
+LUCK_BUILD_TESTS=1 ./scripts/build.sh   # 同时 cargo test（88 tests）
 LUCK_BUILD_INSTALL=1 ./scripts/build.sh # 安装到 LUCK_INSTALL_DIR
 ```
 

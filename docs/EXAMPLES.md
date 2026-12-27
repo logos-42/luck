@@ -25,6 +25,9 @@ Run any `.lk` file with `luck run <file> --no-summary`; assemble with
 - `examples/pnp_structures.lk` — finite P-NP structures.
 - `examples/pnp_optimizer.lk` — P-NP optimizer example.
 
+## Hardware simulator (experimental)
+- `examples/hw_sim.lk` — deterministic `gravity-field-sim` ABI: handle/setpoint/step/read/close, no physical device.
+
 ## Assembly examples
 - `examples/assembly_demo.asm`, `examples/forces_demo.asm` — run with `luck run <file.asm>`.
 

@@ -926,6 +926,9 @@ fn fn_key_for(toks: &[Value], start: usize, end: usize, sig: &str) -> String {
 }
 
 pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
+    if crate::hw::is_builtin(name) {
+        return crate::hw::call(name, args);
+    }
     if crate::phase::is_builtin(name) {
         return crate::phase::call(name, args);
     }

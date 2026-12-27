@@ -13,6 +13,16 @@ experiments. It is **not** a general-purpose engineering language, a hardware
 controller, or a physics experiment report. It provides the `luck` (alias `lk`)
 CLI around a deterministic VM and verifiable assembly backend.
 
+## Hardware/software direction (experimental)
+
+The long-term direction is a language for gravity-field hardware and software.
+Luck cannot control real hardware yet. The first experimental ABI is a
+deterministic simulator (`examples/hw_sim.lk`): `hw_open("gravity-field-sim")`,
+`hw_write`, `hw_read`, `hw_step`, `hw_close`, with a `HARDWARE` effect bit and a
+fail-closed safety envelope. See [ROADMAP.md](ROADMAP.md) and
+[docs/HARDWARE_ABI.md](docs/HARDWARE_ABI.md). The simulator is a contract test,
+not a physical model.
+
 ## Install
 
 One-line curl installer (downloads the repo tarball, builds with cargo in release
@@ -76,7 +86,7 @@ Why Rust and `target/` appear in some paths:
 git clone https://github.com/logos-42/luck.git
 cd luck
 ./scripts/build.sh                 # cargo build --release
-LUCK_BUILD_TESTS=1 ./scripts/build.sh   # also cargo test (76 tests)
+LUCK_BUILD_TESTS=1 ./scripts/build.sh   # also cargo test (88 tests)
 LUCK_BUILD_INSTALL=1 ./scripts/build.sh # install to LUCK_INSTALL_DIR
 ```
 

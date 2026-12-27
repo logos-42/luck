@@ -86,6 +86,9 @@ the importing file); `module name { ... }` groups declarations.
   `assert_in_range` are numeric/shape checks.
 - I/O builtins: `read_file(path)` (≤ 64 MB), `write_file(path, text)` → bytes,
   `file_exists(path)`, `env(name)`.
+- Experimental hardware simulator ABI (VM/ASM only; not physical hardware):
+  `hw_open(profile)`, `hw_write(handle, channel, value)`, `hw_read(handle, channel)`,
+  `hw_step(handle, dt)`, `hw_close(handle)`; see section 8.
 - Physical/mathematical layers (phase, sectors, P-NP, energy, knowledge hull)
   are **exact algebraic readout layers**; they are not hardware controllers or
   claims of physical experiments.
@@ -203,6 +206,26 @@ error; use `luck compile --target asm` for those.
   ~1000-line generated `.lk`): cold `luck compile --target asm` < 50 ms,
   one-line-edit compile < 15 ms; see `docs/BENCHMARKS.md`.
 
+## 8. Experimental hardware ABI (v0.1.x)
+
+Status: experimental simulator contract, not a physical device backend. The
+long-term plan is in `ROADMAP.md`; details are in `docs/HARDWARE_ABI.md`.
+
+- Builtins (VM/ASM only): `hw_open(profile)` (currently
+  `"gravity-field-sim"`), `hw_write(handle, "setpoint", value)`,
+  `hw_read(handle, "field" | "setpoint" | "saturated")`,
+  `hw_step(handle, dt)`, `hw_close(handle)`.
+- Safety: setpoint must be real and in `[-1, 1]`; `dt` must be real and in
+  `(0, 1]`; unknown handle, channel, or profile is a runtime error;
+  use-after-close is an error. The simulator clamps the field and records
+  `saturated`; it never silently clamps a setpoint.
+- Effects: every `hw_*` call reports the `HARDWARE` effect bit (plus I/O and
+  possible failure); the optimizer cannot delete it as pure.
+- The simulator is a deterministic contract test using exact rationals. It is
+  not a physics model or evidence of a physical effect.
+- Native `--target rust` does not support `hw_*` yet; the VM, Luck-ASM, and
+  `luck selfhost` paths run the simulator example.
+
 ## 简体中文
 
 状态：**Luck v0.1.4 规范**。运行时版本：`luck 0.1.4 (asm-isa 1, cache 3)`。
@@ -298,3 +321,17 @@ flatten update` 会明确报 `luckc fragment unsupported construct` 并提示改
 - 用户可见性能预算（`scripts/bench_user.py`，约 1000 行 `.lk`）：冷编译
   `luck compile --target asm` < 50 ms，改一行 < 15 ms；数据见
   `docs/BENCHMARKS.md`。
+
+### 8. 实验性硬件 ABI（v0.1.x）
+- 状态：实验性模拟器合同，不是物理设备后端。路线见 `ROADMAP.md`，接口见
+  `docs/HARDWARE_ABI.md`。
+- 内建（仅 VM/ASM）：`hw_open(profile)`（当前仅 `"gravity-field-sim"`）、
+  `hw_write(handle, "setpoint", value)`、`hw_read(handle, "field" | "setpoint" |
+  "saturated")`、`hw_step(handle, dt)`、`hw_close(handle)`。
+- 安全：setpoint 必须是实数且在 `[-1, 1]`；`dt` 必须是实数且在 `(0, 1]`；
+  未知句柄、通道或 profile 是运行时错误；close 后使用是错误。模拟器钳制 field
+  并记录 `saturated`，不静默钳制 setpoint。
+- 效果：每个 `hw_*` 调用报告 `HARDWARE` 效果位（外加 I/O 与可能失败）；
+  优化器不能把它当纯表达式删除。
+- 模拟器是精确有理数的确定性合同测试，不是物理模型，也不是物理效应的证据。
+- 原生 `--target rust` 暂不支持 `hw_*`；VM、Luck-ASM 与 `luck selfhost` 路径可运行模拟器示例。

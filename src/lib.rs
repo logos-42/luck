@@ -21,6 +21,7 @@ pub mod energy;
 pub mod fraction;
 pub mod holo;
 pub mod hull;
+pub mod hw;
 pub mod rustgen;
 pub mod typedgen;
 pub mod typing;

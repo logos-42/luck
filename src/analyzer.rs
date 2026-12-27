@@ -695,6 +695,15 @@ pub fn builtin_arity(name: &str) -> Option<usize> {
     if name == "token_key_scan" {
         return Some(1);
     }
+    if name == "hw_open" || name == "hw_close" {
+        return Some(1);
+    }
+    if name == "hw_read" || name == "hw_step" {
+        return Some(2);
+    }
+    if name == "hw_write" {
+        return Some(3);
+    }
     match name {
         "abs" | "closure" | "threshold" | "spinor_sign" | "floor"
         | "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan"

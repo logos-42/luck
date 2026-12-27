@@ -1,0 +1,13 @@
+# hw_sim.lk — 实验性硬件 ABI：确定性引力场模拟器的最小合同。
+# 它不是物理仿真，也不驱动真实硬件；只验证句柄、安全包线和确定性步进。
+
+let h = hw_open("gravity-field-sim")
+assert h >= 1
+assert hw_write(h, "setpoint", 1/2) == 1
+assert hw_step(h, 1/2) == 1/4
+assert hw_read(h, "field") == 1/4
+assert hw_read(h, "saturated") == 0
+assert hw_step(h, 1) == 1/2
+assert hw_read(h, "setpoint") == 1/2
+assert hw_close(h) == 1
+print "hw_sim: ok"

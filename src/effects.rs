@@ -21,6 +21,8 @@ pub const ASSERT: u16 = 1 << 3;
 pub const MAY_FAIL: u16 = 1 << 4;
 /// 无法解析或外部函数调用；保守地视为有未知外部效果。
 pub const EXTERNAL: u16 = 1 << 5;
+/// 硬件 ABI 效果：读写设备、步进设备或改变设备状态。
+pub const HARDWARE: u16 = 1 << 6;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Effects(u16);
@@ -38,7 +40,7 @@ impl Effects {
 
     /// 没有状态写、I/O、断言或未知外部效果（可能失败不算可观察副作用）。
     pub fn side_effect_free(self) -> bool {
-        (self.0 & (STATE_WRITE | IO | ASSERT | EXTERNAL)) == 0
+        (self.0 & (STATE_WRITE | IO | ASSERT | EXTERNAL | HARDWARE)) == 0
     }
 
     /// 无任何可观察效果且不会失败：只有这类表达式可以被安全删除。
@@ -142,6 +144,8 @@ impl EffectReport {
                 if let Some(f) = self.functions.get(name) {
                     // 调用本身可能触发调用深度/步数/值大小等资源限制，不能视为 total。
                     e |= f.effects | Effects(MAY_FAIL);
+                } else if crate::hw::is_builtin(name) {
+                    e |= Effects(HARDWARE | STATE_READ | IO | MAY_FAIL);
                 } else if io_builtin(name) {
                     e |= Effects(STATE_READ | IO | MAY_FAIL);
                 } else if crate::analyzer::is_builtin(name) {
@@ -186,7 +190,9 @@ struct Direct {
 
 fn add_call(name: &str, out: &mut Direct) {
     out.builtins.insert(name.to_string());
-    if io_builtin(name) {
+    if crate::hw::is_builtin(name) {
+        out.effects |= Effects(HARDWARE | STATE_READ | IO | MAY_FAIL);
+    } else if io_builtin(name) {
         out.effects |= Effects(STATE_READ | IO | MAY_FAIL);
     } else {
         // 纯数学/数据内建没有外部状态写，但仍可能因类型、定义域或资源限制失败。
