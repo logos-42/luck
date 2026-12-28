@@ -1,5 +1,51 @@
 # Changelog
 
+## v0.2.0-rc.2 (release candidate)
+
+### Tooling: `luck app fmt`, `luck lsp` (P1 first increment)
+
+- Add `luck app fmt <file.lk> [--check|--write|--force]`: canonical AST-based
+  formatting (order `state` → `fn` → `component` → `screen`), idempotent, with a
+  comment-loss guard (`--write` refuses when the file has comment lines unless
+  `--force`).
+- Add `luck lsp`: experimental stdio JSON-RPC language server (no third-party
+  crates) with `textDocument/didOpen|didChange|didClose`, publishDiagnostics for
+  core and app files, `textDocument/formatting`, `textDocument/hover`,
+  `textDocument/documentSymbol`, `textDocument/completion`.
+- Tests: `tests/lsp.rs` (spawns the real binary over stdio), formatter test in
+  `tests/cli_app.rs`.
+
+### Embedded C target — Phase 2 acceptance (software side)
+
+- Add `src/cgen.rs` and `luck compile <file.lk> --target c -o out.c`: C99 output
+  for the control subset with a fixed-point Q32.32 numeric policy, strings,
+  arrays, control flow, functions, and the `hw_*` simulator contract
+  reimplemented in C (same safety envelope, saturation, fault and fail-closed
+  behaviour as `src/hw.rs`).
+- Unsupported constructs (`goal_*` persistence, physics/tensor statements,
+  structs, other math builtins) are explicit compile errors, never silent
+  fallbacks.
+- Add `scripts/phase2_accept.sh` and `tests/c_target.rs`:
+  `examples/hw_sim.lk` and `examples/c_target_control.lk` must produce
+  byte-identical output on the VM simulator and on the compiled C binary.
+- Add `examples/c_target_control.lk` (simulator calibration/faults, control
+  stdlib, loops, arrays, strings).
+- `clicache::compile_cache_key` now includes `cgen::CGEN_VERSION` so C-backend
+  changes invalidate `luck compile` cache entries.
+- CI runs the Phase 2 acceptance step.
+
+### Cleanups / fixes
+
+- Clear all 10 library build warnings. The `asm.rs` verifier arm that shadowed
+  the local-name checks for `STORE_LOCAL_CMP_J`, `STORE_LOCAL_EQ_STR_J`,
+  `INDEX_GET_IMM_STORE`, `INDEX_GG_STORE_EQ_STR_J` and `CHAR_CLASS_STORE_J` was
+  reordered, so those checks now actually run; dead fields/methods removed from
+  `holo.rs`, `rustgen.rs`, `typedgen.rs`.
+- `scripts/test_examples.sh` routes `examples/app/*.lk` through `luck app check`
+  instead of `luck run` (this was the single cause of the red CI runs).
+- `ROADMAP.md`/`ARCHITECTURE.md` status and the docs support matrix updated
+  (C target column, `src/cgen.rs`, `src/lsp.rs`).
+
 ## v0.2.0-rc.1 (release candidate)
 
 ### Hardware/software track (experimental)

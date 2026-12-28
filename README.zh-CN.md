@@ -30,6 +30,16 @@ Luck 用于数学建模、形式验证与语言实验，**不是**通用工程�
 `profiles/gravity-field-sim.caps`。见 `docs/CAPABILITIES.md`、
 `docs/HIL_PROTOCOL.md` 与 `docs/PRODUCTION.md`。
 
+### 嵌入式 C 目标（Phase 2 验收）
+
+`luck compile prog.lk --target c -o prog.c` 为控制子集生成自包含的 C99 文件：定点
+Q32.32 数值（二进制有理数精确，其他按最近舍入）、字符串、数组、控制流、函数，
+以及在 C 里按 `src/hw.rs` 相同安全包线与 fail-closed 语义重新实现的 `hw_*` 模拟器。
+`goal_*` 持久化与物理/张量语句是显式编译错误（不静默降级）。这就是 ROADMAP
+Phase 2 的「一个嵌入式目标」：`./scripts/phase2_accept.sh` 在 VM 与编译出的 C
+二进制上运行 `examples/hw_sim.lk`（以及 `examples/c_target_control.lk`），要求输出
+逐字节相同。
+
 ## 应用语言（Luck App，实验性）
 
 `luck app` 是一个独立的 Web/PWA 前端：一个 `.lk` app 文件编译成 app shell
@@ -39,9 +49,13 @@ Luck 用于数学建模、形式验证与语言实验，**不是**通用工程�
 ```sh
 luck app new todo
 luck app check todo/app.lk --json
+luck app fmt todo/app.lk --check      # 规范格式化（--write 原地写；--force 才允许丢弃注释）
 luck app build todo/app.lk --out todo/dist
 luck app dev todo/app.lk --out todo/dist --port 8080
 ```
+
+`luck lsp` 是实验性 stdio 语言服务器（诊断、格式化、hover、文档符号、补全），
+同时覆盖核心 `.lk` 与 app 文件。
 
 DSL 增加 `app`、`state`、`fn`、`screen`、`component` 以及 UI 节点
 （`column`、`row`、`text`、`input`、`button`、`list`、`image`、`component`）；
@@ -110,7 +124,7 @@ luck run /tmp/t_add.lasm --no-summary
 git clone https://github.com/logos-42/luck.git
 cd luck
 ./scripts/build.sh                 # cargo build --release
-LUCK_BUILD_TESTS=1 ./scripts/build.sh   # 同时 cargo test（104 tests）
+LUCK_BUILD_TESTS=1 ./scripts/build.sh   # 同时 cargo test（109 tests）
 LUCK_BUILD_INSTALL=1 ./scripts/build.sh # 安装到 LUCK_INSTALL_DIR
 ```
 

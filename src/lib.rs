@@ -16,6 +16,7 @@ pub mod asm;
 pub mod ast;
 pub mod cache;
 pub mod capabilities;
+pub mod cgen;
 pub mod clicache;
 pub mod constfold;
 pub mod effects;
@@ -273,8 +274,20 @@ pub fn compile_source(source: &str, target: &str) -> Result<String, LangError> {
             Ok(render_asm(&instrs))
         }
         "rust" => crate::rustgen::emit_rust(&optimized).map_err(LangError::new),
+        "c" => emit_c_target(&program),
         other => Err(LangError::new(format!("unknown compile target {other:?}"))),
     }
+}
+
+/// 嵌入式 C 目标（定点 Q32.32）：先展平模块，再按展开后的程序生成。
+pub fn emit_c_target(program: &[Stmt]) -> Result<String, LangError> {
+    let expanded = modules::expand_modules(program)?;
+    let analysis = analyzer::analyze_flat(&expanded);
+    if !analysis.errors.is_empty() {
+        return Err(LangError::new(analysis.errors.join("; ")));
+    }
+    let optimized = optimizer::optimize_program(&expanded);
+    crate::cgen::emit_c(&optimized).map_err(LangError::new)
 }
 
 pub fn run_asm_source(source: &str) -> Result<RunResult, LangError> {

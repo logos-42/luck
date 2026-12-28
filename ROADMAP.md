@@ -108,12 +108,23 @@ pure math function cannot open/step/read a device.
   remains reference semantics.
 
 Implemented first increment: `profiles/gravity-field-sim.caps`, per-run
-`hw_calls` and `goal_steps` budgets, and runtime enforcement. Memory maps,
-register widths, fixed-point policy, watchdog, and an embedded target backend
-remain future work.
+`hw_calls` and `goal_steps` budgets, and runtime enforcement.
+
+Implemented second increment — **acceptance met (software side)**:
+`luck compile prog.lk --target c` is the embedded target: C99 output with a
+fixed-point Q32.32 policy (`src/cgen.rs`, `CGEN_VERSION` in the compile cache
+key) and the `hw_*` contract reimplemented in C. `./scripts/phase2_accept.sh`
+(and `tests/c_target.rs`) run `examples/hw_sim.lk` on the VM simulator and on
+the compiled C binary and require byte-identical output;
+`examples/c_target_control.lk` extends the differential check to the control
+stdlib, calibration, fault injection and loops. Unsupported constructs
+(`goal_*` persistence, physics/tensor statements) are explicit compile errors.
+
+Still future work: memory maps, register widths, a watchdog, and a real MCU
+toolchain profile (the C target is host-compiled, not a board port).
 
 Acceptance: the same `hw_sim.lk` passes on simulator and one embedded target
-with identical sample outputs.
+with identical sample outputs — met by `scripts/phase2_accept.sh`.
 
 ### Phase 3: hardware-in-the-loop and calibration (implemented: software-side contract)
 

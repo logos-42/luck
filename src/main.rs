@@ -523,6 +523,7 @@ fn cmd_compile(args: &[String]) -> Result<i32, LangError> {
                 "plan" | "luck" | "gca" => render_program(&optimized),
                 "asm" | "assembly" => render_asm(&compile_program(&optimized, &analysis)?),
                 "rust" => emit_rust_target(&optimized)?,
+                "c" => luck::emit_c_target(&program)?,
                 other => return Err(LangError::new(format!("unknown compile target {other:?}"))),
             };
             if cache_on {

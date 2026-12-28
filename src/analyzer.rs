@@ -70,7 +70,7 @@ pub fn analyze(program: &[Stmt]) -> Analysis {
     }
 }
 
-pub(crate) fn analyze_flat(program: &[Stmt]) -> Analysis {
+pub fn analyze_flat(program: &[Stmt]) -> Analysis {
     let mut a = Analysis::default();
     // 渐进类型标注：静态可证明类型错误直接报错，未知类型保留运行时检查。
     let types = crate::typing::infer_expanded(program);

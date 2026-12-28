@@ -28,6 +28,9 @@ before one is shipped.
 2. `luck check --effects --strict` passes with the release profile.
 3. `luck run examples/hw_sim.lk`, `goal_sim.lk`, and `control_loop.lk` pass
    through VM, Luck-ASM, and `luck selfhost`.
+3b. `./scripts/phase2_accept.sh` passes: the same `hw_sim.lk` (and
+   `c_target_control.lk`) produce byte-identical output on the VM simulator and
+   on the embedded C target (`luck compile --target c` + `cc`).
 4. Fault cases (`timeout`, `disconnect`, `bad_checksum`, `saturation`) fail
    closed or set the documented flag; no silent stale value.
 5. A real HIL bridge, if shipped, passes the loopback protocol suite and records

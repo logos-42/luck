@@ -1,6 +1,6 @@
 # Luck CLI Compatibility & Deprecation Contract
 
-Version: v0.1.4 (`luck --version` → `luck 0.1.4 (asm-isa 1, cache 3)`).
+Version: v0.2.0-rc.2 (`luck --version` → `luck 0.2.0-rc.2 (asm-isa 1, cache 3)`).
 Source files use `.lk`. Policy: **no new aliases**; aliases are frozen here and
 old ones are removed only at a major/minor deprecation boundary (planned v0.2).
 
@@ -15,12 +15,15 @@ old ones are removed only at a major/minor deprecation boundary (planned v0.2).
 | `luck compile <file.lk> [-o out] [--no-cache]` | compile to Luck-ASM (default target `asm`); persistent normalized token cache under `lucky/cli_v1_*` (disable with `--no-cache` / `LUCK_NO_CACHE=1`; `--stats` bypasses cache) |
 | `luck compile <file.lk> --target plan` | pretty-printed optimized program |
 | `luck compile <file.lk> --target rust -o out.rs` | optional native Rust emitter (needs rustc) |
+| `luck compile <file.lk> --target c -o out.c` | embedded C target, fixed-point Q32.32 control subset (needs a C compiler to build) |
 | `luck selfhost <file.lk> [-o out.asm]` | embedded Luck-written compiler on VM (no rustc/cargo) |
 | `luck verify <file.asm>` | verify Luck-ASM |
 | `luck opt <file.asm> [-o out.asm]` | optimize Luck-ASM |
 | `luck build <file.lk> [--dir lucky]` | content-addressed build package |
 | `luck clean [--dir lucky]` | remove build package |
-| `luck fmt <file.lk> [--write\|--check]` | format source |
+| `luck fmt <file.lk> [--write\|--check]` | format source (core language, AST canonical) |
+| `luck lsp` | experimental stdio language server (diagnostics, formatting, hover, symbols, completion) |
+| `luck app fmt <file.lk> [--write\|--check\|--force]` | format an app file |
 | `luck bench <file.lk> [--iterations N] [--json]` | benchmark source |
 | `luck repl`, `luck version` / `--version` | REPL / version |
 

@@ -24,6 +24,9 @@ jobs:
       - name: Example regression (VM, incl. self-host fixed point)
         run: ./scripts/test_examples.sh
 
+      - name: Phase 2 acceptance (VM simulator vs embedded C target)
+        run: LUCK_BIN="$PWD/target/release/luck" ./scripts/phase2_accept.sh
+
       - name: Selfhost fixpoint without rustc on PATH
         run: |
           env -i PATH=/usr/bin:/bin HOME=/tmp ./target/release/luck selfhost examples/selfhost/luckc.lk -o /tmp/luckc_boot.lasm

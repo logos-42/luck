@@ -10,9 +10,22 @@ expression/function syntax plus `app`, `state`, `screen`, `component`, and UI no
 ```sh
 luck app new todo
 cd todo
+luck app fmt app.lk --check          # canonical formatting check
+luck app fmt app.lk --write          # rewrite in place (refuses to drop comments without --force)
 luck app build app.lk --out dist     # dist/index.html
 luck app dev app.lk --out dist --port 8080
 ```
+
+`luck app fmt <file>` prints the canonical form to stdout. Formatting is
+idempotent (re-formatting a formatted file is a no-op) and orders items
+`state` → `fn` → `component` → `screen`. Because the canonical form is built
+from the AST, comments are not preserved: `--write` refuses when the file has
+comment lines unless `--force` is passed.
+
+`luck lsp` serves the same parser/validator/formatter over stdio LSP:
+diagnostics for app and core files, `textDocument/formatting`,
+`textDocument/hover`, `textDocument/documentSymbol`, and
+`textDocument/completion` (keywords, builtins, app items).
 
 `app dev` serves `dist/index.html` on `127.0.0.1` and rebuilds on each request
 (refresh the browser after editing; it is not a file-watcher yet).
@@ -105,8 +118,9 @@ and surfaces errors in the `#error` live region.
 
 - No closures, classes/interfaces, maps surface, async/await, or `try`/`catch`
   in app code yet.
-- No package manager, module imports in app files, LSP, debugger, or native
-  Android/iOS packaging.
+- No package manager, module imports in app files, debugger, or native
+  Android/iOS packaging. `luck lsp` is a minimal stdio server (no goto, rename,
+  or incremental sync yet).
 - The Web/PWA backend is self-contained HTML; React/TypeScript/Flutter backends
   are future phases (see `APP_ROADMAP.md`).
 - The app runtime is separate from the formal/control `luck run` VM; `luck app`

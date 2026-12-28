@@ -11,9 +11,11 @@ Status: v0.2.0-rc.1. Normative language details live in `SPEC.md`; CLI aliases i
    ├─ Rust host (reference implementation, src/*.rs)
    │    parser → analyzer → optimizer → asm compiler → verify-asm → VM
    │    ├─ `luck run` / `luck compile --target asm` / `luck run-asm`  (VM + Luck-ASM)
-   │    └─ `luck compile --target rust` (experimental AOT native backend:
-   │         typedgen.rs default, rustgen.rs legacy fallback with LUCK_TYPED=0;
-   │         emits Rust source, then external rustc)
+   │    ├─ `luck compile --target rust` (experimental AOT native backend:
+   │    │    typedgen.rs default, rustgen.rs legacy fallback with LUCK_TYPED=0;
+   │    │    emits Rust source, then external rustc)
+   │    └─ `luck compile --target c` (embedded fixed-point target, src/cgen.rs:
+   │         Q32.32 numbers + the hw_* simulator contract; needs a C compiler)
    │
    └─ Second implementation: Luck-written compiler
         examples/selfhost/luckc.lk  → bootstrap/luckc_boot.lasm
@@ -44,14 +46,14 @@ Status: v0.2.0-rc.1. Normative language details live in `SPEC.md`; CLI aliases i
 
 ## Support matrix (features × paths)
 
-| Feature | VM(`run` .lk) | ASM(`compile`→`run`) | native(`--target rust`) | selfhost |
-|---|---|---|---|---|
-| exact arithmetic / strings / arrays | yes | yes | yes (subset) | yes |
-| functions / recursion / if / while | yes | yes | yes | yes |
-| structs / tensors / modules / for / repeat | yes | yes | partial | no (explicit error) |
-| phase / sectors / P-NP / hull builtins | yes | yes | fallback to rustgen/unsupported | no (explicit error) |
-| hardware simulator (`hw_*` ABI) | yes | yes | no | yes |
-| persistent goal (`goal_*` ABI) | yes | yes | no | yes |
+| Feature | VM(`run` .lk) | ASM(`compile`→`run`) | native(`--target rust`) | selfhost | C(`--target c`) |
+|---|---|---|---|---|---|
+| exact arithmetic / strings / arrays | yes | yes | yes (subset) | yes | fixed-point Q32.32 |
+| functions / recursion / if / while | yes | yes | yes | yes | yes |
+| structs / tensors / modules / for / repeat | yes | yes | partial | no (explicit error) | for/repeat yes, structs no |
+| phase / sectors / P-NP / hull builtins | yes | yes | fallback to rustgen/unsupported | no (explicit error) | no (explicit error) |
+| hardware simulator (`hw_*` ABI) | yes | yes | no | yes | yes (C reimplementation) |
+| persistent goal (`goal_*` ABI) | yes | yes | no | yes | no (explicit error) |
 | serve cache (`LUCK_SERVE=1`, socket, sandbox) | n/a | native luckc generated binary only (experimental, opt-in) | | |
 | Luck App (`luck app` Web/PWA) | separate frontend (`src/app.rs`); not a VM/ASM backend | | | |
 
@@ -67,6 +69,12 @@ Status: v0.2.0-rc.1. Normative language details live in `SPEC.md`; CLI aliases i
 - `src/capabilities.rs`: `luck.caps` capability/budget manifest; checked by
   `luck check --effects --strict` and enforced by `hw_*`/`goal_*` builtins.
   See `docs/CAPABILITIES.md` and `profiles/`.
+- `src/cgen.rs`: embedded C target (`luck compile --target c`): fixed-point
+  Q32.32 values, `hw_*` contract in C, explicit errors for everything outside
+  the control subset. Acceptance: `scripts/phase2_accept.sh`, `tests/c_target.rs`.
+- `src/lsp.rs`: experimental stdio language server (`luck lsp`): diagnostics
+  (core + app), formatting, hover, document symbols, completion. No `goto`,
+  rename or incremental sync yet.
 - `src/app.rs`: experimental Luck App Web/PWA frontend (`luck app new|build|dev`),
   app DSL (`app`/`state`/`fn`/`screen`/UI nodes), inline HTML/JS runtime. This
   is separate from the formal/control VM path; see `docs/APP_LANGUAGE.md` and

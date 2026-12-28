@@ -35,6 +35,18 @@ reports and checks them. The control stdlib is `stdlib/control.lk`, with
 `examples/control_loop.lk` and the `profiles/gravity-field-sim.caps` profile.
 See `docs/CAPABILITIES.md`, `docs/HIL_PROTOCOL.md`, and `docs/PRODUCTION.md`.
 
+### Embedded C target (Phase 2 acceptance)
+
+`luck compile prog.lk --target c -o prog.c` emits a self-contained C99 file for
+the control subset: fixed-point Q32.32 numbers (binary rationals exact, others
+rounded), strings, arrays, control flow, functions, and the `hw_*` simulator
+reimplemented in C with the same safety envelope and fail-closed behaviour as
+`src/hw.rs`. `goal_*` persistence and the physics/tensor statements are explicit
+compile errors (not silent fallbacks). This is the "one embedded target" of
+ROADMAP Phase 2: `./scripts/phase2_accept.sh` runs `examples/hw_sim.lk` (and
+`examples/c_target_control.lk`) on the VM and on the compiled C binary and
+requires byte-identical output.
+
 ## App language (Luck App, experimental)
 
 `luck app` is a separate Web/PWA frontend: one `.lk` app file compiles to an app
@@ -44,9 +56,13 @@ icons) with a strict CSP and no npm required.
 ```sh
 luck app new todo
 luck app check todo/app.lk --json
+luck app fmt todo/app.lk --check      # canonical formatting (--write in place; --force to drop comments)
 luck app build todo/app.lk --out todo/dist
 luck app dev todo/app.lk --out todo/dist --port 8080
 ```
+
+`luck lsp` is an experimental stdio language server (diagnostics, formatting,
+hover, document symbols, completion) covering both core `.lk` and app files.
 
 The DSL adds `app`, `state`, `fn`, `screen`, `component`, and UI nodes
 (`column`, `row`, `text`, `input`, `button`, `list`, `image`, `component`);
@@ -121,7 +137,7 @@ Why Rust and `target/` appear in some paths:
 git clone https://github.com/logos-42/luck.git
 cd luck
 ./scripts/build.sh                 # cargo build --release
-LUCK_BUILD_TESTS=1 ./scripts/build.sh   # also cargo test (104 tests)
+LUCK_BUILD_TESTS=1 ./scripts/build.sh   # also cargo test (109 tests)
 LUCK_BUILD_INSTALL=1 ./scripts/build.sh # install to LUCK_INSTALL_DIR
 ```
 

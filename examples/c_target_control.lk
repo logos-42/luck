@@ -1,0 +1,54 @@
+import "../stdlib/control.lk"
+
+let h = hw_open("gravity-field-sim")
+assert hw_write(h, "setpoint", 3/4) == 1
+assert hw_step(h, 1/2) == 3/8
+assert hw_read(h, "field") == 3/8
+assert hw_calibrate(h, 2, 1/4) == 1
+assert hw_read(h, "field") == 1
+assert hw_read(h, "raw_field") == 3/8
+assert hw_read(h, "gain") == 2
+assert hw_read(h, "offset") == 1/4
+assert hw_calibrate(h, 1, 0) == 1
+assert hw_write(h, "setpoint", 1) == 1
+assert hw_step(h, 1) == 1
+assert hw_inject_fault(h, "timeout") == 1
+assert hw_read(h, "fault") == 1
+assert hw_read(h, "fault_code") == "timeout"
+assert hw_inject_fault(h, "none") == 1
+assert hw_read(h, "fault") == 0
+assert hw_inject_fault(h, "saturation") == 1
+assert hw_read(h, "saturated") == 1
+assert hw_close(h) == 1
+
+let total = 0
+for i in 1..5 {
+  total = total + i
+}
+assert total == 10
+let j = 0
+while j < 3 {
+  j = j + 1
+}
+assert j == 3
+repeat 2 {
+  total = total + 1
+}
+assert total == 12
+let xs = [1, 2, 3]
+assert len(xs) == 3
+assert xs[1] == 2
+assert append(xs, 4)[3] == 4
+assert abs(-1/2) == 1/2
+assert min(1, 2) == 1
+assert max(1, 2) == 2
+assert concat("a", "b") == "ab"
+assert str(3) == "3"
+assert clamp(2, 0, 1) == 1
+assert first_order(0, 1, 1/2) == 1/2
+assert within(1/4, 1/2, 1/20) == 0
+assert deadband(1/2, 1/2, 1/10) == 1/2
+let p = pid_step(1/2, 0, 0, 1, 1, 0, 1/2)
+assert p[0] == 3/4
+assert p[1] == 1/4
+print "probe: ok"

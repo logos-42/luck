@@ -89,8 +89,12 @@ release gates), see `FULL_PRODUCTION_PLAN.md`.
 
 ### P1: language and tooling production slice
 
-- `luck app check`: static diagnostics/lint before build.
-- `luck app fmt` and formatter stability; LSP/DAP plan.
+- `luck app check`: static diagnostics/lint before build. (implemented)
+- `luck app fmt` and formatter stability; LSP/DAP plan. (implemented first
+  increment: `luck app fmt [--check|--write|--force]` is idempotent and refuses
+  to drop comments unless forced; `luck lsp` is a stdio language server with
+  diagnostics, formatting, hover, document symbols and completion. DAP and
+  goto/rename are still open.)
 - File-watching dev server with hot reload (currently rebuild on request).
 - Package manifest/lockfile and dependency audit; content-addressed builds.
 - TypeScript/React backend with strict TS and bundle budget.

@@ -113,10 +113,11 @@ pub fn normalized_token_key(src: &str) -> String {
 
 pub fn compile_cache_key(target: &str, src: &str) -> String {
     format!(
-        "v={}|isa={}|cf={}|t={}|{}",
+        "v={}|isa={}|cf={}|cgen={}|t={}|{}",
         crate::LUCK_VERSION,
         crate::ASM_ISA_VERSION,
         crate::CACHE_FORMAT_VERSION,
+        crate::cgen::CGEN_VERSION,
         target,
         normalized_token_key(src)
     )
