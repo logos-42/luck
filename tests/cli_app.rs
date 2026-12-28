@@ -38,6 +38,66 @@ fn cli_app_new_and_build() {
 }
 
 #[test]
+fn cli_app_fmt_is_idempotent_and_guards_comments() {
+    let dir = std::env::temp_dir().join(format!("luck_app_fmt_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("messy.lk");
+    fs::write(
+        &file,
+        "# comment\napp \"Demo\" {\n    state x=1\n    screen \"home\" {\n   column {\n  text(\"hi\")\n     }\n  }\n}\n",
+    )
+    .unwrap();
+
+    // --check 报告未格式化
+    let out = Command::new(bin())
+        .args(["app", "fmt", file.to_str().unwrap(), "--check"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{:?}", out);
+
+    // 默认写 stdout，返回规范文本
+    let out = Command::new(bin())
+        .args(["app", "fmt", file.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{:?}", out);
+    let formatted = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(formatted.contains("  state x = 1"), "{formatted}");
+    assert!(formatted.contains("      text(\"hi\")"), "{formatted}");
+    assert!(formatted.ends_with("}\n"), "{formatted}");
+
+    // 规范文本再喂回去，格式化结果不变（幂等），且能通过 app check
+    let again = dir.join("again.lk");
+    fs::write(&again, &formatted).unwrap();
+    let out = Command::new(bin())
+        .args(["app", "fmt", again.to_str().unwrap(), "--check"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{:?}", out);
+    let out = Command::new(bin())
+        .args(["app", "check", again.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{:?}", out);
+
+    // --write 遇到注释默认拒绝，--force 才覆盖
+    let out = Command::new(bin())
+        .args(["app", "fmt", file.to_str().unwrap(), "--write"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "comment guard should refuse: {:?}", out);
+    let out = Command::new(bin())
+        .args(["app", "fmt", file.to_str().unwrap(), "--write", "--force"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{:?}", out);
+    let written = fs::read_to_string(&file).unwrap();
+    assert!(written.contains("  state x = 1"), "{written}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn cli_app_check_validates() {
     let out = Command::new(bin())
         .args(["app", "check", "examples/app/todo.lk", "--json"])

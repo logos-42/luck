@@ -15,7 +15,7 @@ use luck::*;
 fn cmd_app(args: &[String]) -> Result<i32, LangError> {
     let sub = args
         .first()
-        .ok_or_else(|| LangError::new("app: expected `new`, `check`, `build`, or `dev`"))?;
+        .ok_or_else(|| LangError::new("app: expected `new`, `check`, `fmt`, `build`, or `dev`"))?;
     match sub.as_str() {
         "new" => {
             let name = args
@@ -66,6 +66,43 @@ fn cmd_app(args: &[String]) -> Result<i32, LangError> {
                     app.screens.len()
                 );
             }
+            Ok(0)
+        }
+        "fmt" => {
+            let file = args
+                .get(1)
+                .ok_or_else(|| LangError::new("app fmt: missing .lk file"))?;
+            let check = args.iter().any(|a| a == "--check");
+            let write = args.iter().any(|a| a == "--write");
+            let force = args.iter().any(|a| a == "--force");
+            let src = fs::read_to_string(file)
+                .map_err(|e| LangError::new(format!("app fmt: cannot read {file}: {e}")))?;
+            let formatted = luck::app::format_app_source(&src).map_err(LangError::new)?;
+            if check {
+                if formatted == src {
+                    println!("ok: {file} is formatted");
+                    return Ok(0);
+                }
+                eprintln!("would reformat {file}");
+                return Ok(1);
+            }
+            if write {
+                if formatted == src {
+                    println!("unchanged {file}");
+                    return Ok(0);
+                }
+                let comments = luck::app::count_comment_lines(&src);
+                if comments > 0 && !force {
+                    return Err(LangError::new(format!(
+                        "app fmt: {file} has {comments} comment line(s) that --write would drop; use --force to accept"
+                    )));
+                }
+                fs::write(file, &formatted)
+                    .map_err(|e| LangError::new(format!("app fmt: cannot write {file}: {e}")))?;
+                println!("formatted {file}");
+                return Ok(0);
+            }
+            print!("{formatted}");
             Ok(0)
         }
         "build" | "dev" | "serve" => {
@@ -192,7 +229,8 @@ fn usage() -> String {
         "  clean [--dir lucky]",
         "  fmt <file.lk> [--write|--check]",
         "  bench <file.lk> [--iterations N] [--json]",
-        "  app new <name> | app check <file.lk> [--json] | app build <file.lk> [--out dir] | app dev <file.lk> [--out dir] [--port N]",
+        "  app new <name> | app check <file.lk> [--json] | app fmt <file.lk> [--write|--check] | app build <file.lk> [--out dir] | app dev <file.lk> [--out dir] [--port N]",
+        "  lsp            (experimental stdio language server: diagnostics, formatting, hover, symbols, completion)",
         "  repl",
         "  version",
         "",
@@ -1034,6 +1072,7 @@ fn main() {
         "fmt" => cmd_fmt(rest),
         "bench" | "benchmark" => cmd_bench(rest),
         "app" => cmd_app(rest),
+        "lsp" => luck::lsp::serve_stdio().map_err(LangError::new).map(|_| 0),
         "repl" => cmd_repl(),
         other => Err(LangError::new(format!("unknown command {other:?}\n{}", usage()))),
     };

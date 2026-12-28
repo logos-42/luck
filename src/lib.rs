@@ -25,6 +25,7 @@ pub mod goal;
 pub mod holo;
 pub mod hull;
 pub mod hw;
+pub mod lsp;
 pub mod rustgen;
 pub mod typedgen;
 pub mod typing;

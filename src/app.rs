@@ -1025,6 +1025,127 @@ pub fn build_app_file_from_source(source: &str, out_dir: &str) -> Result<String,
     write_app(&app, out_dir)
 }
 
+
+// ─── 格式化（`luck app fmt`）───────────────────────────────────────────────
+
+fn fmt_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn fmt_ui_arg(arg: &UiArg) -> String {
+    match arg {
+        UiArg::Str(s) => fmt_string(s),
+        // 数字参数走最短往返表示（1.0 -> "1"），保持格式化幂等。
+        UiArg::Num(n) => fmt_number(*n),
+        UiArg::Ident(name) => name.clone(),
+    }
+}
+
+fn fmt_number(n: f64) -> String {
+    if n.fract() == 0.0 && n.abs() < 1e15 {
+        format!("{}", n as i64)
+    } else {
+        format!("{}", n)
+    }
+}
+
+fn fmt_ui_nodes(nodes: &[UiNode], indent: usize, out: &mut String) {
+    let pad = " ".repeat(indent);
+    for node in nodes {
+        let args: Vec<String> = node.args.iter().map(fmt_ui_arg).collect();
+        let head = if args.is_empty() {
+            format!("{pad}{}", node.kind)
+        } else {
+            format!("{pad}{}({})", node.kind, args.join(", "))
+        };
+        if node.children.is_empty() {
+            out.push_str(&head);
+            out.push('\n');
+        } else {
+            out.push_str(&head);
+            out.push_str(" {\n");
+            fmt_ui_nodes(&node.children, indent + 2, out);
+            out.push_str(&pad);
+            out.push_str("}\n");
+        }
+    }
+}
+
+/// 规范化格式化一个 app：条目顺序为 state → fn → component → screen，
+/// 每个条目之间恰好一个空行；结果再解析后格式化保持不变（幂等）。
+pub fn format_app(app: &App) -> String {
+    let mut blocks: Vec<String> = Vec::new();
+    if !app.states.is_empty() {
+        let mut s = String::new();
+        for (name, expr) in &app.states {
+            s.push_str(&format!("  state {name} = {}\n", render_expr(expr)));
+        }
+        blocks.push(s);
+    }
+    for f in &app.functions {
+        let mut s = String::new();
+        s.push_str(&format!("  fn {}({}) {{\n", f.name, f.params.join(", ")));
+        for st in &f.body {
+            s.push_str(&render_stmt(st, 4));
+            s.push('\n');
+        }
+        s.push_str("  }\n");
+        blocks.push(s);
+    }
+    for c in &app.components {
+        let mut s = String::new();
+        s.push_str(&format!("  component {} {{\n", fmt_string(&c.name)));
+        fmt_ui_nodes(&c.nodes, 4, &mut s);
+        s.push_str("  }\n");
+        blocks.push(s);
+    }
+    for sc in &app.screens {
+        let mut s = String::new();
+        s.push_str(&format!("  screen {} {{\n", fmt_string(&sc.name)));
+        fmt_ui_nodes(&sc.nodes, 4, &mut s);
+        s.push_str("  }\n");
+        blocks.push(s);
+    }
+    let mut out = format!("app {} {{\n", fmt_string(&app.name));
+    for (i, block) in blocks.iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        out.push_str(block);
+    }
+    out.push_str("}\n");
+    out
+}
+
+pub fn format_app_source(source: &str) -> Result<String, String> {
+    let app = parse_app(source)?;
+    Ok(format_app(&app))
+}
+
+/// 统计源码里的注释行数（`#` 或 `//` 开头的行），用于 `fmt --write` 的保护。
+pub fn count_comment_lines(source: &str) -> usize {
+    source
+        .lines()
+        .filter(|line| {
+            let t = line.trim_start();
+            t.starts_with('#') || t.starts_with("//")
+        })
+        .count()
+}
+
 pub fn app_template(name: &str) -> String {
     format!(
         r#"app "{name}" {{
