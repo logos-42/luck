@@ -2971,17 +2971,14 @@ pub fn verify_asm(instrs: &[AsmInstr]) -> Result<AsmReport, LangError> {
     }
     for (pc, ins) in instrs.iter().enumerate() {
         match ins {
-            AsmInstr::StoreLocal(_)
-            | AsmInstr::StoreLocalCmpJump { .. }
-            | AsmInstr::StoreLocalEqStrJump { .. }
-            | AsmInstr::IndexGlobalStoreEqStrJump { .. }
-            | AsmInstr::CharClassStoreCmpJump { .. }
-            | AsmInstr::IndexLocalImmStore { .. } => {
+            AsmInstr::StoreLocal(_) => {
                 if pc_to_func[pc].is_none() {
                     return Err(verr(pc, "STORE_LOCAL outside function".to_string()));
                 }
             }
             AsmInstr::LoadLocal(name)
+            | AsmInstr::StoreLocalCmpJump { name, .. }
+            | AsmInstr::StoreLocalEqStrJump { name, .. }
             | AsmInstr::IndexLocalImm(name, _)
             | AsmInstr::AddLocal(name)
             | AsmInstr::AddLocalImm(name, _)
@@ -2990,8 +2987,6 @@ pub fn verify_asm(instrs: &[AsmInstr]) -> Result<AsmReport, LangError> {
             | AsmInstr::CmpLocalJump { name, .. }
             | AsmInstr::LocalEqStr(name, _)
             | AsmInstr::LocalEqStrJump { name, .. }
-            | AsmInstr::StoreLocalCmpJump { name, .. }
-            | AsmInstr::StoreLocalEqStrJump { name, .. }
             | AsmInstr::LocalLenNonzeroJump { name, .. }
             | AsmInstr::LocalLen(name) => {
                 let Some(idx) = pc_to_func[pc] else {

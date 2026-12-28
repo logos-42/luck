@@ -156,9 +156,6 @@ impl Infer {
             (x, y) => Err(format!("type mismatch {:?} vs {:?}", x, y)),
         }
     }
-    fn elem(&mut self) -> ITy {
-        self.fresh()
-    }
     fn arr(&mut self) -> (ITy, ITy) {
         let e = self.fresh();
         (ITy::Arr(Box::new(e.clone())), e)
@@ -657,7 +654,7 @@ fn infer(program: &[Stmt]) -> Result<InferOut, String> {
 
 pub fn emit_rust_typed(program: &[Stmt]) -> Result<String, String> {
     let out = infer(program)?;
-    let mut g = Gen { out: out.clone(), globals: out.globals.clone(), funcs: out.funcs.clone(), locals: out.locals.clone(), node_ty: out.node_ty.clone(), lits: Vec::new(), lit_ids: BTreeMap::new(), in_fn: false, cur_fn: String::new(), indent: 0, temp_id: 0 };
+    let mut g = Gen { globals: out.globals.clone(), funcs: out.funcs.clone(), locals: out.locals.clone(), node_ty: out.node_ty.clone(), lits: Vec::new(), lit_ids: BTreeMap::new(), in_fn: false, cur_fn: String::new(), indent: 0, temp_id: 0 };
     let mut s = String::new();
     s.push_str(PRELUDE);
     s.push('\n');
@@ -851,7 +848,6 @@ fn mangle(name: &str) -> String {
 }
 
 struct Gen {
-    out: InferOut,
     globals: BTreeMap<String, Ty>,
     funcs: BTreeMap<String, FuncTy>,
     locals: BTreeMap<String, BTreeMap<String, Ty>>,
@@ -879,19 +875,6 @@ impl Gen {
         self.lits.push(s.to_string());
         self.lit_ids.insert(s.to_string(), id);
         format!("vlit({id})")
-    }
-    fn var_ty(&self, name: &str) -> Result<Ty, String> {
-        if self.in_fn {
-            if let Some(m) = self.locals.get(&self.cur_fn) {
-                if let Some(t) = m.get(name) {
-                    return Ok(t.clone());
-                }
-            }
-        }
-        self.globals
-            .get(name)
-            .cloned()
-            .ok_or_else(|| format!("unknown var {name}"))
     }
     fn var_ref(&self, name: &str) -> Result<String, String> {
         if self.in_fn {

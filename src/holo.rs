@@ -83,8 +83,6 @@ struct Candidate {
     key: String,
     start: usize,
     len: usize,
-    scope: u32,
-    depth: i64,
     phase3: i64,
 }
 
@@ -157,8 +155,6 @@ pub fn holographic_tail_merge(instrs: &[AsmInstr]) -> Vec<AsmInstr> {
                 key,
                 start: s,
                 len: k + 1,
-                scope: scope[s],
-                depth: depth[s],
                 phase3: depth[s].rem_euclid(3),
             });
         }

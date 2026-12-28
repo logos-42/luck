@@ -68,7 +68,6 @@ struct Gen {
     functions: Vec<Function>,
     locals: Vec<String>,
     temp: usize,
-    indent: usize,
 }
 
 impl Gen {
@@ -81,7 +80,6 @@ impl Gen {
             functions: Vec::new(),
             locals: Vec::new(),
             temp: 0,
-            indent: 0,
         }
     }
 
