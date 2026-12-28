@@ -1,6 +1,6 @@
 # Luck Architecture
 
-Status: v0.1.4. Normative language details live in `SPEC.md`; CLI aliases in
+Status: v0.2.0-rc.1. Normative language details live in `SPEC.md`; CLI aliases in
 `COMPAT.md`.
 
 ## Layering (single semantic source of truth)

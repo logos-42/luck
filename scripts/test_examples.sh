@@ -53,6 +53,7 @@ run_case() {
 is_special() {
     case "$1" in
         examples/selfhost/luckc.lk | examples/selfhost/sandbox_inside.lk) return 0 ;;
+        examples/app/*) return 0 ;;
     esac
     return 1
 }
@@ -62,6 +63,11 @@ while IFS= read -r f; do
     is_special "$f" && continue
     run_case "$f" run "$f"
 done < <(find examples -name '*.lk' | sort)
+
+# App 示例：App DSL 不是核心语言，走 `luck app check`（不给 `luck run`）
+while IFS= read -r f; do
+    run_case "$f" app check "$f"
+done < <(find examples/app -name '*.lk' | sort)
 
 # 汇编示例
 while IFS= read -r f; do

@@ -1,6 +1,6 @@
 # Luck Roadmap: from formal models to gravity-field hardware and software
 
-Status: v0.1.4. This document is a direction, not a claim that Luck can already
+Status: v0.2.0-rc.1. This document is a direction, not a claim that Luck can already
 control hardware. Today's `hw_*` layer is a deterministic simulator contract
 only; it does not drive a physical device.
 
