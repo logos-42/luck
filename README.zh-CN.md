@@ -124,7 +124,7 @@ luck run /tmp/t_add.lasm --no-summary
 git clone https://github.com/logos-42/luck.git
 cd luck
 ./scripts/build.sh                 # cargo build --release
-LUCK_BUILD_TESTS=1 ./scripts/build.sh   # 同时 cargo test（109 tests）
+LUCK_BUILD_TESTS=1 ./scripts/build.sh   # 同时 cargo test（110 tests）
 LUCK_BUILD_INSTALL=1 ./scripts/build.sh # 安装到 LUCK_INSTALL_DIR
 ```
 

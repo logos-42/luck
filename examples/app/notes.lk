@@ -3,10 +3,6 @@ app "Luck Notes" {
   state ids = []
   state draft = ""
 
-  component "Header" {
-    text("Luck Notes")
-  }
-
   fn add() {
     let v = ui_value("note")
     if v != "" {
@@ -19,6 +15,10 @@ app "Luck Notes" {
   fn clear() {
     set notes = map_new()
     set ids = []
+  }
+
+  component "Header" {
+    text("Luck Notes")
   }
 
   screen "home" {

@@ -98,6 +98,17 @@ fn cli_app_fmt_is_idempotent_and_guards_comments() {
 }
 
 #[test]
+fn cli_app_examples_are_canonically_formatted() {
+    for file in ["examples/app/todo.lk", "examples/app/notes.lk"] {
+        let out = Command::new(bin())
+            .args(["app", "fmt", file, "--check"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{file} is not canonically formatted: {:?}", out);
+    }
+}
+
+#[test]
 fn cli_app_check_validates() {
     let out = Command::new(bin())
         .args(["app", "check", "examples/app/todo.lk", "--json"])
